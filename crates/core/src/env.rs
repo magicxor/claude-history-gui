@@ -34,6 +34,13 @@ use crate::history::path::convert_path_to_project_dir_name;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
+// Only `HistoryEnv::from_process_env` reads `home`, and tests and `hermetic`
+// builds leave that out (they must not see the real home directory). This
+// keeps the dependency in use there, for cargo's `unused_dependencies` lint
+// (cargo 1.100).
+#[cfg(any(test, feature = "hermetic"))]
+use home as _;
+
 /// Directory name of this crate's cache root under `~/.cache`.
 pub const CACHE_DIR_NAME: &str = "claude-history-gui";
 /// Directory name of the installed CLI's cache root under `~/.cache`, which

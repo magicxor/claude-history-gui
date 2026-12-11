@@ -2181,7 +2181,7 @@ impl ViewerPane {
             self.find_input.update(cx, |input, cx| {
                 input.set_value(value.to_string(), window, cx)
             });
-            // `set_value` does not emit Change in gpui-kit 0.7.3.
+            // `set_value` does not emit Change (gpui-kit 0.13.0).
             self.find_programmatic = false;
         }
     }

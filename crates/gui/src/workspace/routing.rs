@@ -19,10 +19,11 @@
 //!   action types.
 //!
 //! Menu enabled state (§8.9, §8.10) is "the action has a listener on the
-//! dispatch path" (`Window::is_action_available`), so roots and panes
-//! register a listener only where the action can run: `Quit` on both roots
-//! (plus a global listener for focus-less dispatch), `CloseWindow` only on
-//! single-file roots, `OpenJsonlFile` only outside picker mode,
+//! dispatch path, or a global one" (`Window::is_action_available`), so roots
+//! and panes register a listener only where the action can run: `Quit` on
+//! both roots (plus a global listener for focus-less dispatch), `CloseWindow`
+//! only on single-file roots (and never globally: `alt-f4` is
+//! `CloseActiveWindow`), `OpenJsonlFile` only outside picker mode,
 //! `ShowConversations` only on single-file roots, and Resume/Fork/Rename/
 //! Delete/SelectAndExit never in single-file windows.
 

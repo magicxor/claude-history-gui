@@ -151,7 +151,7 @@ xdg-desktop-portal FileChooser (without it Export offers "Export to Downloads").
 
 ## Building from source
 
-Requirements: the Rust toolchain pinned in `rust-toolchain.toml` (1.99.0, with rustfmt and clippy; `rustup`
+Requirements: the Rust toolchain pinned in `rust-toolchain.toml` (1.100.1, with rustfmt and clippy; `rustup`
 installs it automatically).
 
 ```sh

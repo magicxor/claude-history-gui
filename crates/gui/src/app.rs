@@ -19,20 +19,21 @@
 //! 7. `embedder::install` (WP7);
 //! 8. `keymap::install_all`, `menus::install`, `palette::install` (WP6);
 //! 9. `theme_tokens::apply_startup_theme` (WP6);
-//! 10. the global `Quit` and (Windows/Linux, for `alt-f4`) `CloseWindow`
-//!     handlers (work while a dialog or nothing has focus). Menu enabled
-//!     state comes from element listeners (`Window::is_action_available`
-//!     ignores global ones): both window roots also handle `Quit`, only
-//!     single-file roots handle `CloseWindow`, and macOS registers no global
-//!     `CloseWindow` (its native menus count global listeners, which would
-//!     enable File → Close window in the main window).
+//! 10. the global `Quit` and (Windows/Linux, for `alt-f4`)
+//!     `CloseActiveWindow` handlers (work while a dialog or nothing has
+//!     focus). Menu enabled state is `Window::is_action_available`, which
+//!     counts global handlers too (gpui-pre 0.3.16; macOS's native menus
+//!     always did): both window roots also handle `Quit`, only single-file
+//!     roots handle `CloseWindow`, and nothing handles `CloseWindow`
+//!     globally (it would enable File → Close window in the main window),
+//!     which is why `alt-f4` has an action of its own.
 
 use std::sync::Arc;
 
 use claude_history_core::HistoryEnv;
-use gpui_kit::{AnyWindowHandle, App, QuitMode};
+use gpui_kit::{AnyWindowHandle, App, QuitMode, Task};
 
-use crate::actions::{CloseWindow, Quit};
+use crate::actions::{CloseActiveWindow, Quit};
 use crate::globals::{
     ActivePane, AppState, CorpusBus, DebugBuffer, DebugBufferHandle, LastToast, MainPanes,
     OpenTargets, SemanticGate, main_panes,
@@ -66,8 +67,16 @@ pub fn run_with_services(launch: LaunchContext, env: HistoryEnv, services: Servi
             gpui_kit::init(cx);
             cx.set_app_identity(APP_ID, APP_NAME);
             init(cx, launch, env, services);
-            open_first_window(cx);
-            cx.activate(true);
+            let first_window = open_first_window(cx);
+            cx.spawn(async move |cx| {
+                // Without its first window the app can do nothing, and with
+                // no window to close it would never quit.
+                if let Err(error) = first_window.await {
+                    panic!("failed to open the first window: {error:#}");
+                }
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 }
 
@@ -101,12 +110,12 @@ fn install_services(cx: &mut App, services: Services) {
     cx.set_global(services);
 }
 
-/// The global `Quit` handler, and the context-free `alt-f4` `CloseWindow`
-/// handler on Windows/Linux (§8.3).
+/// The global `Quit` handler, and the handler of the context-free `alt-f4`
+/// (`CloseActiveWindow`) on Windows/Linux (§8.3).
 fn install_global_handlers(cx: &mut App) {
     cx.on_action(|_: &Quit, cx: &mut App| exit::quit(cx));
     if !cfg!(target_os = "macos") {
-        cx.on_action(|_: &CloseWindow, cx: &mut App| close_active_window(cx));
+        cx.on_action(|_: &CloseActiveWindow, cx: &mut App| close_active_window(cx));
     }
 }
 
@@ -147,8 +156,8 @@ fn install_state(cx: &mut App, launch: LaunchContext, env: HistoryEnv) {
     CorpusBus::install(cx);
 }
 
-/// `alt-f4` / CloseWindow with no window root handling it: closing the main
-/// window quits (PD6); another window just closes.
+/// `alt-f4` (`CloseActiveWindow`): closing the main window quits (PD6);
+/// another window just closes.
 fn close_active_window(cx: &mut App) {
     let main = main_panes(cx).window;
     let target = cx.active_window().or(main);
@@ -165,29 +174,36 @@ fn close_active_window(cx: &mut App) {
 
 /// Open the first window: a single-file window for `[FILE]`, else the main
 /// window; after its first frame show config errors, run the startup tool,
-/// start the QA runner (feature `qa`) and the login-shell PATH probe.
-pub fn open_first_window(cx: &mut App) -> AnyWindowHandle {
+/// start the QA runner (feature `qa`) and the login-shell PATH probe. The
+/// window opens asynchronously (gpui-pre 0.3.16): the task gives its handle
+/// once it is open and the first-frame work is scheduled.
+pub fn open_first_window(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let launch = crate::globals::app_state(cx).launch.clone();
-    let handle = match launch.file.clone() {
+    let opening = match launch.file.clone() {
         Some(file) => single_file::open_window(file, cx),
         None => workspace::open_main_window(cx),
     };
-    handle
-        .update(cx, move |_, window, _| {
-            window.on_next_frame(move |window, cx| {
-                workspace::startup::show_config_errors(window, cx);
-                if let Some(tool) = launch.startup_tool.clone() {
-                    workspace::startup::run_startup_tool(tool, window, cx);
-                }
-                #[cfg(feature = "qa")]
-                if let Some(qa) = launch.qa.clone() {
-                    crate::qa::runner::start(qa, window, cx);
-                }
-                workspace::startup::start_login_shell_probe(cx);
-            });
-        })
-        .ok();
-    handle
+    cx.spawn(async move |cx| {
+        let handle = opening.await?;
+        cx.update(|cx| {
+            handle
+                .update(cx, move |_, window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        workspace::startup::show_config_errors(window, cx);
+                        if let Some(tool) = launch.startup_tool.clone() {
+                            workspace::startup::run_startup_tool(tool, window, cx);
+                        }
+                        #[cfg(feature = "qa")]
+                        if let Some(qa) = launch.qa.clone() {
+                            crate::qa::runner::start(qa, window, cx);
+                        }
+                        workspace::startup::start_login_shell_probe(cx);
+                    });
+                })
+                .ok();
+        });
+        Ok(handle)
+    })
 }
 
 /// The test version of [`init`] (§15.2): `RecordingServices`, state.json

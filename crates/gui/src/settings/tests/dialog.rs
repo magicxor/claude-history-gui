@@ -8,8 +8,7 @@ use claude_history_core::search::mode::SearchMode;
 use claude_history_core::theme::{self as core_theme, ThemeKind, ThemePreference};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, KeyContext, Keystroke,
-    TestAppContext,
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, KeyContext, TestAppContext,
 };
 
 use crate::actions::{OpenSettings, Refresh, Resume, SetThemeDark, SetThemeLight};
@@ -302,7 +301,7 @@ fn saved_key_bindings_apply_live(cx: &mut TestAppContext) {
     assert!(text.contains("resume = \"alt+r\""), "{text}");
     cx.update(|cx| {
         let resolve = |keys: &str, ctx: &str| {
-            let keystroke = Keystroke::parse(keys).unwrap();
+            let keystroke = crate::keymap::parse_keystroke(keys).unwrap();
             let stack: Vec<KeyContext> = ctx
                 .split_whitespace()
                 .map(|c| KeyContext::parse(c).unwrap())

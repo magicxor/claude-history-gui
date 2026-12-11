@@ -5,12 +5,9 @@ use claude_history_core::config::{KeyBindings, parse_key_binding};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    AnyWindowHandle, AppContext as _, DummyKeyboardMapper, KeyBinding, ScrollDelta, TestAppContext,
-    point, px,
-};
+use gpui_kit::{AnyWindowHandle, AppContext as _, ScrollDelta, TestAppContext, point, px};
 
-use crate::actions::{CommandPalette, OpenSettings, Rename, SelectPrev, ShowShortcuts};
+use crate::actions::{CommandPalette, OpenSettings, Rename, ShowShortcuts};
 use crate::help::shortcuts::{self, ShortcutRow};
 use crate::keymap;
 use crate::model::HelpSection;
@@ -29,20 +26,12 @@ fn has_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
 /// How a keystroke is displayed (`J`, `↓`, `Ctrl+P`): the same formatter the
 /// dialog uses, applied to the default keystroke of the table.
 fn label(keystroke: &str) -> String {
-    KeyBinding::load(
-        keystroke,
-        Box::new(SelectPrev),
-        None,
-        false,
-        None,
-        &DummyKeyboardMapper,
-    )
-    .unwrap()
-    .keystrokes()
-    .iter()
-    .map(|keystroke| Kbd::format(keystroke.inner()))
-    .collect::<Vec<_>>()
-    .join(" ")
+    crate::keymap::binding_keystrokes(keystroke)
+        .unwrap()
+        .iter()
+        .map(|keystroke| Kbd::format(keystroke.inner()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn row<'a>(rows: &'a [ShortcutRow], section: HelpSection, text: &str) -> &'a ShortcutRow {

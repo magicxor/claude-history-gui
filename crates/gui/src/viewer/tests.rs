@@ -3064,11 +3064,12 @@ mod gui {
         let at = text_position(cx, handle, &viewer, 0, 0, 0);
         cx.update_window(handle, |_, window, cx| {
             window.dispatch_event(
-                gpui_kit::ScrollWheelEvent {
+                gpui_kit::ScrollEvent {
                     position: point(at.x + px(20.), at.y + px(4.)),
                     delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-1500.))),
                     modifiers: Modifiers::default(),
                     touch_phase: gpui_kit::TouchPhase::Moved,
+                    source: gpui_kit::ScrollSource::Pointer,
                 }
                 .to_platform_input(),
                 cx,
@@ -3794,11 +3795,12 @@ mod gui {
         let before = text_position(cx, handle, &viewer, item, row, 0);
         cx.update_window(handle, |_, window, cx| {
             window.dispatch_event(
-                gpui_kit::ScrollWheelEvent {
+                gpui_kit::ScrollEvent {
                     position: point(before.x + px(20.), before.y + px(4.)),
                     delta: gpui_kit::ScrollDelta::Pixels(point(px(-300.), px(0.))),
                     modifiers: Modifiers::default(),
                     touch_phase: gpui_kit::TouchPhase::Moved,
+                    source: gpui_kit::ScrollSource::Pointer,
                 }
                 .to_platform_input(),
                 cx,
@@ -3946,7 +3948,7 @@ mod gui {
                             binding
                                 .keystrokes()
                                 .iter()
-                                .map(|k| k.inner().unparse())
+                                .map(|k| k.inner().unparse(crate::keymap::HOST_OS))
                                 .collect::<Vec<_>>()
                                 .join(" ")
                         })

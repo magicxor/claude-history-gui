@@ -11,78 +11,80 @@ license = "Unlicense"
 repository = "https://github.com/magicxor/claude-history-gui"
 
 [workspace.dependencies]
-# Versions follow upstream claude-history v0.1.76 (Cargo.toml; the code is
-# synced through v0.1.80, see "Upstream sync" in crates/core/README.md); the copied
-# Cargo.lock keeps the resolved versions identical to the upstream tree,
-# except where gpui-kit 0.7.3's tree requires a newer minimum of a package
-# core shares (recorded when the GUI crate was added): memchr 2.8.3,
-# regex-automata 0.4.18, futures-* 0.3.34, serde_spanned 1.1.2,
-# toml_parser 1.1.5, toml_writer 1.1.3, js-sys/web-sys 0.3.106,
-# wasm-bindgen 0.2.129 (+ -macro, -macro-support, -shared) and
-# wasm-bindgen-futures 0.4.79. Every other shared package keeps upstream's
-# version (`cargo update -p <name> --precise <upstream version>`).
+# Core's dependency set is upstream claude-history's (v0.1.76 Cargo.toml; the
+# code is synced through v0.1.80, see "Upstream sync" in
+# crates/core/README.md). The versions do not follow upstream's lock file any
+# more: since v0.3.1 the requirements here and Cargo.lock are at the newest
+# releases (`cargo update`), with two exceptions noted at bincode and hf-hub.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
-bincode = "1.3" # cache format: do not bump to 2.x
+# Cache format: do not bump. 2.x encodes differently, and 3.0.0 is the
+# unmaintained crate's last release, which only contains a compile error.
+bincode = "1.3"
 blake3 = "1.8"
 chrono = "0.4"
 thiserror = "2.0"
-toml = "0.9"
+toml = "1.2"
 home = "0.5"
-rayon = "1.10"
+rayon = "1.12"
 textwrap = "0.16"
 pulldown-cmark = "0.13"
 unicode-width = "0.2"
-syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
-# Pinned for parity with the upstream lock file. tokenizers default features
-# stay OFF (fastembed disables them), which avoids the esaxx-rs static CRT
-# mismatch on Windows MSVC.
-fastembed = { version = "=6.0.2", default-features = false, features = ["hf-hub-rustls-tls", "ort-download-binaries-rustls-tls"] }
+# Pinned exactly: it pins ort, and core builds the model the way this version's
+# `TextEmbedding::try_new` does (semantic::fastembed). tokenizers default
+# features stay OFF (fastembed disables them), which avoids the esaxx-rs static
+# CRT mismatch on Windows MSVC; since fastembed 7 the tokenizer's regex engine
+# is a fastembed feature, and `onig` is the engine fastembed 6 always used.
+fastembed = { version = "=7.8.2", default-features = false, features = ["hf-hub-rustls-tls", "ort-download-binaries-rustls-tls", "onig"] }
 # The version fastembed uses, with no features of its own (upstream 9ee0a03):
 # core configures the ONNX Runtime environment in every build;
 # release-dynamic-ort adds load-dynamic.
-ort = { version = "=2.0.0-rc.13", default-features = false }
+ort = { version = "=2.0.0-rc.15", default-features = false }
 # Used directly (same version and features fastembed's hf-hub-rustls-tls
 # resolves, so it adds no crates) to fetch the model into the HistoryEnv
 # model dir without fastembed's HF_HOME / HF_ENDPOINT / real-home token reads.
+# Not 1.x while fastembed requires 0.5: hf-hub 1.0 is another client (async
+# only, on reqwest, tokio and hf-xet) and would be a second hf-hub in the tree.
 hf-hub = { version = "=0.5.0", default-features = false, features = ["ureq", "rustls-tls"] }
 # Update check (HTTPS with rustls). Already in the tree through fastembed's
 # hf-hub, so it adds no crates.
-ureq = { version = "3.3", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 # Store generation manifests (Pod records read in place from a memory map),
-# as upstream. Both are already in gpui-kit's tree at upstream's versions
-# (bytemuck 1.25.2 with bytemuck_derive 1.12.1, memmap2 0.9.11), so they add
-# no crates.
+# as upstream. Both are already in gpui-kit's tree (bytemuck 1.25.2 with
+# bytemuck_derive 1.12.1, memmap2 0.9.12), so they add no crates.
 bytemuck = { version = "1.25.2", features = ["derive"] }
 memmap2 = "0.9"
 # Store word-start suffix index (store::lexindex), as upstream; adds one
 # crate (fst 0.4.7, no dependencies of its own).
 fst = "0.4"
 memchr = "2"
-# NFC for keyword search (text_match::nfc), as upstream; icu_normalizer 2.2.0
+# NFC for keyword search (text_match::nfc), as upstream; icu_normalizer 2.4.0
 # is already in the tree through idna, so it adds no crates.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # Store text segments (store::text: one zstd frame per conversation), as
-# upstream; adds zstd 0.13.3, zstd-safe 7.3.0 and zstd-sys 2.1.1 (the zstd C
+# upstream; adds zstd 0.14.5, zstd-safe 8.4.0 and zstd-sys 2.2.0 (the zstd C
 # library, built with cc; cc, jobserver and pkg-config are already in the tree).
-zstd = "0.13"
+zstd = "0.14"
 # Codex state database (read-only), as upstream: bundled SQLite (libsqlite3-sys
-# 0.38.2 builds it with cc). Adds rusqlite 0.40.2, libsqlite3-sys, hashlink 0.12.2
-# (with hashbrown 0.17.1), fallible-iterator 0.3.0, fallible-streaming-iterator
-# 0.1.9, vcpkg 0.2.15 and the wasm-only sqlite-wasm-rs 0.5.5 / rsqlite-vfs 0.1.1.
-rusqlite = { version = "0.40", features = ["bundled"] }
+# 0.41.0 builds it with cc). Adds rusqlite 0.44.0, libsqlite3-sys, hashlink 0.12.3
+# (with hashbrown 0.17.2), fallible-iterator 0.3.0, fallible-streaming-iterator
+# 0.1.9, vcpkg 0.2.15 and the wasm-only sqlite-wasm-rs 0.7.0 / rsqlite-vfs 0.2.0.
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # GUI crate (DESIGN §16.1). gpui-kit is pinned exactly: the GUI relies on
-# gpui-base text-selection internals verified against 0.7.3 (DESIGN §19).
-gpui-kit = "=0.7.3"
+# gpui-base text-selection internals (DESIGN §19), verified against 0.7.3 and
+# again, by the viewer's tests, for 0.13.0. A bump is a migration: its minor
+# releases change public API, GPUI's (gpui-pre) included.
+gpui-kit = "=0.13.0"
 async-channel = "2"
 # Used by core for the comment-preserving gui.toml save (K12); the same
 # version is already in gpui-kit's tree.
-toml_edit = "0.25.17"
+toml_edit = "0.25.21"
 # Dev only (test env redirect, DESIGN §15.2); 1.0.x is already in gpui-kit's tree.
 ctor = "1.0"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_Threading",
@@ -123,7 +125,7 @@ gpui-base = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
 gpui-kit-assets = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
+harfrust = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 resvg = { opt-level = 3 }

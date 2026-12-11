@@ -57,7 +57,7 @@ fn perf_20k_rows(cx: &mut TestAppContext) {
         } else {
             ch.to_string()
         };
-        cx.dispatch_keystroke(f.handle, gpui_kit::Keystroke::parse(&key).unwrap());
+        cx.dispatch_keystroke(f.handle, crate::keymap::parse_keystroke(&key).unwrap());
         eprintln!("  key {ch:?}: {:.3} ms", probe(&f, cx, "list.ui_busy_last"));
         f.wait_idle(cx);
     }

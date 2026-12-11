@@ -9,8 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, DummyKeyboardMapper, Focusable as _, KeyBinding,
-    ParentElement as _, TestAppContext,
+    Action, AnyWindowHandle, AppContext as _, Focusable as _, ParentElement as _, TestAppContext,
 };
 
 use crate::actions::*;
@@ -368,17 +367,8 @@ fn startup_rejects_reserved_user_keys(cx: &mut TestAppContext) {
 }
 
 fn key_label(keystroke: &str) -> String {
-    let binding = KeyBinding::load(
-        keystroke,
-        Box::new(SelectPrev),
-        None,
-        false,
-        None,
-        &DummyKeyboardMapper,
-    )
-    .unwrap();
-    binding
-        .keystrokes()
+    crate::keymap::binding_keystrokes(keystroke)
+        .unwrap()
         .iter()
         .map(|keystroke| Kbd::format(keystroke.inner()))
         .collect::<Vec<_>>()

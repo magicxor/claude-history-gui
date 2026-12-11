@@ -24,8 +24,8 @@ use gpui_kit::base::{
 };
 use gpui_kit::{
     App, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element, ElementId,
-    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     SharedString, StyledText, Window, transparent_black,
 };
 
@@ -117,13 +117,6 @@ impl SelText {
             self.on_link_click = Some(on_click);
             self.on_link_hover = Some(on_hover);
         }
-        self
-    }
-}
-
-impl IntoElement for SelText {
-    type Element = Self;
-    fn into_element(self) -> Self {
         self
     }
 }

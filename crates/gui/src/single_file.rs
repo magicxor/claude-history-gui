@@ -348,8 +348,11 @@ impl Render for SingleFileWindow {
     }
 }
 
-/// Open a single-file viewer window for `path` (§11.12).
-pub fn open_window(path: PathBuf, cx: &mut App) -> AnyWindowHandle {
+/// Open a single-file viewer window for `path` (§11.12). GPUI opens windows
+/// asynchronously (gpui-pre 0.3.16): the task gives the handle once the
+/// window is open, and dropping the task before that cancels it
+/// ([`open_window_detached`] for callers that need no handle).
+pub fn open_window(path: PathBuf, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let (width, height) = SINGLE_FILE_WINDOW_SIZE;
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -367,9 +370,27 @@ pub fn open_window(path: PathBuf, cx: &mut App) -> AnyWindowHandle {
     // (integrator, Phase A, WP6 request).
     let options =
         crate::persist::with_restored_bounds(options, crate::persist::WindowKind::SingleFile, cx);
-    let (handle, _root) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| SingleFileWindow::new(path, window, cx))
+    });
+    cx.spawn(async move |_| {
+        let (handle, _root) = opening.await?;
+        Ok(handle)
     })
-    .expect("failed to open a single-file window");
-    handle
+}
+
+/// [`open_window`] without waiting for the window. One that cannot be opened
+/// (the app is quitting, or the platform refused) leaves an error in the
+/// debug log.
+pub fn open_window_detached(path: PathBuf, cx: &mut App) {
+    let opening = open_window(path.clone(), cx);
+    cx.spawn(async move |_| {
+        if let Err(error) = opening.await {
+            claude_history_core::debug::error(
+                Some(claude_history_core::debug::DebugLevel::Error),
+                &format!("Couldn't open a window for {}: {error:#}", path.display()),
+            );
+        }
+    })
+    .detach();
 }

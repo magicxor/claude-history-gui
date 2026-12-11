@@ -136,10 +136,13 @@ permissions, or the dependencies (`Cargo.toml`, `Cargo.lock`).
   deletes its target volume (`--gc` deletes the volumes of this clone's worktrees that no longer
   exist). Both keep the permanent volumes; in the main checkout `--drop-volume` does nothing.
 
-## gpui-kit pitfalls (verified on 0.7.3, Windows)
+## gpui-kit pitfalls (found on 0.7.3, Windows; the pin is 0.13.0)
 
-* gpui-kit is pinned (`=0.7.3`) and the GUI relies on its internals: check APIs against the sources
-  in the cargo registry, not a gpui-kit git checkout (it drifts ahead of the release).
+* gpui-kit is pinned (`=0.13.0`) and the GUI relies on its internals: check APIs against the sources
+  in the cargo registry, not a gpui-kit git checkout (it drifts ahead of the release). A bump is a
+  migration: its minor releases change public API, GPUI's own included (gpui-pre, pinned by
+  gpui-kit). Read "Breaking Changes" and "Upstream GPUI compatibility" in the release notes of every
+  version in between.
 * Side effects (clipboard, dialogs, spawning processes, URLs, revealing paths) go through
   `PlatformServices` (`services.rs`): `reveal_path`, `open_url` and similar panic on the gpui test
   platform, and tests use `RecordingServices`.
@@ -149,8 +152,14 @@ permissions, or the dependencies (`Cargo.toml`, `Cargo.lock`).
   availability is synced after the first frame.
 * A focused `Input` consumes `ctrl-x` (even with no selection), `home`/`end` and editing chords:
   shortcuts that must work while typing are bound again with a `"<Context> > Input"` predicate
-  (`keymap.rs`); single-letter shortcuts are scoped to non-input contexts. Parse user shortcuts with
-  `KeyBinding::load` (`KeyBinding::new` panics on bad input).
+  (`keymap.rs`); single-letter shortcuts are scoped to non-input contexts.
+* Build every key binding with `keymap::binding` and parse every keystroke with
+  `keymap::parse_keystroke`, in tests too: GPUI's `KeyBinding::new` and `Keystroke::parse` take only
+  `'static` text, do not know `secondary-` and panic or fail on other input, and `KeyBinding::load`
+  rewrites a binding for the active keyboard layout (Windows), unlike gpui-kit's own bindings.
+* A window opens on a later turn of the loop: `open_window` returns a task, and dropping the task
+  before it finishes cancels the window. Await it or detach it; tests take the window from
+  `test_support::opened`.
 * A root `track_focus` steals the focus from an `Input` on any click; `TextView` takes the focus on
   mouse-down and loses it when its row scrolls out of a virtualized list: refocus deliberately.
 * Lists: `uniform_list` for uniform rows, `gpui_kit::list` with `ListState` for variable heights.

@@ -9,7 +9,7 @@ use gpui_kit::component::input::{
     DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToPreviousWordStart, MoveEnd, MoveLeft,
     MoveRight, MoveToNextWord, MoveToPreviousWord,
 };
-use gpui_kit::{Action, App, KeyContext, Keystroke, TestAppContext};
+use gpui_kit::{Action, App, KeyContext, TestAppContext};
 
 use crate::actions::*;
 use crate::globals::last_toast;
@@ -29,7 +29,7 @@ fn stack(declaration: &str) -> Vec<KeyContext> {
 /// The bindings a keystroke resolves to in `declaration` (a context stack,
 /// outermost first), highest precedence first.
 fn resolve(cx: &App, keystroke: &str, declaration: &str) -> Vec<Box<dyn Action>> {
-    let keystroke = Keystroke::parse(keystroke).expect("valid keystroke");
+    let keystroke = crate::keymap::parse_keystroke(keystroke).expect("valid keystroke");
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let (bindings, _) = keymap.bindings_for_input(&[keystroke], &stack(declaration));
@@ -266,7 +266,7 @@ fn table() -> Vec<Row> {
         rows.push(row!("shift-f3", VIEWER, PrevMatch));
         rows.push(row!("shift-f10", LIST, OpenRowContextMenu));
         rows.push(row!("menu", LIST, OpenRowContextMenu));
-        rows.push(row!("alt-f4", "", CloseWindow));
+        rows.push(row!("alt-f4", "", CloseActiveWindow));
         // Ctrl+W deletes a word in every input and never closes a window (PD6).
         rows.push(row!("ctrl-w", "Workspace Input", DeleteToPreviousWordStart));
         rows.push(row!(

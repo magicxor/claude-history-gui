@@ -467,9 +467,31 @@ pub fn open_main(
     args: &[&str],
 ) -> (AnyWindowHandle, Entity<Workspace>) {
     ensure_app(cx, world, args);
-    let (handle, workspace) = cx.update(crate::workspace::open_main_window_with_view);
+    let opening = cx.update(crate::workspace::open_main_window_with_view);
+    let (handle, workspace) = opened(cx, opening);
     activate(cx, handle);
     (handle, workspace)
+}
+
+/// What a window-opening task gives. GPUI opens a window on a later turn of
+/// the loop (gpui-pre 0.3.16), so the executor runs first; the window is
+/// open, with its first frame drawn, when this returns.
+pub fn opened<T: 'static>(
+    cx: &mut TestAppContext,
+    opening: gpui_kit::Task<gpui_kit::Result<T>>,
+) -> T {
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Waker};
+
+    cx.run_until_parked();
+    let mut opening = std::pin::pin!(opening);
+    match opening
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(result) => result.expect("the window opens"),
+        Poll::Pending => panic!("the window did not open while the executor ran"),
+    }
 }
 
 /// Activate `handle` (as the OS does for the window the user works in) and
@@ -504,7 +526,8 @@ pub fn open_single_file_with_args(
 ) -> AnyWindowHandle {
     ensure_app(cx, world, args);
     let path = path.to_path_buf();
-    let handle = cx.update(move |cx| crate::single_file::open_window(path, cx));
+    let opening = cx.update(move |cx| crate::single_file::open_window(path, cx));
+    let handle = opened(cx, opening);
     activate(cx, handle);
     handle
 }
@@ -557,7 +580,7 @@ pub fn terminal_command_lines(recording: &RecordingServices) -> Vec<String> {
 /// The platform label of a keystroke as the keymap and the hints show it
 /// (`ctrl-r` → `Ctrl+R`, on macOS `⌃R`; `secondary-q` → `Ctrl+Q` / `⌘Q`).
 pub fn kbd(keystroke: &str) -> String {
-    let keystroke = gpui_kit::Keystroke::parse(keystroke).expect("a valid keystroke");
+    let keystroke = crate::keymap::parse_keystroke(keystroke).expect("a valid keystroke");
     gpui_kit::component::kbd::Kbd::format(&keystroke)
 }
 
