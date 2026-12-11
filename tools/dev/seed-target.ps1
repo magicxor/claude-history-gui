@@ -14,8 +14,13 @@
   The copy runs under cargo's own build locks of both directories: a build in the main checkout
   cannot change the source halfway, and a cargo in this worktree (rust-analyzer started by an
   editor or a language-server tool, for one) waits for the copy. robocopy is tied to the pwsh that
-  holds the locks (a job object), so it stops when that pwsh is killed. A target\ that such a cargo has
-  already created is filled in as well; target\.seeded marks a finished seed. A second run waits
+  holds the locks (a job object), so it stops when that pwsh is killed. A target\debug that such a
+  cargo has already filled is cleared first (cargo's lock files stay): copying the main checkout's
+  dependencies over a build that was started here would leave its own crates (the workspace crates,
+  and any crate the main checkout lacks) compiled against dependency files that the copy replaced;
+  cargo still counts them as fresh, and rustc then fails with E0463 "can't find crate" or E0460
+  (December 2026, rust-analyzer had built part of a new worktree). target\.seeded marks a finished
+  seed. A second run waits
   for the first one's copy (lock file in .git\claude-history-gui-dev), and a copy that was killed
   halfway is redone (target\.seeding exists only while it runs).
 
@@ -85,6 +90,20 @@ $seeded = Invoke-Seed -Name "'$dest'" `
             '/XD', (Join-Path $source 'incremental'), (Join-Path $source 'examples')) + $excludeDirs +
             @('/XF', '.cargo-*lock', '*.pdb', 'build-script-*.exe') + $excludeFiles
         Invoke-CargoLocked @($source, $dest) {
+            # A build that a cargo started here before the seed (see the description): cleared, so
+            # that the copy is the whole build. Under cargo's locks, which stay (their files are
+            # open); a file that another program holds open stops the seed with its name.
+            $stale = @(Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -notlike '.cargo-*lock' })
+            if ($stale.Count -gt 0) {
+                Write-Host "Clearing the build that cargo started in '$dest' before the seed..."
+                foreach ($item in $stale) {
+                    try {
+                        Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                    } catch {
+                        throw "Could not clear '$($item.FullName)': $($_.Exception.Message) Close the program that uses it and run the script again."
+                    }
+                }
+            }
             # Tied to this pwsh, which holds cargo's locks: if it is killed, robocopy stops with it
             # instead of copying on without the locks. Its id and start time go into the marker
             # for the redo, should it survive anyway.
