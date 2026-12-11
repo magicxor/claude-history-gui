@@ -1783,6 +1783,17 @@ impl ViewerPane {
     /// Drop the highlights of a hit a reveal brought (the Deep search query
     /// was erased); a list hit stays. The viewport stays.
     pub fn clear_reveal_hit(&mut self, cx: &mut Context<Self>) {
+        // A reveal still waiting for its conversation to open: it keeps its
+        // message and loses its hit.
+        if let Some(PendingBuild {
+            kind: PendingKind::Open {
+                reveal: Some(reveal),
+            },
+            ..
+        }) = self.pending.as_mut()
+        {
+            reveal.hit = None;
+        }
         if self.hit_from_reveal && self.list_hit.is_some() {
             self.forget_list_hit();
             cx.notify();

@@ -4353,6 +4353,51 @@ mod gui {
         });
     }
 
+    /// §9.8a (fork): a Deep search query erased while the hit's
+    /// conversation is still opening: the message is revealed, the hit is
+    /// not installed when the open completes.
+    #[gpui_kit::test]
+    fn an_erased_query_drops_the_hit_of_a_pending_reveal(cx: &mut TestAppContext) {
+        use claude_history_core::browser::ListHit;
+        let world = TestWorld::new();
+        let (handle, _ws, viewer, _) = open_main_viewer(cx, &world, &long_conversation(3), &[]);
+        let mut lines = long_conversation(30);
+        lines.push(assistant("the rare needle sits here"));
+        let other = write_transcript(&world.home().join("two"), "b.jsonl", &lines);
+        let reveal = RevealRequest {
+            path: other.clone(),
+            full_ref: None,
+            kind: RevealKind::AgentOrdinal {
+                ordinal: 31,
+                hint: ContentVisibilityHint::default(),
+            },
+            hit: Some(ListHit {
+                query: "needle".to_string(),
+                evidence: None,
+            }),
+        };
+        cx.update_window(handle, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.open(
+                    OpenRequest::new(ConversationTarget::from_parsed_file(&other, None), false)
+                        .with_reveal(reveal),
+                    window,
+                    cx,
+                );
+                viewer.clear_reveal_hit(cx);
+            })
+        })
+        .unwrap();
+        wait_viewer_ready(cx, handle, &viewer);
+        cx.run_until_parked();
+        read(cx, &viewer, |v| {
+            assert_eq!(v.target().unwrap().path, other);
+            assert_eq!(v.nav().focused(), Some(30), "the message is revealed");
+            assert!(v.list_hit().is_none());
+            assert!(v.hit_matches().is_none());
+        });
+    }
+
     /// §9.9: reveal by agent ordinal with a visibility hint.
     #[gpui_kit::test]
     fn reveal_by_agent_ordinal_applies_the_hint(cx: &mut TestAppContext) {
