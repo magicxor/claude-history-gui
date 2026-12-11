@@ -18,6 +18,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The ONNX Runtime library bundled with the macOS and Linux builds (release-dynamic-ort). ort
+  # refuses a library older than the API level its features select and expects that very level:
+  # fastembed selects `api-24`, so this is 1.24.x whatever ort-sys links statically on Windows.
   ORT_VERSION: 1.24.2
 
 jobs:
@@ -250,7 +253,7 @@ jobs:
           else
             echo "CHANGELOG.md has no '## v${VERSION}' section: generated notes only"
           fi
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.version.outputs.version }}
           body_path: release-notes.md

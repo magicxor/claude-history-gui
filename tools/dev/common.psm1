@@ -59,7 +59,7 @@ function Invoke-Locked([string]$Path, [scriptblock]$Body) {
     try { & $Body } finally { $lock.Dispose() }
 }
 
-# Runs $Body while holding cargo's own locks (.cargo-build-lock and .cargo-artifact-lock, cargo 1.99)
+# Runs $Body while holding cargo's own locks (.cargo-build-lock and .cargo-artifact-lock, cargo 1.99 to 1.100)
 # of each target profile directory in $Dirs, so that no cargo build writes there meanwhile: cargo
 # waits with "Blocking waiting for file lock on build directory". Byte-range locks like cargo's own.
 # The locks are taken without waiting and all dropped again when one is busy, so this never holds

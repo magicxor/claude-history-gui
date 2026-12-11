@@ -13,6 +13,11 @@ gpui_kit::actions!(
         // app / window
         Quit,
         CloseWindow,
+        // The context-free `alt-f4` (Windows/Linux). Its handler is global, and
+        // GPUI counts a global handler as "available" in every window, so it
+        // is not `CloseWindow`, which the menus offer only where a window
+        // root handles it.
+        CloseActiveWindow,
         ShowConversations,
         OpenSettings,
         ShowShortcuts,
@@ -157,6 +162,7 @@ pub struct RowMenu {
 pub const UNIT_ACTION_NAMES: &[&str] = &[
     "history::Quit",
     "history::CloseWindow",
+    "history::CloseActiveWindow",
     "history::ShowConversations",
     "history::OpenSettings",
     "history::ShowShortcuts",

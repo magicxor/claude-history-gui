@@ -315,6 +315,9 @@ Invoke-Seed -Name $volume -LockPath (Get-LockPath $volume) -Marker (Get-SeedMark
         $excludes = @('./debug/incremental', './debug/examples') + @(foreach ($n in (Get-WorkspaceOutputNames $root)) {
                 "./debug/$n"; "./debug/$n.*"; "./debug/lib$n.*"; "./debug/deps/$n-*"; "./debug/deps/lib$n-*"
                 "./debug/.fingerprint/$n-*"; "./debug/build/$n-*"
+                # cargo 1.100: a package's build units are in build/<package>/<hash>/, and neither
+                # deps/ nor .fingerprint/ is written any more.
+                "./debug/build/$n"
             }) | ForEach-Object { "--exclude=$_" }
         # Under cargo's locks in the main volume (flock, as cargo takes them; all or none, so it never
         # waits holding one), so a build there cannot change the source halfway. A missing lock file

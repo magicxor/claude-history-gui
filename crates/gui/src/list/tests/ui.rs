@@ -1109,7 +1109,7 @@ fn the_search_spinner_shows_while_a_worker_runs(cx: &mut TestAppContext) {
     synth::corpus(&world, 30);
     let f = ListFixture::open_loaded(cx, &world, &[]);
     assert!(!f.read(cx, |list, _| list.search_status().spinner));
-    cx.dispatch_keystroke(f.handle, gpui_kit::Keystroke::parse("s").unwrap());
+    cx.dispatch_keystroke(f.handle, crate::keymap::parse_keystroke("s").unwrap());
     assert!(
         f.read(cx, |list, _| list.search_status().spinner),
         "right after typing"

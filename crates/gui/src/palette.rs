@@ -127,7 +127,7 @@ pub fn palette_groups_for(
     let mut groups = palette_groups(cx);
     for entry in groups.iter_mut().flat_map(|group| group.entries.iter_mut()) {
         entry.disabled |= !match focus {
-            Some(focus) => window.is_action_available_in(&*entry.action, focus),
+            Some(focus) => window.is_action_available_in(&*entry.action, focus, cx),
             None => window.is_action_available(&*entry.action, cx),
         };
         let binding = match focus {

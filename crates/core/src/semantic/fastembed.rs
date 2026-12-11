@@ -23,8 +23,10 @@
 //!   and `hermetic` builds (which never load the model).
 //! * ONNX Runtime's background threads (`BackgroundThreads`) get an 8 MiB
 //!   stack, and on Windows their join waits for the thread handle rather
-//!   than using std's join, which panics, aborting the process, for the
-//!   threads Windows ends before ort releases the environment at exit.
+//!   than using std's join, which panics, aborting the process, for a
+//!   thread Windows ended before a pool is torn down at exit (ort
+//!   2.0.0-rc.13 released the environment then; since rc.15 the environment
+//!   lives as long as the process, see `init_onnx_runtime`).
 //! * [`verify_onnx_runtime`] (the release self-test) sets ONNX Runtime up
 //!   for background embedding, as the GUI's shared embedder does.
 
@@ -32,7 +34,7 @@ use crate::error::{AppError, Result};
 use crate::semantic::embed::SemanticEmbedder;
 use crate::semantic::types::MODEL_BATCH_SIZE;
 use fastembed::{
-    EmbeddingModel, InitOptionsUserDefined, TextEmbedding, TokenizerFiles,
+    AutoDevicePolicy, EmbeddingModel, InitOptionsUserDefined, TextEmbedding, TokenizerFiles,
     UserDefinedEmbeddingModel,
 };
 use hf_hub::Cache;
@@ -117,7 +119,7 @@ impl FastembedEmbedder {
         show_download_progress: bool,
         priority: EmbedPriority,
     ) -> Result<Self> {
-        init_onnx_runtime(priority)?;
+        let environment = init_onnx_runtime(priority)?;
         let info = TextEmbedding::get_model_info(&MODEL).map_err(to_config_error)?;
         if !info.additional_files.is_empty() {
             // External weight files must sit next to an on-disk model; the
@@ -137,7 +139,18 @@ impl FastembedEmbedder {
         user_defined.output_key = info.output_key.clone();
         let model = TextEmbedding::try_new_from_user_defined(
             user_defined,
-            InitOptionsUserDefined::new().with_intra_threads(priority.threads()),
+            InitOptionsUserDefined::new()
+                .with_environment(environment)
+                .with_intra_threads(priority.threads())
+                // Since ort 2.0.0-rc.15 a session selects an execution
+                // provider for the machine's devices by default
+                // (`MaxEfficiency`: CoreML on macOS, an NPU's provider
+                // where there is one). The model keeps running on the CPU
+                // provider, as before that default: the thread counts and
+                // the background pool are sized for it, cached embeddings
+                // stay comparable between machines, and DirectML stays
+                // unloaded (it is delay-loaded, DESIGN §16.4).
+                .with_auto_device(AutoDevicePolicy::PreferCPU),
         )
         .map_err(to_config_error)?;
         crate::semantic::cache::remove_superseded_models(&model_dir);
@@ -321,16 +334,23 @@ pub fn prefixed_passages(passages: &[&str]) -> Vec<String> {
 }
 
 /// Sets up the ONNX Runtime environment, once per process, for embedders of
-/// `priority`; later embedders share it.
-fn init_onnx_runtime(priority: EmbedPriority) -> Result<()> {
-    static INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+/// `priority`; later embedders share it. ort (2.0.0-rc.15) allows one
+/// environment per process and keeps only a weak reference to it, so the
+/// handle lives here for the life of the process and every embedder's
+/// session is built in it (fastembed would otherwise try to build an
+/// environment of its own, without the background thread pool, and fail).
+fn init_onnx_runtime(priority: EmbedPriority) -> Result<ort::environment::Environment> {
+    static INIT: OnceLock<std::result::Result<ort::environment::Environment, String>> =
+        OnceLock::new();
     match INIT.get_or_init(|| initialize_onnx_runtime(priority)) {
-        Ok(()) => Ok(()),
+        Ok(environment) => Ok(environment.clone()),
         Err(message) => Err(AppError::ConfigError(message.clone())),
     }
 }
 
-fn initialize_onnx_runtime(priority: EmbedPriority) -> std::result::Result<(), String> {
+fn initialize_onnx_runtime(
+    priority: EmbedPriority,
+) -> std::result::Result<ort::environment::Environment, String> {
     #[cfg(feature = "release-dynamic-ort")]
     let builder = bundled_onnx_runtime()?;
     #[cfg(not(feature = "release-dynamic-ort"))]
@@ -342,12 +362,9 @@ fn initialize_onnx_runtime(priority: EmbedPriority) -> std::result::Result<(), S
                 .map_err(|error| format!("Failed to configure ONNX Runtime threads: {error}"))?,
         ),
     };
-    if !builder.commit() {
-        return Err(
-            "Failed to initialize ONNX Runtime: an environment is already configured".to_string(),
-        );
-    }
-    Ok(())
+    builder
+        .build()
+        .map_err(|error| format!("Failed to initialize ONNX Runtime: {error}"))
 }
 
 /// A pool of `threads` inference threads at background priority, which
@@ -394,11 +411,13 @@ impl ort::environment::ThreadManager for BackgroundThreads {
         Ok(())
     }
 
-    /// Fork: ort releases the environment, and with it this pool, when the
-    /// process exits, after Windows has ended every other thread. Joining
-    /// such a thread through std panics (its result never arrived), and a
-    /// panic in ONNX Runtime's callback aborts the exiting process, so this
-    /// waits for the thread's handle instead and then lets it go.
+    /// Fork: a pool that is torn down while the process exits (ort
+    /// 2.0.0-rc.13 released the environment then; rc.15 does not, and this
+    /// module keeps the environment for the life of the process) is joined
+    /// after Windows has ended every other thread. Joining such a thread
+    /// through std panics (its result never arrived), and a panic in ONNX
+    /// Runtime's callback aborts the exiting process, so this waits for the
+    /// thread's handle instead and then lets it go.
     #[cfg(windows)]
     fn join(thread: Self::Thread) -> ort::Result<()> {
         use std::os::windows::io::AsRawHandle;
@@ -498,7 +517,7 @@ fn is_versioned_runtime_name(path: &Path, unversioned_name: &str) -> bool {
 /// process's ONNX Runtime environment, so only a process that exits
 /// afterwards (the self-test) or embeds in the background may call it.
 pub fn verify_onnx_runtime() -> Result<()> {
-    init_onnx_runtime(EmbedPriority::Background)
+    init_onnx_runtime(EmbedPriority::Background).map(|_| ())
 }
 
 fn to_config_error(err: impl std::fmt::Display) -> AppError {

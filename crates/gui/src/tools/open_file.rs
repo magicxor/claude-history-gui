@@ -46,7 +46,7 @@ pub fn open_jsonl_file_dialog(window: &mut Window, cx: &mut App) {
                         );
                         continue;
                     }
-                    single_file::open_window(path, cx);
+                    single_file::open_window_detached(path, cx);
                 }
             }
             Ok(None) => {}

@@ -1,5 +1,5 @@
 //! claude-history-gui: a desktop browser for Claude Code, Codex, Copilot, Pi and OMP
-//! conversation history on gpui-kit 0.7.3. All history logic lives in
+//! conversation history on gpui-kit 0.13.0. All history logic lives in
 //! `claude-history-core`; this crate is the GUI (DESIGN.md in `docs/`).
 //!
 //! Frozen module tree (WP0; changed only by the integrator). The crate is a

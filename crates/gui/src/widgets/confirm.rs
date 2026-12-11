@@ -16,9 +16,11 @@
 //! With `danger = false` (e.g. a copy without overwrites) the button is the
 //! primary one and Enter confirms.
 //!
-//! **Closing contract.** gpui-kit 0.7.3 can only close the *top-most* dialog
-//! of a window, and [`ConfirmControl::close`] closes it after the current
-//! effect. So close a confirmation only while it is the top-most dialog:
+//! **Closing contract.** [`ConfirmControl::close`] closes the *top-most*
+//! dialog of a window (all gpui-kit 0.7.3 could do; closing one by the
+//! `DialogId` that `open_dialog` returns since 0.13.0 is not used here),
+//! after the current effect. So close a confirmation only while it is the
+//! top-most dialog:
 //! * never open another dialog from `on_confirm` and then return
 //!   [`ConfirmOutcome::Close`] (the new dialog would be closed instead);
 //! * to continue with another dialog (e.g. a Replace prompt after a choice),

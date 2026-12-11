@@ -14,9 +14,10 @@ Inputs this design is built on (all in `scratchpad/docs/`): `inventory-list-mode
 `spike-viewer.md`, `spike-list.md`, `spike-platform.md` (spike code in `scratchpad/spikes/{viewer,list,platform}/src`).
 Upstream source = `C:/git/opensource/claude-history` (read-only): the design baseline is v0.1.76; the core was later
 backported through v0.1.80 (commit `38b1267`), see `crates/core/README.md` "Upstream sync". gpui-kit source of truth = the published
-`gpui-kit 0.7.3` crates in the cargo registry (GK-INFRA §0). **Core baseline = `crates/core` at commit `3ba9f90`**
-of `C:/git/opensource/claude-history-gui` (the core Modules stage is merged; §4 lists the real signatures), **plus
-WP-C (K1–K18, merge commit `78ec36c`)**; §4.3 records where WP-C's code differs from the K-item text.
+`gpui-kit 0.13.0` crates in the cargo registry (0.7.3 until v0.3.0; GK-INFRA §0). **Core baseline = `crates/core`
+at commit `3ba9f90`** of `C:/git/opensource/claude-history-gui` (the core Modules stage is merged; §4 lists the
+real signatures), **plus WP-C (K1–K18, merge commit `78ec36c`)**; §4.3 records where WP-C's code differs from the
+K-item text.
 
 Contents: §0 Conventions · §1 Goals and non-goals · §2 Product decisions (PD1–PD20, AD1–AD20) · §3 Architecture ·
 §4 Core contract (landed APIs, gaps K1–K18, change requests) · §5 Windows, screens, dialogs · §6 File structure and
@@ -53,7 +54,7 @@ breakdown · §18 Integration order · §19 Risks · §20 Review resolutions (ap
 1. Every user-visible feature, behavior, string, key binding, config option and CLI flag of claude-history v0.1.76
    (TUI list, viewer, CLI one-shots, subcommands, agent protocol) is available in the GUI, as listed in
    `FEATURES.md`; deviations are tagged `[dev]` there with a reason.
-2. A desktop-native, keyboard-first master–detail app on gpui-kit 0.7.3: list on the left, viewer on the right, in
+2. A desktop-native, keyboard-first master–detail app on gpui-kit 0.13.0: list on the left, viewer on the right, in
    one main window, plus single-file viewer windows. Every command is reachable from the keyboard, including
    menu-only commands (command palette, §8.9).
 3. All business logic lives in `claude-history-core` (`crates/core`); `crates/gui` depends only on core's public API
@@ -405,7 +406,7 @@ claude-history-gui/ (Cargo workspace, resolver 3, edition 2024)
   crates/gui    package claude-history-gui   lib claude_history_gui (src/lib.rs, all modules)
                                              bin claude-history-gui (src/main.rs, thin: args → lib::run)
   .cargo/config.toml   ([env] RUST_MIN_STACK = "8388608"; /STACK:8000000 comes from both build.rs files)
-  rust-toolchain.toml  (channel = "1.99.0", components rustfmt, clippy)
+  rust-toolchain.toml  (channel = "1.100.1", components rustfmt, clippy)
   .github/workflows/{ci.yml, qa.yml, release.yml}
   packaging/{macos,linux,windows}/...
   tools/{qa,ci}/*
@@ -1449,10 +1450,11 @@ signature):
 8. `keymap::install_all(cx)` (WP6), `menus::install(cx)` (WP6), `palette::install(cx)` (WP6).
 9. `theme_tokens::apply_startup_theme(cx)` (WP6).
 10. global `cx.on_action(|_: &Quit, cx| exit::quit(cx))` and, on Windows/Linux only (for the context-free `alt-f4`),
-    `cx.on_action(|_: &CloseWindow, cx| …)` (WP0). Menu enabled state comes from **element** listeners
-    (`Window::is_action_available` ignores global ones): both window roots also handle `Quit`, only single-file roots
-    handle `CloseWindow`, and macOS registers no global `CloseWindow` (native menus count global listeners, which would
-    enable File → Close window in the main window).
+    `cx.on_action(|_: &CloseActiveWindow, cx| …)` (WP0). Menu enabled state is `Window::is_action_available`: both
+    window roots also handle `Quit`, only single-file roots handle `CloseWindow`, and no platform registers a global
+    `CloseWindow` (it would enable File → Close window in the main window: macOS's native menus count global
+    listeners, and since gpui-pre 0.3.16 `is_action_available` does too; until v0.3.0 Windows/Linux handled the
+    `alt-f4` `CloseWindow` globally, which is why `alt-f4` now has the action `CloseActiveWindow`).
 
 `app::init_for_test(cx, world, launch, recording: Arc<RecordingServices>)` (as built) = the same with
 `RecordingServices`, persist writes disabled, no debug sink (process-wide: tests install it under `global_lock`), a
@@ -1753,7 +1755,7 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
   `gpui_kit::actions!`, data actions via `#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
   #[action(namespace = history, no_json)]`. The QA runner builds unit actions by name
   (`cx.build_action("history::Resume", None)`).
-* Scope every binding to a context (exceptions: `Quit` and `alt-f4` CloseWindow have no context and global
+* Scope every binding to a context (exceptions: `Quit` and `alt-f4` CloseActiveWindow have no context and global
   handlers, so they work while a dialog or nothing has focus). Bindings that must work while the list search
   `Input` has focus and that the Input would otherwise consume are registered a second time with the predicate
   `ConversationList > Input` (spike-list; GK-INFRA §8.4).
@@ -1786,7 +1788,8 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
     `capture_session_actions!`.
   * Menu enabled state (§8.9, §8.10) is "the action has a listener on the dispatch path"
     (`Window::is_action_available`), so roots and panes register a listener only where the action can run: `Quit` on
-    both roots (plus the global listener for focus-less dispatch), `CloseWindow` only on single-file roots,
+    both roots (plus the global listener for focus-less dispatch), `CloseWindow` only on single-file roots (never
+    globally: a global listener counts as available everywhere),
     `OpenJsonlFile` only outside picker mode, `ShowConversations` only on single-file roots, and Resume/Fork/Rename/
     Delete/SelectAndExit never in single-file windows.
 * Registration order inside `keymap::install_all(cx)` (after `gpui_kit::init`): (1) static table §8.3 in table
@@ -1799,7 +1802,8 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
 ```rust
 gpui_kit::actions!(history, [
   // app / window
-  Quit, CloseWindow, ShowConversations, OpenSettings, ShowShortcuts, CommandPalette, OpenJsonlFile,
+  Quit, CloseWindow, CloseActiveWindow /* as built: alt-f4 */, ShowConversations, OpenSettings, ShowShortcuts,
+  CommandPalette, OpenJsonlFile,
   ChooseWorkspace, ClearWorkspace, FocusConversations, FocusDeepSearch, FocusViewer, FocusNextRegion,
   FocusPrevRegion, ToggleListPane, Refresh, SetThemeSystem, SetThemeLight, SetThemeDark, SmartCopy, EditCopy,
   // tools / help
@@ -1840,7 +1844,7 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 |---|---|---|---|---|---|
 | Quit | `secondary-q` | `cmd-q` | — | global `cx.on_action` → `exit::quit` (picker: exit 0, no output) | File → Quit (mac: app menu) |
 | CloseWindow | `secondary-w` | `cmd-w` | `SingleFileWindow` | SingleFileWindow → `window.remove_window()` | File → Close window (single-file only) |
-| CloseWindow | `alt-f4` | — | — | global: close the active window (main window → Quit) | |
+| CloseActiveWindow | `alt-f4` | — | — | global: close the active window (main window → Quit) | not in the menus (as built: its own action, see §7.3 step 10) |
 | OpenSettings | `secondary-,` | `cmd-,` | `Workspace`, `SingleFileWindow` | `settings::open_settings` | Tools → Settings… (mac: app menu) |
 | ShowShortcuts | `f1` | `f1` | `Workspace`, `SingleFileWindow` | `help::open_shortcuts` | Help → Keyboard shortcuts |
 | ShowShortcuts | `?` | `?` | `Viewer && !Input`, `DeepSearch && !Input`, `AgentPanel && !Input` | same | TUI `?` (not while typing) |
@@ -1872,7 +1876,7 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | ToggleSearchMode | `ctrl-t` | `ctrl-t` | `ConversationList && !ListToolbar` | ListPane | **not registered** when `KeyBindings::conflicts_with_ctrl_t()` (C-029) |
 | SetModeLexical / SetModeSemantic / SetScopeAll / SetScopeWorkspace | — | — | — | ListPane (+ routing fallback) | View menu items + toolbar |
 | SetSortRelevance / SetSortNewest / SetSortOldest | — | — | — | ListPane (+ routing fallback); no-op in semantic mode | View → Sort ▸ + toolbar sort dropdown (fork) |
-| OpenRowContextMenu | `shift-f10`, `menu` | `shift-f10` | `ConversationList && !ListToolbar` | ListPane → NativeMenu at the selected row | |
+| OpenRowContextMenu | `shift-f10`, `menu` | `shift-f10` | `ConversationList && !ListToolbar`; `shift-f10` also `ConversationList > Input` | ListPane → NativeMenu at the selected row | as built: gpui-kit 0.13.0 binds `shift-f10` → `menu::ShowContextMenu` without a context, which ranks before the list's row while the search input has focus |
 | ScrollLineDown | `j`, `down` | same | `Viewer && !Input` | ViewerPane | |
 | ScrollLineUp | `k`, `up` | same | `Viewer && !Input` | ViewerPane | |
 | NextMessage | `shift-j`, `]` | same | `Viewer && !Input` | ViewerPane | |
@@ -1982,7 +1986,7 @@ pub const CTX_AGENT_ROWS: &str = "AgentRows";                        // (as buil
 //   CTX_AGENT(_KEYS/_INPUT), CTX_CONFIRM, CTX_RENAME_INPUT, CTX_EXPORT_MENU, CTX_INPUT, USER_BINDING_CONTEXTS
 pub fn install_all(cx: &mut App);                                  // static + input editing + user (AppState.settings.keys)
 pub fn static_bindings() -> Vec<KeyBinding>;                       // §8.3 + §8.4 tables, platform-filtered
-pub fn user_bindings(keys: &KeyBindings) -> Result<Vec<KeyBinding>, String>;  // KeyChord::gpui_keystroke + KeyBinding::load(.., &DummyKeyboardMapper)
+pub fn user_bindings(keys: &KeyBindings) -> Result<Vec<KeyBinding>, String>;  // KeyChord::gpui_keystroke + keymap::binding
 pub fn install_user_bindings(cx: &mut App, keys: &KeyBindings) -> Result<(), String>;
    // validate first; then (inside cx.defer): kept = cx.key_bindings() minus exactly the bindings recorded in the
    // `UserBindingSet` global at the last install (same keystrokes + predicate + action) and minus the conditional
@@ -2006,6 +2010,16 @@ pub fn help_row_visible(row: &HelpRow, single_file: bool, cx: &App) -> bool;
 ```
 Static rows such as `f5 → Refresh` are never removed by a rebinding (C-034). Never pass user strings to
 `KeyBinding::new` (panics); `KeyChord::gpui_keystroke()` already produces GPUI syntax.
+
+As built on gpui-kit 0.13.0 (gpui-pre 0.3.16): the host OS is a run-time property there (`App::platform_info`), so
+`Keystroke::parse` and `KeyBinding::new` take only `'static` text and no longer read `secondary-`, and
+`KeyBinding::load` passes a binding through the platform's keyboard mapper (on Windows it rewrites it for the active
+layout). The GUI keeps one way in: `keymap::parse_keystroke(source)` (`Keystroke::parse_with_os` with
+`keymap::HOST_OS`, the compile-time OS) for every keystroke it parses, tests and the QA runner included, and
+`keymap::binding(keys, action, context)` for every binding, static or the user's: it parses `keys` first (an error,
+not a panic), spells `secondary-` out as `cmd-` / `ctrl-`, and calls `KeyBinding::new` with that text kept for the
+life of the process. Bindings therefore match as written, as before 0.3.16 and as gpui-kit's own bindings do
+(`KeyBinding::new`); `keymap::binding_keystrokes` gives the same keystrokes for probes and labels.
 
 ### 8.7 Hints and Shortcuts dialog from the live keymap
 * Footer/status hints use `Kbd::binding_for_action(&A, Some(ctx), window)` and render nothing when `None`. Hints
@@ -2549,7 +2563,10 @@ recorded each frame (for the keyboard context menu position).
 
    * keymap, menus, palette, theme, embedder.
 3. Open the window: `file` given → `single_file::open_window(path, cx)`; else `workspace::open_main_window(cx)`
-   (bounds from UiState validated against `cx.displays()`; else centered 1280×820 clamped to 85% of the primary
+   (as built on gpui-pre 0.3.16, where `open_window` is asynchronous: both give a `Task` with the window's handle,
+   `app::open_first_window` registers step 4 when it resolves, and `app::run` activates the app after it, or panics
+   when the first window cannot be opened; later windows that cannot be opened leave an error in the debug log;
+   bounds from UiState validated against `cx.displays()`; else centered 1280×820 clamped to 85% of the primary
    display; left/panel widths clamped to the window, PD1).
 4. After the first frame (`cx.defer`): one configuration-error dialog per failing file (§5.20); startup tool (AD14:
    `run_startup_tool`); QA runner start (feature `qa`); `login-shell-path` probe (macOS/Linux when not started from a
@@ -3464,7 +3481,7 @@ commands (`ServiceCall::Terminal(cmd)` with `cmd.display()`).
   clipboard, stdout recorded in the report). `--qa-real-console` switches only the stdout/stderr methods to the real
   console (used by the picker scenario run under `cmd /c "… > out.txt"` to verify A-051 end to end).
 * Execution: after the first frame, a `cx.spawn_in(window, …)` task runs steps sequentially on the UI thread with
-  `AsyncWindowContext`: `window.dispatch_keystroke(Keystroke::parse(k)?, cx)` for keys,
+  `AsyncWindowContext`: `window.dispatch_keystroke(keymap::parse_keystroke(k)?, cx)` for keys,
   `window.dispatch_action(cx.build_action(name, None)?, cx)` for actions, `window.dispatch_event(PlatformInput::Mouse…)`
   at the centre of a registered element for clicks (`qa_ext::QaExt::qa_id(id)`: for any `T: ParentElement + Styled`
   it appends an absolutely positioned canvas child that records the parent's bounds in a qa-only registry each frame;
@@ -3697,11 +3714,11 @@ Root `Cargo.toml` (WP0, then integrator):
 resolver = "3"
 members = ["crates/core", "crates/gui"]
 [workspace.dependencies]          # added to the existing list
-gpui-kit = "=0.7.3"
+gpui-kit = "=0.13.0"
 async-channel = "2"
-toml_edit = "0.25.17"             # core K12 (`toml_edit.workspace = true` in crates/core); same version as in gpui-kit's tree
+toml_edit = "0.25.21"             # core K12 (`toml_edit.workspace = true` in crates/core); same version as in gpui-kit's tree
 ctor = "1.0"                      # dev only; 1.0.x is already in gpui-kit's tree
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Com"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Com"] }
 libc = "0.2"
 embed-resource = "3"
 [profile.dev]
@@ -3719,7 +3736,7 @@ gpui-base = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
 gpui-kit-assets = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
+harfrust = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 resvg = { opt-level = 3 }
@@ -3728,12 +3745,13 @@ syntect = { opt-level = 3 }
 codegen-units = 4
 ```
 (A `[profile.dev.package]` entry for a crate that is not in the target's graph only produces a cargo warning; the
-exact crate names are re-checked by WP0 against the lock file.) As built: `Cargo.lock` keeps upstream's resolved
-versions except where gpui-kit 0.7.3's tree forces a newer minimum of a package core shares (memchr 2.8.3,
-regex-automata 0.4.18, futures-* 0.3.34, serde_spanned 1.1.2, toml_parser 1.1.5, toml_writer 1.1.3,
-js-sys/web-sys 0.3.106, wasm-bindgen 0.2.129 (+ -macro, -macro-support, -shared), wasm-bindgen-futures 0.4.79;
-recorded in the root `Cargo.toml`); every other shared package keeps upstream's version (`cargo update -p <name>
---precise <upstream version>`). `rust-toolchain.toml`: `channel = "1.99.0"`,
+exact crate names are re-checked by WP0 against the lock file; usvg 0.49, which gpui-pre 0.3.16 uses, shapes text
+with `harfrust` instead of `rustybuzz`.) As built: until v0.3.0 `Cargo.lock` kept upstream's resolved versions
+except where gpui-kit's tree forced a newer minimum of a shared package. Since v0.3.1 the requirements of the root
+`Cargo.toml` and `Cargo.lock` are at the newest releases (`cargo update`), except `bincode` (1.3: the cache format;
+2.x encodes differently and 3.0.0 is a release that only contains a compile error) and `hf-hub` (0.5: the version
+fastembed 7 requires; 1.0 is another, async client); fastembed 7 takes the tokenizer's regex engine as a feature
+(`onig`, the engine fastembed 6 always used). `rust-toolchain.toml`: `channel = "1.100.1"`,
 `components = ["rustfmt", "clippy"]`. `.cargo/config.toml`: `[env] RUST_MIN_STACK = "8388608"`; `/STACK:8000000`
 comes from the build scripts (§14.4).
 
@@ -3840,7 +3858,7 @@ ctor.workspace = true
   source-build job (`ORT_SOURCE_COMMIT`).
 * Windows job runs `tools/ci/check-delayload.ps1` (`dumpbin /imports` shows `DirectML.dll` under delay-load imports;
   fails otherwise).
-* Release notes: generated by GitHub (`generate_release_notes: true` in `softprops/action-gh-release@v2`, the
+* Release notes: generated by GitHub (`generate_release_notes: true` in `softprops/action-gh-release@v3`, the
   pull requests merged since the previous release). An optional `## v<ver>` section of `CHANGELOG.md` is extracted
   to a file and passed as `body_path`, which GitHub puts above the generated notes; a missing section is not an
   error.
@@ -3869,7 +3887,8 @@ Phase-A code. Cross-pane rows belong to WP-I.
 General rules for every WP:
 * Own only the files listed (§6). A change in someone else's file → "requested change" in the hand-off note; a core
   change → CCR (§4.4). Never copy core logic into the GUI.
-* Use only gpui-kit 0.7.3 APIs verified in the registry sources (GK-INFRA §0); never HEAD-only test helpers.
+* Use only APIs of the pinned gpui-kit (0.13.0; 0.7.3 until v0.3.0) verified in the registry sources (GK-INFRA §0);
+  never HEAD-only test helpers.
 * No raw colors outside `theme_tokens.rs`; rem sizing; stable domain ids; `render()` pure; tasks stored on owners;
   revision guards (DG §1); every side effect through `Services`.
 * Tests per §15 (hermetic harness); every failure-path test uses `test_support::fault` (§15.10).
@@ -4038,7 +4057,8 @@ impl ViewerPane {
     pub fn handle_forwarded(&mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) -> bool;
     #[cfg(any(test, feature = "qa"))] pub fn qa_probe(&self, key: &str, cx: &App) -> Option<String>;
 }
-pub fn open_window(path: PathBuf, cx: &mut App) -> AnyWindowHandle;          // single_file.rs
+pub fn open_window(path: PathBuf, cx: &mut App) -> Task<Result<AnyWindowHandle>>;  // single_file.rs
+// (as built: asynchronous since gpui-pre 0.3.16; open_window_detached(path, cx) when no handle is needed)
 impl SingleFileWindow { pub fn new(path, window, cx) -> Self; pub fn path(&self) -> &PathBuf; pub fn viewer(&self) -> &Entity<ViewerPane>; }
 ```
 Viewer-local handlers: every viewer row of §8.3; session actions (Resume, Fork, Rename, Delete, Export, Copy*, Show
@@ -4258,7 +4278,7 @@ consumes:
   services record; `RealServices` refuses side effects in test builds.
 * **Routing (§8.1)**: `run_session_action -> SessionRoute::{Done, Open { agent_tab }, Viewer, NotSession}`, `forward ->
   Forwarded::{Unhandled, Handled, Open(Box<OpenRequest>)}`, `row_menu_action`; menu enabled state = element listeners
-  (Quit on both roots, CloseWindow only on single-file roots and no global CloseWindow on macOS, OpenJsonlFile not in
+  (Quit on both roots, CloseWindow only on single-file roots and no global CloseWindow, OpenJsonlFile not in
   picker mode, ShowConversations only in single-file windows, no Resume/Fork/Rename/Delete/SelectAndExit there).
 * **Keymap (§8.3, §8.5–§8.7)**: list keys in `ConversationList && !ListToolbar`, Deep search hit keys in `DeepResults`,
   agent rows in `AgentRows` (buttons keep their keys); user bindings validated at startup (reserved keys keep the
@@ -5059,8 +5079,8 @@ Expected conflicts and mitigations:
    `prepare_corpus`/`install_prepared` only and the GUI runs preparation in `background_spawn` (same UI-thread budget).
 2. **Shared embedder**: relies on `FastembedEmbedder: Send`; otherwise per-consumer models (≈80 MB each) and Clear
    must drop each consumer's model (the gate already suspends them).
-3. **SelText relies on gpui-base text-selection internals** (public, thinly documented; spike-verified on 0.7.3).
-   Pin `gpui-kit = "=0.7.3"`.
+3. **SelText relies on gpui-base text-selection internals** (public, thinly documented; spike-verified on 0.7.3,
+   the viewer's tests re-run on every bump). Pin the exact version: `gpui-kit = "=0.13.0"` since v0.3.1.
 4. **Picker mode on Windows**: GUI-subsystem stdout requires redirection or AttachConsole; interactive cmd.exe does
    not wait for GUI processes (README).
 5. **macOS/Linux terminal launching and login-shell PATH** are built from tested pure command builders, but real

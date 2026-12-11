@@ -6,7 +6,7 @@ use claude_history_core::config::{KeyBindings, parse_key_binding};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::input::Position;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Focusable as _, Keystroke, ScrollDelta, TestAppContext, point, px};
+use gpui_kit::{Focusable as _, ScrollDelta, TestAppContext, point, px};
 
 use crate::exit;
 use crate::keymap;
@@ -76,13 +76,16 @@ fn fast_typing_ends_with_the_final_results(cx: &mut TestAppContext) {
     for ch in "synthetic ".chars() {
         cx.dispatch_keystroke(
             f.handle,
-            Keystroke::parse(&ch.to_string().replace(' ', "space")).unwrap(),
+            crate::keymap::parse_keystroke(&ch.to_string().replace(' ', "space")).unwrap(),
         );
     }
     // S-007: nothing was applied yet; the previous rows are still listed.
     assert_eq!(f.paths(cx), before);
     for ch in "conversation".chars() {
-        cx.dispatch_keystroke(f.handle, Keystroke::parse(&ch.to_string()).unwrap());
+        cx.dispatch_keystroke(
+            f.handle,
+            crate::keymap::parse_keystroke(&ch.to_string()).unwrap(),
+        );
     }
     f.wait_idle(cx);
     assert_eq!(
@@ -128,7 +131,10 @@ fn typing_with_distinct_prefix_results_ends_with_the_final_rows(cx: &mut TestApp
     let before = f.paths(cx);
     assert_eq!(before.len(), 3);
     for ch in "beta".chars() {
-        cx.dispatch_keystroke(f.handle, Keystroke::parse(&ch.to_string()).unwrap());
+        cx.dispatch_keystroke(
+            f.handle,
+            crate::keymap::parse_keystroke(&ch.to_string()).unwrap(),
+        );
         // "b" alone would already hide "alpha one": the old rows stay.
         assert_eq!(f.paths(cx), before, "after {ch:?} nothing was applied yet");
     }

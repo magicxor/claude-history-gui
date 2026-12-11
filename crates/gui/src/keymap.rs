@@ -16,8 +16,9 @@
 //! [`install_user_bindings`]: `ctrl-t` ToggleSearchMode (not registered when an
 //! action is bound to Ctrl+T, C-029) and the list search's `ctrl-f` MoveRight
 //! (only while Fork is not on Ctrl+F). Static rows such as `f5 → Refresh` are
-//! never removed by a rebinding (C-034). User strings never reach
-//! `KeyBinding::new` (it panics); `KeyChord::gpui_keystroke` produces GPUI syntax.
+//! never removed by a rebinding (C-034). User strings reach `KeyBinding::new`
+//! (it panics on text it cannot parse) only through [`binding`], which parses
+//! them first; `KeyChord::gpui_keystroke` produces GPUI syntax.
 //!
 //! Region keys never steal a focused button's keys (GPUI dispatches key
 //! bindings before a button's key-down activation): the list's keys are bound
@@ -26,7 +27,8 @@
 //! row keys in its row list ([`CTX_AGENT_ROWS`]), so Enter/Space/Tab/arrows on
 //! a toolbar or form button reach the button.
 
-use std::rc::Rc;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
 use claude_history_core::config::{Key, KeyBindings, KeyChord, KeysConfig};
 use claude_history_core::debug::DebugLevel;
@@ -37,8 +39,8 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{
-    Action, App, DummyKeyboardMapper, Global, KeyBinding, KeyBindingContextPredicate, KeyContext,
-    Keymap, SharedString,
+    Action, App, Global, InvalidKeystrokeError, KeyBinding, KeyContext, KeybindingKeystroke,
+    Keymap, Keystroke, OperatingSystem, SharedString,
 };
 
 use crate::actions::*;
@@ -83,8 +85,109 @@ pub const USER_BINDING_CONTEXTS: [&str; 3] = [CTX_LIST_KEYS, CTX_LIST_INPUT, CTX
 
 const MAC: bool = cfg!(target_os = "macos");
 
+/// The operating system the keymap is written for: it decides what
+/// `secondary-` means (Cmd on macOS, Ctrl elsewhere) and how a keystroke is
+/// spelled. GPUI asks the platform for it at run time since gpui-pre 0.3.16
+/// (`App::platform_info`); a native build knows it when it is compiled, so
+/// the tables and the validation need no `App`.
+pub const HOST_OS: OperatingSystem = if MAC {
+    OperatingSystem::Mac
+} else if cfg!(target_os = "windows") {
+    OperatingSystem::Windows
+} else {
+    OperatingSystem::Linux
+};
+
+/// Parses one keystroke in GPUI syntax (`ctrl-shift-p`, `f5`, `secondary-o`).
+/// Every keystroke the GUI parses goes through here: GPUI's own
+/// `Keystroke::parse` takes only `'static` text and rejects `secondary-`
+/// (gpui-pre 0.3.16).
+pub fn parse_keystroke(source: &str) -> Result<Keystroke, InvalidKeystrokeError> {
+    Keystroke::parse_with_os(source, HOST_OS)
+}
+
+/// The keystrokes of `keys` (GPUI syntax, separated by spaces) as a binding
+/// made by [`binding`] holds them, or `None` when GPUI cannot parse one.
+pub fn binding_keystrokes(keys: &str) -> Option<Vec<KeybindingKeystroke>> {
+    keys.split_whitespace()
+        .map(|source| {
+            parse_keystroke(source)
+                .ok()
+                .map(KeybindingKeystroke::from_keystroke)
+        })
+        .collect()
+}
+
+/// `keys` with every `secondary` modifier spelled out for this platform
+/// (`cmd` on macOS, `ctrl` elsewhere), the rest as written. GPUI reads each
+/// `-` separated part named `secondary` as that modifier, wherever it stands.
+fn explicit_modifiers(keys: &str) -> String {
+    let secondary = if MAC { "cmd" } else { "ctrl" };
+    keys.split_whitespace()
+        .map(|keystroke| {
+            keystroke
+                .split('-')
+                .map(|part| {
+                    if part.eq_ignore_ascii_case("secondary") {
+                        secondary
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("-")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `text` for the life of the process: `KeyBinding::new` takes `'static`
+/// keystrokes. Each distinct text is kept once, and the texts are the
+/// keystrokes ever bound (the static table and the user's bindings), so the
+/// set stays small.
+fn interned(text: &str) -> &'static str {
+    static TEXTS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut texts = TEXTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = texts.get(text) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    texts.insert(kept);
+    kept
+}
+
+/// A binding of `action` to `keys` (one or more keystrokes in GPUI syntax,
+/// `secondary-` included) in `context` (`""`: everywhere), or the keystroke
+/// GPUI cannot parse.
+///
+/// The keystrokes match as written, as every binding did before gpui-pre
+/// 0.3.16 and as gpui-kit's own bindings still do: `KeyBinding::load` now
+/// passes them through the platform's keyboard mapper (on Windows it rewrites
+/// a binding for the active keyboard layout), which would make the GUI's
+/// bindings differ from the components' they have to beat. That leaves
+/// `KeyBinding::new`, which takes `'static` text with explicit modifiers and
+/// panics on text it cannot parse: `keys` is checked first, `secondary-` is
+/// spelled out ([`explicit_modifiers`]) and the text is kept ([`interned`]).
+pub fn binding<A: Action>(
+    keys: &str,
+    action: A,
+    context: &str,
+) -> Result<KeyBinding, InvalidKeystrokeError> {
+    for source in keys.split_whitespace() {
+        parse_keystroke(source)?;
+    }
+    Ok(KeyBinding::new(
+        interned(&explicit_modifiers(keys)),
+        action,
+        (!context.is_empty()).then_some(context),
+    ))
+}
+
+/// A row of the static table: `keys` is text of this file, so a keystroke
+/// GPUI cannot parse is a bug.
 fn kb<A: Action>(keys: &str, action: A, context: &str) -> KeyBinding {
-    KeyBinding::new(keys, action, (!context.is_empty()).then_some(context))
+    binding(keys, action, context)
+        .unwrap_or_else(|error| panic!("static key binding {keys:?}: {error}"))
 }
 
 /// One binding of `action` for each of `keys` in each of `contexts`.
@@ -106,7 +209,7 @@ pub fn static_bindings() -> Vec<KeyBinding> {
     rows(&mut b, &["secondary-q"], Quit, &[""]);
     rows(&mut b, &["secondary-w"], CloseWindow, &[CTX_SINGLE_FILE]);
     if !MAC {
-        rows(&mut b, &["alt-f4"], CloseWindow, &[""]);
+        rows(&mut b, &["alt-f4"], CloseActiveWindow, &[""]);
     }
     rows(&mut b, &["secondary-,"], OpenSettings, &ws_sf);
     rows(&mut b, &["f1"], ShowShortcuts, &ws_sf);
@@ -201,15 +304,19 @@ pub fn static_bindings() -> Vec<KeyBinding> {
     rows(&mut b, &["escape"], ClearQuery, &[CTX_LIST_KEYS]);
     rows(&mut b, &["tab"], ToggleScope, &[CTX_LIST_KEYS]);
     // ctrl-t ToggleSearchMode: conditional, see `conditional_bindings`.
-    if MAC {
-        rows(&mut b, &["shift-f10"], OpenRowContextMenu, &[CTX_LIST_KEYS]);
-    } else {
-        rows(
-            &mut b,
-            &["shift-f10", "menu"],
-            OpenRowContextMenu,
-            &[CTX_LIST_KEYS],
-        );
+    // gpui-kit binds `shift-f10` itself, without a context (its context
+    // menus open from the keyboard since 0.13.0), and GPUI ranks a
+    // context-free binding as deep as the focused element: in the list
+    // search it would come before the `ConversationList` row, so the search
+    // input has a row of its own.
+    rows(
+        &mut b,
+        &["shift-f10"],
+        OpenRowContextMenu,
+        &[CTX_LIST_KEYS, CTX_LIST_INPUT],
+    );
+    if !MAC {
+        rows(&mut b, &["menu"], OpenRowContextMenu, &[CTX_LIST_KEYS]);
     }
 
     // --- viewer -------------------------------------------------------------------
@@ -367,23 +474,15 @@ fn is_conditional_static(binding: &KeyBinding) -> bool {
 }
 
 /// One user binding of `action` per context of [`USER_BINDING_CONTEXTS`].
-fn user_binding_rows(chord: &KeyChord, action: Box<dyn Action>) -> Result<Vec<KeyBinding>, String> {
+fn user_binding_rows<A: Action + Clone>(
+    chord: &KeyChord,
+    action: A,
+) -> Result<Vec<KeyBinding>, String> {
     let keystroke = chord.gpui_keystroke();
     USER_BINDING_CONTEXTS
         .iter()
         .map(|context| {
-            let predicate = KeyBindingContextPredicate::parse(context)
-                .map(Rc::new)
-                .map_err(|error| error.to_string())?;
-            KeyBinding::load(
-                &keystroke,
-                action.boxed_clone(),
-                Some(predicate),
-                false,
-                None,
-                &DummyKeyboardMapper,
-            )
-            .map_err(|error| error.to_string())
+            binding(&keystroke, action.clone(), context).map_err(|error| error.to_string())
         })
         .collect()
 }
@@ -392,19 +491,14 @@ fn user_binding_rows(chord: &KeyChord, action: Box<dyn Action>) -> Result<Vec<Ke
 /// only, all kinds, refresh, fork, resume, delete. Does not validate (see
 /// [`sanitize_keys`]).
 pub fn user_bindings(keys: &KeyBindings) -> Result<Vec<KeyBinding>, String> {
-    let ordered: [(&KeyChord, Box<dyn Action>); 7] = [
-        (&keys.rename, Box::new(Rename)),
-        (&keys.user_only, Box::new(ToggleUserOnly)),
-        (&keys.all_kinds, Box::new(ToggleAllKinds)),
-        (&keys.refresh, Box::new(Refresh)),
-        (&keys.fork, Box::new(Fork)),
-        (&keys.resume, Box::new(Resume)),
-        (&keys.delete, Box::new(Delete)),
-    ];
     let mut out = Vec::with_capacity(21);
-    for (chord, action) in ordered {
-        out.extend(user_binding_rows(chord, action)?);
-    }
+    out.extend(user_binding_rows(&keys.rename, Rename)?);
+    out.extend(user_binding_rows(&keys.user_only, ToggleUserOnly)?);
+    out.extend(user_binding_rows(&keys.all_kinds, ToggleAllKinds)?);
+    out.extend(user_binding_rows(&keys.refresh, Refresh)?);
+    out.extend(user_binding_rows(&keys.fork, Fork)?);
+    out.extend(user_binding_rows(&keys.resume, Resume)?);
+    out.extend(user_binding_rows(&keys.delete, Delete)?);
     Ok(out)
 }
 
@@ -557,9 +651,8 @@ fn applies_in(binding: &KeyBinding, stack: &[KeyContext]) -> bool {
 }
 
 /// The display label of a binding's keystrokes (`Ctrl+R`, `F5`, `↑`).
-fn keystrokes_label(binding: &KeyBinding) -> SharedString {
-    binding
-        .keystrokes()
+fn keystrokes_label(keystrokes: &[KeybindingKeystroke]) -> SharedString {
+    keystrokes
         .iter()
         .map(|keystroke| Kbd::format(keystroke.inner()))
         .collect::<Vec<_>>()
@@ -597,7 +690,7 @@ fn labels_in(keymap: &Keymap, action: &dyn Action, stack: &[KeyContext]) -> Vec<
         if !binding.action().partial_eq(action) || !applies_in(binding, stack) {
             continue;
         }
-        let label = keystrokes_label(binding);
+        let label = keystrokes_label(binding.keystrokes());
         if !labels.contains(&label) {
             labels.push(label);
         }
@@ -1388,26 +1481,15 @@ pub fn help_keys_for(row: &HelpRow, single_file: bool, cx: &App) -> SharedString
         let action = (key.action)();
         let found: Vec<SharedString> = match key.keystroke {
             Some(keystroke) => {
-                let Ok(probe) = KeyBinding::load(
-                    keystroke,
-                    action.boxed_clone(),
-                    None,
-                    false,
-                    None,
-                    &DummyKeyboardMapper,
-                ) else {
+                let Some(probe) = binding_keystrokes(keystroke) else {
                     continue;
                 };
-                let bound = keymap.bindings().any(|binding| {
-                    binding.action().partial_eq(action.as_ref())
-                        && binding.keystrokes() == probe.keystrokes()
-                        && applies_in(binding, &stack)
-                }) && !shadowed_by_other_action(
-                    &keymap,
-                    probe.keystrokes(),
-                    action.as_ref(),
-                    &stack,
-                );
+                let bound =
+                    keymap.bindings().any(|binding| {
+                        binding.action().partial_eq(action.as_ref())
+                            && binding.keystrokes() == probe.as_slice()
+                            && applies_in(binding, &stack)
+                    }) && !shadowed_by_other_action(&keymap, &probe, action.as_ref(), &stack);
                 if bound {
                     vec![keystrokes_label(&probe)]
                 } else {
@@ -1476,10 +1558,10 @@ pub fn validate_keys(keys: &KeysConfig) -> KeyValidation {
 /// shortcuts-dialog label of the row and `conversation list` / `viewer`.
 /// Only rows in the user bindings' own contexts count (§8.5).
 fn shadowed_static_rows(chord: &KeyChord) -> Vec<(&'static str, &'static str)> {
-    let Ok(probe) = gpui_kit::Keystroke::parse(&chord.gpui_keystroke()) else {
+    let Ok(probe) = parse_keystroke(&chord.gpui_keystroke()) else {
         return Vec::new();
     };
-    let wanted = probe.unparse();
+    let wanted = probe.unparse(HOST_OS);
     let mut found: Vec<(&'static str, &'static str)> = Vec::new();
     for row in shadowable_static_rows() {
         if row.keystroke != wanted {
@@ -1538,7 +1620,7 @@ fn shadowable_static_rows() -> &'static [ShadowableRow] {
                     .then_some(row.label)
             });
             rows.push(ShadowableRow {
-                keystroke: keystroke.inner().unparse(),
+                keystroke: keystroke.inner().unparse(HOST_OS),
                 place,
                 label,
             });
@@ -1567,7 +1649,7 @@ pub fn validate_bindings(keys: &KeyBindings) -> KeyValidation {
             ));
             continue;
         }
-        if let Err(error) = gpui_kit::Keystroke::parse(&chord.gpui_keystroke()) {
+        if let Err(error) = parse_keystroke(&chord.gpui_keystroke()) {
             validation
                 .errors
                 .push((*action, format!("Invalid key binding: {label} ({error})")));
@@ -1732,6 +1814,34 @@ mod tests {
         }
     }
 
+    /// [`binding`] reads `secondary-` as this platform's modifier and keeps
+    /// the keystrokes as written, and text GPUI cannot parse is an error
+    /// (`KeyBinding::new` alone would panic on both, gpui-pre 0.3.16).
+    #[test]
+    fn bindings_spell_out_the_secondary_modifier() {
+        let bound = binding("secondary-shift-p  f5", Quit, CTX_WORKSPACE).unwrap();
+        let first = Keystroke::parse(if MAC { "cmd-shift-p" } else { "ctrl-shift-p" }).unwrap();
+        let second = Keystroke::parse("f5").unwrap();
+        let inner: Vec<&Keystroke> = bound.keystrokes().iter().map(|k| k.inner()).collect();
+        assert_eq!(inner, [&first, &second]);
+        assert_eq!(
+            binding_keystrokes("secondary-shift-p f5").as_deref(),
+            Some(bound.keystrokes())
+        );
+        // `-` as the key, after the modifier.
+        let minus = binding("secondary--", Quit, "").unwrap();
+        assert_eq!(minus.keystrokes()[0].inner().key, "-");
+        assert!(minus.predicate().is_none());
+
+        assert!(binding("ctrl-a-b", Quit, CTX_WORKSPACE).is_err());
+        assert!(binding_keystrokes("f5 ctrl-a-b").is_none());
+        // One kept text per spelling, however often it is bound.
+        assert!(std::ptr::eq(
+            interned("ctrl-shift-p"),
+            interned(&String::from("ctrl-shift-p"))
+        ));
+    }
+
     #[test]
     fn help_row_keystrokes_parse() {
         for row in help_rows() {
@@ -1739,15 +1849,7 @@ mod tests {
             for key in row.keys {
                 if let Some(keystroke) = key.keystroke {
                     assert!(
-                        KeyBinding::load(
-                            keystroke,
-                            (key.action)(),
-                            None,
-                            false,
-                            None,
-                            &DummyKeyboardMapper,
-                        )
-                        .is_ok(),
+                        binding_keystrokes(keystroke).is_some(),
                         "{keystroke} ({})",
                         row.label
                     );

@@ -83,7 +83,9 @@ $seeded = Invoke-Seed -Name "'$dest'" `
     -Create {
         $names = @(Get-WorkspaceOutputNames $root)
         $excludeFiles = foreach ($n in $names) { $n; "$n-*"; "$n.*"; "lib$n-*"; "lib$n.*" }
-        $excludeDirs = foreach ($n in $names) { "$n-*" }
+        # A path package's build units: build\<package>\<hash>\ since cargo 1.100 (by full path,
+        # like incremental\), <name>-<hash>\ in build\ and .fingerprint\ before it.
+        $excludeDirs = foreach ($n in $names) { "$n-*"; Join-Path $source "build\$n" }
         # /COPY:DAT and /DCOPY:DAT keep the timestamps. incremental\ and examples\ by full path, so
         # that a folder of the same name inside a build script's OUT_DIR is still copied.
         $arguments = @($source, $dest, '/E', '/COPY:DAT', '/DCOPY:DAT', '/MT:16', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NP',

@@ -515,7 +515,7 @@ fn a_deletion_during_a_pending_lexical_search(cx: &mut TestAppContext) {
     let victim = f.list.selected_path(cx).expect("a selected row");
     f.focus_list(cx);
     cx.update_window(f.handle(), |_, window, cx| {
-        window.dispatch_keystroke(gpui_kit::Keystroke::parse("s").unwrap(), cx)
+        window.dispatch_keystroke(crate::keymap::parse_keystroke("s").unwrap(), cx)
     })
     .unwrap();
     let pending = f

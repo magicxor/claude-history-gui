@@ -43,9 +43,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase,
     DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Render, ScrollWheelEvent, Size, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, WindowBounds, WindowOptions,
-    canvas, div, px, rems, size,
+    ParentElement as _, Render, ScrollEvent, Size, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, WindowBounds, WindowOptions, canvas, div, px,
+    rems, size,
 };
 
 use crate::actions::*;
@@ -208,7 +208,7 @@ impl FrameStats {
         let stats = self.clone();
         window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| stats.count_input(phase));
         let stats = self.clone();
-        window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, _| stats.count_input(phase));
+        window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| stats.count_input(phase));
     }
 
     /// Time since the last frame ended.
@@ -1387,13 +1387,21 @@ impl Render for Workspace {
 }
 
 /// Open the main window (§11.1 step 3) and register its should-close
-/// handler (closing it quits, PD6).
-pub fn open_main_window(cx: &mut App) -> AnyWindowHandle {
-    open_main_window_with_view(cx).0
+/// handler (closing it quits, PD6). GPUI opens windows asynchronously
+/// (gpui-pre 0.3.16): the task gives the handle once the window is open, and
+/// dropping the task before that cancels it.
+pub fn open_main_window(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let opening = open_main_window_with_view(cx);
+    cx.spawn(async move |_| {
+        let (handle, _workspace) = opening.await?;
+        Ok(handle)
+    })
 }
 
-/// [`open_main_window`], also returning the root view.
-pub fn open_main_window_with_view(cx: &mut App) -> (AnyWindowHandle, Entity<Workspace>) {
+/// [`open_main_window`], also giving the root view.
+pub fn open_main_window_with_view(
+    cx: &mut App,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Workspace>)>> {
     let options = main_window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
         window.on_window_should_close(cx, |_, cx| {
@@ -1402,7 +1410,6 @@ pub fn open_main_window_with_view(cx: &mut App) -> (AnyWindowHandle, Entity<Work
         });
         cx.new(|cx| Workspace::new(window, cx))
     })
-    .expect("failed to open the main window")
 }
 
 /// The main window's options: the remembered placement when
@@ -1451,7 +1458,17 @@ pub fn show_main_window(cx: &mut App) {
     {
         return;
     }
-    open_main_window(cx);
+    let opening = open_main_window(cx);
+    cx.spawn(async move |_| {
+        // The app is quitting, or the platform refused the window.
+        if let Err(error) = opening.await {
+            claude_history_core::debug::error(
+                Some(claude_history_core::debug::DebugLevel::Error),
+                &format!("Couldn't open the main window: {error:#}"),
+            );
+        }
+    })
+    .detach();
 }
 
 /// A test/QA helper: the main window size as `Size<Pixels>`.

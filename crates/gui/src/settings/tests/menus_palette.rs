@@ -322,7 +322,7 @@ fn open_probe(
     Rc<RefCell<Vec<&'static str>>>,
 ) {
     let seen = Rc::new(RefCell::new(Vec::new()));
-    let result = {
+    let opening = {
         let seen = seen.clone();
         cx.update(move |cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
@@ -331,10 +331,9 @@ fn open_probe(
                     seen,
                 })
             })
-            .expect("open the probe window")
         })
     };
-    let (handle, probe) = result;
+    let (handle, probe) = crate::test_support::opened(cx, opening);
     activate(cx, handle);
     let focus = cx.read(|cx| probe.read(cx).focus.clone());
     cx.update_window(handle, |_, window, cx| focus.focus(window, cx))

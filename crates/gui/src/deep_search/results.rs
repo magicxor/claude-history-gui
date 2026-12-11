@@ -1004,7 +1004,7 @@ impl ResultsView {
             let view = cx.entity().downgrade();
             cx.intercept_keystrokes(move |event, _, cx| {
                 let secondary =
-                    event.keystroke.key == "enter" && event.keystroke.modifiers.secondary();
+                    event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx);
                 view.update(cx, |this, _| this.enter_secondary = secondary)
                     .ok();
             })
@@ -1555,7 +1555,7 @@ impl ResultsView {
 
     fn on_open(&mut self, _: &DeepOpenHit, window: &mut Window, cx: &mut Context<Self>) {
         // `secondary-enter` also opens the hit and moves focus to the viewer.
-        let secondary = window.modifiers().secondary() || self.enter_secondary;
+        let secondary = window.modifiers().secondary(cx) || self.enter_secondary;
         self.open_selected(secondary, cx);
     }
 

@@ -335,10 +335,8 @@ fn the_agent_panel_state_follows_the_ui_and_is_restored(cx: &mut TestAppContext)
     });
 
     // A second main window starts with the remembered panel.
-    let (_handle2, ws2) = cx.update(|cx| {
-        let (handle, view) = crate::workspace::open_main_window_with_view(cx);
-        (handle, view)
-    });
+    let opening = cx.update(crate::workspace::open_main_window_with_view);
+    let (_handle2, ws2) = crate::test_support::opened(cx, opening);
     cx.run_until_parked();
     cx.read(|cx| {
         let panel2 = ws2.read(cx).viewer().read(cx).agent_panel().read(cx);

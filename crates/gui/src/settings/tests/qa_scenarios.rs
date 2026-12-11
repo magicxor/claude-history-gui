@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use gpui_kit::{Keystroke, TestAppContext};
+use gpui_kit::TestAppContext;
 
 const SCENARIOS: [&str; 3] = ["settings-keys.qa", "theme.qa", "palette.qa"];
 
@@ -106,7 +106,7 @@ fn scenario_keystrokes_parse() {
         for (number, line) in steps(&read(name)) {
             if let Some(keys) = line.strip_prefix("key ") {
                 for key in keys.split_whitespace() {
-                    Keystroke::parse(key)
+                    crate::keymap::parse_keystroke(key)
                         .unwrap_or_else(|e| panic!("{name}:{number}: key `{key}`: {e}"));
                 }
             }

@@ -355,7 +355,7 @@ async fn execute(step: &Step, args: &QaArgs, cx: &mut AsyncWindowContext) -> (St
             if status != Status::Pass {
                 return (status, detail);
             }
-            let keystroke = match Keystroke::parse("secondary-v") {
+            let keystroke = match crate::keymap::parse_keystroke("secondary-v") {
                 Ok(keystroke) => keystroke,
                 Err(error) => return fail(format!("bad paste keystroke: {error}")),
             };
@@ -413,7 +413,7 @@ async fn execute(step: &Step, args: &QaArgs, cx: &mut AsyncWindowContext) -> (St
         },
         Step::Key(keys) => {
             for key in keys {
-                match Keystroke::parse(key) {
+                match crate::keymap::parse_keystroke(key) {
                     Ok(keystroke) => {
                         cx.update(|window, cx| {
                             window.dispatch_keystroke(keystroke, cx);
@@ -431,7 +431,7 @@ async fn execute(step: &Step, args: &QaArgs, cx: &mut AsyncWindowContext) -> (St
             count,
             interval,
         } => {
-            let keystroke = match Keystroke::parse(key) {
+            let keystroke = match crate::keymap::parse_keystroke(key) {
                 Ok(keystroke) => keystroke,
                 Err(error) => return fail(format!("bad keystroke '{key}': {error}")),
             };
