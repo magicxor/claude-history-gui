@@ -452,4 +452,7 @@ fn a_click_on_the_shown_row_brings_its_hit_back(cx: &mut TestAppContext) {
     place(cx, f.handle, &viewer);
     assert!(cx.read(|cx| viewer.read(cx).list_state().logical_scroll_top().item_ix) > 0);
     assert_hit_in_view(cx, &f, &viewer);
+    // Erasing a Deep search query drops only a hit a Deep search opened.
+    viewer.update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+    assert!(cx.read(|cx| viewer.read(cx).list_hit().is_some()));
 }

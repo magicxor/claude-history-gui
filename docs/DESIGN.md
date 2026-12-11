@@ -2376,7 +2376,10 @@ row), taken from the handle LRU (§9.7).
   evidence: the row's snippet }`, `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals
   the message as before (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and a
   running `/` search), finds it in the background and places it like the list's hit; the snippet points the anchor at
-  the hit's own message. Without a matching line the message's top stays in view.
+  the hit's own message. Without a matching line the message's top stays in view. Erasing the Deep search query
+  (typed away, or ✕, which clears it the same way) emits `DeepSearchEvent::QueryCleared`; the workspace calls
+  `ViewerPane::clear_reveal_hit`, which drops the highlights of a hit a reveal brought (`hit_from_reveal`) and leaves
+  a list hit and the viewport alone.
 * The hit's overlay and the `/` search's are never drawn together (one overlay of disjoint matches per segment,
   §9.4): `/` drops the hit, a new hit ends a running search.
 * Hidden tool output is neither searched nor expanded (upstream renders the preview with nothing expanded); an
@@ -4144,7 +4147,7 @@ Consumes: core `agent` (`AgentService` + `with_cancellation` K7, `respond`, `Age
 `SemanticGate`, `widgets::{time_range, text_view}`, `notify`, `tools::open_generate_semantic_cache`.
 Provides:
 ```rust
-pub enum DeepSearchEvent { OpenHit { target: ConversationTarget, reveal: RevealRequest, focus_viewer: bool, agent_tab: Option<AgentTab> } }
+pub enum DeepSearchEvent { OpenHit { target: ConversationTarget, reveal: RevealRequest, focus_viewer: bool, agent_tab: Option<AgentTab> }, QueryCleared /* fork, §9.8a */ }
 impl DeepSearchPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self;
     pub fn focus_query(&self, window: &mut Window, cx: &mut App);

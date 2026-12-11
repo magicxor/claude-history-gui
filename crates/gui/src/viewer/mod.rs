@@ -352,6 +352,9 @@ pub struct ViewerPane {
     hovered_link: Option<SharedString>,
     reveal: Option<RevealTarget>,
     reveal_y: Rc<Cell<Option<Point<Pixels>>>>,
+    /// The search hit came with a reveal (a Deep search hit), not from the
+    /// list: only that one goes when the Deep search query is erased.
+    hit_from_reveal: bool,
     /// The list's search hit the conversation is shown at (upstream 411e227
     /// list preview, L-109): kept until another conversation opens without
     /// one, the list's query is cleared or a `/` search starts.
@@ -470,6 +473,7 @@ impl ViewerPane {
             hovered_link: None,
             reveal: None,
             reveal_y: Rc::new(Cell::new(None)),
+            hit_from_reveal: false,
             list_hit: None,
             hit_view: None,
             hit_scroll: None,
@@ -520,6 +524,7 @@ impl ViewerPane {
             self.file_error = None;
             self.prefs = app_state(cx).view_defaults;
             self.list_hit = req.list_hit.clone();
+            self.hit_from_reveal = false;
             self.start_open(req.reveal.clone(), cx);
             self.agent_panel.update(cx, |panel, cx| {
                 panel.set_viewer_target(Some(req.target.clone()), cx)
@@ -558,6 +563,7 @@ impl ViewerPane {
         self.file_error = None;
         self.back_stack.clear();
         self.list_hit = None;
+        self.hit_from_reveal = false;
         self._hit_task = Task::ready(());
         if self.target.take().is_some() {
             self.header = None;
@@ -1764,12 +1770,22 @@ impl ViewerPane {
     /// appear once it is found.
     fn take_reveal_hit(&mut self, hit: ListHit) {
         self.list_hit = Some(hit);
+        self.hit_from_reveal = true;
         self.hit_view = None;
         self._hit_task = Task::ready(());
         if self.search.mode() != ViewSearchMode::Off {
             self.search = ViewSearch::new();
             self.find_open = false;
             self.update_match_map();
+        }
+    }
+
+    /// Drop the highlights of a hit a reveal brought (the Deep search query
+    /// was erased); a list hit stays. The viewport stays.
+    pub fn clear_reveal_hit(&mut self, cx: &mut Context<Self>) {
+        if self.hit_from_reveal && self.list_hit.is_some() {
+            self.forget_list_hit();
+            cx.notify();
         }
     }
 
@@ -1829,6 +1845,7 @@ impl ViewerPane {
             return;
         }
         self.list_hit = hit;
+        self.hit_from_reveal = false;
         if self.search.mode() != ViewSearchMode::Off {
             self.search = ViewSearch::new();
             self.find_open = false;
@@ -1844,6 +1861,7 @@ impl ViewerPane {
     /// Drop the list hit and its highlights (the viewport stays).
     fn forget_list_hit(&mut self) {
         self.list_hit = None;
+        self.hit_from_reveal = false;
         self.hit_view = None;
         self._hit_task = Task::ready(());
         if self.hit_scroll.take().is_some() {

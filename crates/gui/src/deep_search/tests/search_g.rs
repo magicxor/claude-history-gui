@@ -533,7 +533,10 @@ fn opening_a_hit_emits_the_target_and_the_ordinal(cx: &mut TestAppContext) {
         reveal,
         focus_viewer,
         agent_tab,
-    } = first;
+    } = first
+    else {
+        panic!("an OpenHit event")
+    };
     assert_eq!(target.path, corpus.retry);
     assert_eq!(target.title.as_ref(), "Token refresh retry");
     assert!(!focus_viewer && agent_tab.is_none());
@@ -564,7 +567,9 @@ fn opening_a_hit_emits_the_target_and_the_ordinal(cx: &mut TestAppContext) {
     f.results
         .update(cx, |results, cx| results.open_selected(true, cx));
     let last = events.borrow().last().cloned().unwrap();
-    let DeepSearchEvent::OpenHit { focus_viewer, .. } = last;
+    let DeepSearchEvent::OpenHit { focus_viewer, .. } = last else {
+        panic!("an OpenHit event")
+    };
     assert!(focus_viewer);
 }
 
@@ -634,12 +639,18 @@ fn the_hit_menu_actions(cx: &mut TestAppContext) {
         let last = events.borrow().last().cloned().unwrap();
         let DeepSearchEvent::OpenHit {
             agent_tab, target, ..
-        } = last;
+        } = last
+        else {
+            panic!("an OpenHit event")
+        };
         assert_eq!(agent_tab, Some(tab));
         assert_eq!(target.path, info.path);
     }
     act(cx, HitAction::Open);
-    let DeepSearchEvent::OpenHit { agent_tab, .. } = events.borrow().last().cloned().unwrap();
+    let DeepSearchEvent::OpenHit { agent_tab, .. } = events.borrow().last().cloned().unwrap()
+    else {
+        panic!("an OpenHit event")
+    };
     assert_eq!(agent_tab, None);
 }
 
@@ -847,4 +858,52 @@ fn only_my_messages_searches_what_the_person_typed(cx: &mut TestAppContext) {
     );
     args.user_only = true;
     assert_eq!(text.text(), expected(&world, args).text());
+}
+
+/// §9.8a (fork): a Deep search hit opens in the viewer with its query's
+/// matches highlighted; erasing the query (typed away, or ✕, which clears it
+/// the same way) emits `QueryCleared` and the viewer drops those highlights.
+#[gpui_kit::test]
+fn erasing_the_query_drops_the_opened_hits_highlights(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let f = DeepFixture::open(cx, &world, &[]);
+    let events = f.record(cx);
+    f.search(cx, "retry");
+    f.results
+        .update(cx, |results, cx| results.open_selected(false, cx));
+    cx.run_until_parked();
+    let viewer = cx.read(|cx| f.ws.read(cx).viewer().clone());
+    crate::test_support::fixtures_viewer::wait_viewer_ready(cx, f.handle, &viewer);
+    cx.run_until_parked();
+    f.render(cx);
+    cx.read(|cx| {
+        let viewer = viewer.read(cx);
+        assert_eq!(
+            viewer.target().map(|t| t.path.clone()),
+            Some(corpus.retry.clone())
+        );
+        assert_eq!(
+            viewer.list_hit().map(|hit| hit.query.as_str()),
+            Some("retry")
+        );
+        assert!(viewer.hit_matches().is_some(), "highlighted");
+    });
+
+    cx.dispatch_action(f.handle, crate::actions::FocusDeepSearch);
+    f.render(cx);
+    f.with(cx, |pane, window, cx| pane.focus_query(window, cx));
+    cx.simulate_keystrokes(f.handle, "secondary-a backspace");
+    cx.run_until_parked();
+    assert!(events.borrow().contains(&DeepSearchEvent::QueryCleared));
+    cx.read(|cx| {
+        let viewer = viewer.read(cx);
+        assert!(viewer.list_hit().is_none());
+        assert!(viewer.hit_matches().is_none());
+        assert_eq!(
+            viewer.target().map(|t| t.path.clone()),
+            Some(corpus.retry.clone()),
+            "the conversation stays"
+        );
+    });
 }

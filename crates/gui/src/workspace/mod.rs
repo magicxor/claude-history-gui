@@ -776,12 +776,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let DeepSearchEvent::OpenHit {
-            target,
-            reveal,
-            focus_viewer,
-            agent_tab,
-        } = event;
+        let (target, reveal, focus_viewer, agent_tab) = match event {
+            DeepSearchEvent::OpenHit {
+                target,
+                reveal,
+                focus_viewer,
+                agent_tab,
+            } => (target, reveal, focus_viewer, agent_tab),
+            DeepSearchEvent::QueryCleared => {
+                self.viewer
+                    .update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+                return;
+            }
+        };
         let req = OpenRequest::new(target.clone(), *focus_viewer)
             .with_reveal(reveal.clone())
             .with_agent_tab(*agent_tab);
