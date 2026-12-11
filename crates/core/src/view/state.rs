@@ -201,6 +201,19 @@ impl ViewerModel {
             .map(|&(entry_index, _)| entry_index)
     }
 
+    /// The last entry of agent message `mN`: for a streamed assistant
+    /// message, the record that replaces the others last (the one the agent
+    /// transcript reads); otherwise the same entry as
+    /// [`Self::entry_for_agent_ordinal`]. `None` when there is no such
+    /// message.
+    pub fn last_entry_for_agent_ordinal(&self, ordinal: usize) -> Option<usize> {
+        self.agent_ordinals
+            .iter()
+            .rev()
+            .find(|(_, placed)| *placed == ordinal)
+            .map(|&(entry_index, _)| entry_index)
+    }
+
     /// The agent message ordinal (`mN`) of the entry `entry_index`, or
     /// `None` for an entry that is not an agent message (metadata, a
     /// Warmup exchange, `/clear`, an entry without content). Every record

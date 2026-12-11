@@ -1749,9 +1749,11 @@ impl ViewerPane {
         // is revealed, then placed in view.
         let scope = match (&reveal.hit, reveal.kind) {
             (Some(hit), RevealKind::AgentOrdinal { .. }) => entry.map(|first| {
+                // The last record of the last message: a streamed message's
+                // replacement records carry its ordinal too.
                 let last = loaded
                     .model
-                    .entry_for_agent_ordinal(hit.last_ordinal)
+                    .last_entry_for_agent_ordinal(hit.last_ordinal)
                     .filter(|&last| last >= first)
                     .unwrap_or(first);
                 first..=last

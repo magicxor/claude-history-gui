@@ -950,8 +950,11 @@ fn agent_ordinals_match_the_agent_transcript() {
     assert_eq!(viewer.entry_for_agent_ordinal(2), Some(3));
     assert_eq!(viewer.agent_ordinal_for_entry(3), Some(2));
     assert_eq!(viewer.agent_ordinal_for_entry(4), Some(2));
+    // Its last record (the one the agent transcript reads) ends it.
+    assert_eq!(viewer.last_entry_for_agent_ordinal(2), Some(4));
     for (ordinal, entry) in [(1, 2), (3, 5), (4, 6), (5, 9)] {
         assert_eq!(viewer.entry_for_agent_ordinal(ordinal), Some(entry));
+        assert_eq!(viewer.last_entry_for_agent_ordinal(ordinal), Some(entry));
     }
     // Warmup exchange, /clear and summary are not messages.
     for entry in [0, 1, 7, 8, 42] {
@@ -959,6 +962,7 @@ fn agent_ordinals_match_the_agent_transcript() {
     }
     assert_eq!(viewer.entry_for_agent_ordinal(0), None);
     assert_eq!(viewer.entry_for_agent_ordinal(6), None);
+    assert_eq!(viewer.last_entry_for_agent_ordinal(6), None);
 }
 
 #[test]
