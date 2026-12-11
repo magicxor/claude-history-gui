@@ -592,6 +592,7 @@ impl Render for DeleteEmptyDialog {
                                 .update(cx, |this, cx| this.set_scope(scope, cx))
                                 .ok();
                         },
+                        cx,
                     ))
                     .child(
                         Checkbox::new("empty-include-recent")

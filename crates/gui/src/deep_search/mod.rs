@@ -36,7 +36,7 @@ use std::rc::Rc;
 use claude_history_core::agent::AgentRequest;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -62,6 +62,8 @@ use crate::qa_ext::QaExt as _;
 use crate::widgets::time_range::{TimeRangeChoice, time_range_button};
 
 /// Events of the Deep search pane (§7.2).
+// One event per user action, moved once: boxing `OpenHit` buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeepSearchEvent {
     /// Open a hit: the target comes from the hit's `AgentConversationInfo`
@@ -74,6 +76,9 @@ pub enum DeepSearchEvent {
         focus_viewer: bool,
         agent_tab: Option<AgentTab>,
     },
+    /// The query was erased (typed away or cleared with ✕): the viewer drops
+    /// the highlights of a hit opened from here (§9.8a).
+    QueryCleared,
 }
 
 /// The Deep search tab.
@@ -135,6 +140,11 @@ impl DeepSearchPane {
         let subscriptions = vec![
             cx.on_focus_in(&focus, window, |_, window, cx| {
                 ActivePane::set(cx, window.window_handle(), PaneFocus::DeepSearch);
+            }),
+            cx.subscribe_in(&query, window, |_, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) && state.read(cx).value().trim().is_empty() {
+                    cx.emit(DeepSearchEvent::QueryCleared);
+                }
             }),
             // The tab root itself never keeps focus: hand it to the query.
             cx.on_focus(&focus, window, |this, window, cx| {
@@ -459,6 +469,9 @@ impl DeepSearchPane {
         } else if !self.query.read(cx).value().is_empty() {
             self.query
                 .update(cx, |query, cx| query.set_value("", window, cx));
+            // `set_value` sends no `InputEvent::Change`: say it here, like the
+            // input's own clear does (§9.8a).
+            cx.emit(DeepSearchEvent::QueryCleared);
         } else {
             window.dispatch_action(Box::new(FocusConversations), cx);
         }
@@ -628,6 +641,7 @@ impl Render for DeepSearchPane {
                         view.update(cx, |this, cx| this.set_mode(ModeChoice::ALL[ix], cx));
                     }
                 }),
+                cx,
             ))
             .child(div().flex_1())
             .child(div().qa_id("deep:options").child({
@@ -703,6 +717,7 @@ impl Render for DeepSearchPane {
                                         });
                                     }
                                 }),
+                                cx,
                             ))
                             .child(div().text_xs().text_color(muted).child("Time"))
                             .child(time_range_button("deep-time", time_choice, {
@@ -771,6 +786,7 @@ impl Render for DeepSearchPane {
                                         view.update(cx, |this, cx| this.set_flat(ix == 1, cx));
                                     }
                                 }),
+                                cx,
                             )),
                     )
                     .child(

@@ -60,6 +60,7 @@ mod tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -183,10 +184,12 @@ enum AfterRebuild {
     Nothing,
     /// A hidden match was expanded: recompute and reveal the current match.
     RevealCurrentMatch,
-    /// Reveal an entry (agent reveal with a visibility hint).
+    /// Reveal an entry (agent reveal with a visibility hint); with
+    /// `place_hit`, then show the search hit found in it (§9.8a).
     RevealEntry {
         entry: Option<usize>,
         not_found: String,
+        place_hit: bool,
     },
 }
 
@@ -327,6 +330,10 @@ pub struct ViewerPane {
     pending: Option<PendingBuild>,
     list: ListState,
     nav: MessageNav,
+    /// The focus bar is shown (§9.9): only while you step through the
+    /// messages with J/K; a click, a search hit or any other scroll keeps the
+    /// focus (for `y` and the next step) but hides the bar.
+    nav_marker: bool,
     search: ViewSearch<SegMatch>,
     search_index: Option<SearchIndex>,
     matches_by_item: Rc<MatchesByItem>,
@@ -346,6 +353,12 @@ pub struct ViewerPane {
     hovered_link: Option<SharedString>,
     reveal: Option<RevealTarget>,
     reveal_y: Rc<Cell<Option<Point<Pixels>>>>,
+    /// The search hit came with a reveal (a Deep search hit), not from the
+    /// list: only that one goes when the Deep search query is erased.
+    hit_from_reveal: bool,
+    /// The entries (messages) the hit's anchor may be in: a Deep search hit's
+    /// focus range; `None` for the list's hit (the whole conversation).
+    hit_scope: Option<RangeInclusive<usize>>,
     /// The list's search hit the conversation is shown at (upstream 411e227
     /// list preview, L-109): kept until another conversation opens without
     /// one, the list's query is cleared or a `/` search starts.
@@ -446,6 +459,7 @@ impl ViewerPane {
             pending: None,
             list,
             nav: MessageNav::new(0),
+            nav_marker: false,
             search: ViewSearch::new(),
             search_index: None,
             matches_by_item: Rc::new(MatchesByItem::new()),
@@ -463,6 +477,8 @@ impl ViewerPane {
             hovered_link: None,
             reveal: None,
             reveal_y: Rc::new(Cell::new(None)),
+            hit_from_reveal: false,
+            hit_scope: None,
             list_hit: None,
             hit_view: None,
             hit_scroll: None,
@@ -513,13 +529,19 @@ impl ViewerPane {
             self.file_error = None;
             self.prefs = app_state(cx).view_defaults;
             self.list_hit = req.list_hit.clone();
+            self.hit_from_reveal = false;
+            self.hit_scope = None;
             self.start_open(req.reveal.clone(), cx);
             self.agent_panel.update(cx, |panel, cx| {
                 panel.set_viewer_target(Some(req.target.clone()), cx)
             });
             cx.emit(ViewerPaneEvent::TargetChanged(Some(req.target)));
         } else {
-            if req.list_hit.is_some() {
+            if req.list_hit.is_some() && req.list_hit == self.list_hit {
+                // An explicit open of the hit already shown (Enter, a
+                // double-click): bring it back into view.
+                self.replace_hit(cx);
+            } else if req.list_hit.is_some() {
                 self.set_list_hit(req.list_hit, cx);
             }
             if let Some(reveal) = req.reveal {
@@ -547,6 +569,8 @@ impl ViewerPane {
         self.file_error = None;
         self.back_stack.clear();
         self.list_hit = None;
+        self.hit_from_reveal = false;
+        self.hit_scope = None;
         self._hit_task = Task::ready(());
         if self.target.take().is_some() {
             self.header = None;
@@ -1011,6 +1035,11 @@ impl ViewerPane {
         &self.nav
     }
 
+    /// Whether the focus bar is drawn (only while stepping with J/K, §9.9).
+    pub fn nav_marker_shown(&self) -> bool {
+        self.nav_marker && self.nav.highlighted().is_some()
+    }
+
     pub fn view_search(&self) -> &ViewSearch<SegMatch> {
         &self.search
     }
@@ -1205,6 +1234,7 @@ impl ViewerPane {
 
     fn reset_view_state(&mut self) {
         self.nav = MessageNav::new(0);
+        self.nav_marker = false;
         self.search = ViewSearch::new();
         self.search_index = None;
         self.matches_by_item = Rc::new(MatchesByItem::new());
@@ -1255,6 +1285,7 @@ impl ViewerPane {
                 prefs: self.prefs,
                 history: crate::globals::env_history(cx),
                 hit: self.list_hit.clone(),
+                hit_scope: self.hit_scope.clone(),
             },
             cx,
         );
@@ -1307,6 +1338,7 @@ impl ViewerPane {
                     let job = BuildJob::Rebuild {
                         model: built.model,
                         hit: self.list_hit.clone(),
+                        hit_scope: self.hit_scope.clone(),
                     };
                     let generation = self.submit(job, cx);
                     self.pending = Some(PendingBuild {
@@ -1491,9 +1523,17 @@ impl ViewerPane {
                     self.reveal_match(&current, true, window, cx);
                 }
             }
-            AfterRebuild::RevealEntry { entry, not_found } => {
+            AfterRebuild::RevealEntry {
+                entry,
+                not_found,
+                place_hit,
+            } => {
                 self.refresh_search(cx);
                 self.reveal_entry(entry, &not_found, window, cx);
+                // The rebuild found the hit in the new items (`apply_found`).
+                if place_hit && self.hit_anchor().is_some() {
+                    self.place_hit(cx);
+                }
             }
         }
     }
@@ -1531,7 +1571,15 @@ impl ViewerPane {
         loaded.model.prefs = prefs;
         let model = loaded.model.clone();
         let hit = self.list_hit.clone();
-        let generation = self.submit(BuildJob::Rebuild { model, hit }, cx);
+        let hit_scope = self.hit_scope.clone();
+        let generation = self.submit(
+            BuildJob::Rebuild {
+                model,
+                hit,
+                hit_scope,
+            },
+            cx,
+        );
         self.pending = Some(PendingBuild {
             generation,
             kind: PendingKind::Rebuild { anchor, then },
@@ -1631,6 +1679,7 @@ impl ViewerPane {
         loaded.model.toggle_expanded(id);
         if let Some(position) = loaded.items.get(item_ix).and_then(|item| item.nav_position) {
             self.nav.focus(position);
+            self.nav_marker = false;
         }
         self.rebuild(AfterRebuild::Nothing, cx);
     }
@@ -1695,6 +1744,29 @@ impl ViewerPane {
                 None,
             ),
         };
+        // A Deep search hit: shown like the list's hit (§9.8a), anchored in
+        // the hit's own messages, found in the background after the message
+        // is revealed, then placed in view.
+        let scope = match (&reveal.hit, reveal.kind) {
+            (Some(hit), RevealKind::AgentOrdinal { .. }) => entry.map(|first| {
+                // The last record of the last message: a streamed message's
+                // replacement records carry its ordinal too.
+                let last = loaded
+                    .model
+                    .last_entry_for_agent_ordinal(hit.last_ordinal)
+                    .filter(|&last| last >= first)
+                    .unwrap_or(first);
+                first..=last
+            }),
+            _ => entry.map(|entry| entry..=entry),
+        };
+        let place_hit = match reveal.hit {
+            Some(hit) => {
+                self.take_reveal_hit(hit.hit, scope);
+                true
+            }
+            None => false,
+        };
         if let Some(hint) = hint {
             let mut prefs = self.prefs;
             if (hint.tools || hint.tool_results) && !prefs.tool_display.shows_details() {
@@ -1706,11 +1778,66 @@ impl ViewerPane {
             if prefs != self.prefs {
                 // This view only; not remembered as a default.
                 self.prefs = prefs;
-                self.rebuild(AfterRebuild::RevealEntry { entry, not_found }, cx);
+                self.rebuild(
+                    AfterRebuild::RevealEntry {
+                        entry,
+                        not_found,
+                        place_hit,
+                    },
+                    cx,
+                );
                 return;
             }
         }
         self.reveal_entry(entry, &not_found, window, cx);
+        if place_hit {
+            // No anchor yet, so the found one counts as moved and is placed.
+            self.refind_hit(cx);
+        }
+    }
+
+    /// Make `hit` the viewer's search hit (a reveal that carries one): it
+    /// replaces the list's hit and a running `/` search; its highlights
+    /// appear once it is found.
+    fn take_reveal_hit(&mut self, hit: ListHit, scope: Option<RangeInclusive<usize>>) {
+        self.list_hit = Some(hit);
+        self.hit_from_reveal = true;
+        self.hit_scope = scope;
+        self.hit_view = None;
+        self._hit_task = Task::ready(());
+        if self.search.mode() != ViewSearchMode::Off {
+            self.search = ViewSearch::new();
+            self.find_open = false;
+            self.update_match_map();
+        }
+    }
+
+    /// Drop the highlights of a hit a reveal brought (the Deep search query
+    /// was erased); a list hit stays. The viewport stays.
+    pub fn clear_reveal_hit(&mut self, cx: &mut Context<Self>) {
+        // A reveal still waiting for its conversation to open: it keeps its
+        // message and loses its hit.
+        if let Some(PendingBuild {
+            kind: PendingKind::Open {
+                reveal: Some(reveal),
+            },
+            ..
+        }) = self.pending.as_mut()
+        {
+            reveal.hit = None;
+        }
+        if self.hit_from_reveal && self.list_hit.is_some() {
+            self.forget_list_hit();
+            cx.notify();
+        }
+    }
+
+    /// Bring the current search hit back into view (a click on the list row
+    /// already shown, after scrolling away from its hit).
+    pub fn replace_hit(&mut self, cx: &mut Context<Self>) {
+        if self.hit_anchor().is_some() {
+            self.place_hit(cx);
+        }
     }
 
     fn reveal_entry(
@@ -1729,6 +1856,7 @@ impl ViewerPane {
             return;
         };
         self.nav.focus(position);
+        self.nav_marker = false;
         if let Some(first) = nav::first_item_of(&loaded.info, position) {
             self.list.scroll_to(ListOffset {
                 item_ix: first,
@@ -1760,6 +1888,8 @@ impl ViewerPane {
             return;
         }
         self.list_hit = hit;
+        self.hit_from_reveal = false;
+        self.hit_scope = None;
         if self.search.mode() != ViewSearchMode::Off {
             self.search = ViewSearch::new();
             self.find_open = false;
@@ -1775,6 +1905,8 @@ impl ViewerPane {
     /// Drop the list hit and its highlights (the viewport stays).
     fn forget_list_hit(&mut self) {
         self.list_hit = None;
+        self.hit_from_reveal = false;
+        self.hit_scope = None;
         self.hit_view = None;
         self._hit_task = Task::ready(());
         if self.hit_scroll.take().is_some() {
@@ -1828,10 +1960,11 @@ impl ViewerPane {
         let previous = self.hit_view.as_ref().and_then(|view| view.anchor.clone());
         let items = loaded.items.clone();
         let info = loaded.info.clone();
+        let scope = self.hit_scope.clone();
         self._hit_task = cx.spawn(async move |this, cx| {
             let (items, hit, found) = cx
                 .background_spawn(async move {
-                    let found = hit::find(&items, &info, &hit);
+                    let found = hit::find(&items, &info, &hit, scope.as_ref());
                     (items, hit, found)
                 })
                 .await;
@@ -1882,6 +2015,7 @@ impl ViewerPane {
         };
         if let Some(position) = anchor.position {
             self.nav.focus(position);
+            self.nav_marker = false;
         }
         self.list.scroll_to(ListOffset {
             item_ix: top,
@@ -2001,6 +2135,7 @@ impl ViewerPane {
         };
         if let Some(position) = nav::position_at(&loaded.items, &loaded.info, m.item_ix) {
             self.nav.focus(position);
+            self.nav_marker = false;
         }
         let visible = self.list.item_is_above_viewport(m.item_ix) == Some(false)
             && self.list.item_is_below_viewport(m.item_ix) == Some(false);
@@ -2139,7 +2274,10 @@ impl ViewerPane {
     }
 
     /// After any scroll: navigation follows the viewport (V-068).
+    /// Runs for wheel and scroll-key scrolling, never for a J/K step: the
+    /// focus follows the viewport unseen (the bar is hidden, §9.9).
     fn after_scroll(&mut self, cx: &mut Context<Self>) {
+        self.nav_marker = false;
         if self.nav.is_active() {
             let first = self.first_visible_position();
             self.nav.sync_after_scroll(first);
@@ -2185,6 +2323,7 @@ impl ViewerPane {
         } else {
             self.nav.focus_prev(count, first_visible)
         };
+        self.nav_marker = position.is_some();
         if let Some(position) = position
             && let Some(first) = nav::first_item_of(&loaded.info, position)
         {
@@ -2207,6 +2346,7 @@ impl ViewerPane {
         };
         if let Some(position) = loaded.items.get(item_ix).and_then(|item| item.nav_position) {
             self.nav.focus(position);
+            self.nav_marker = false;
             cx.notify();
         }
     }
@@ -3178,7 +3318,7 @@ impl ViewerPane {
             mono: cx.theme().mono_font_family.clone(),
             kind: roles.kind,
             show_timing: self.prefs.show_timing,
-            focused_message: self.nav.highlighted(),
+            focused_message: self.nav_marker.then(|| self.nav.highlighted()).flatten(),
             hovered: self.hovered.clone(),
             matches: self.shown_matches(),
             handles: self.handles.clone(),

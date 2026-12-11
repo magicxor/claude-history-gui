@@ -23,6 +23,7 @@
 //! arrives after the file changed has them counted again ([`Recounter`]),
 //! one recount at a time and abandoned like a build.
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,12 +47,15 @@ pub enum BuildJob {
         prefs: ViewPrefs,
         history: EnvHistory,
         hit: Option<ListHit>,
+        /// The entries the hit's anchor may be in (`None`: anywhere).
+        hit_scope: Option<RangeInclusive<usize>>,
     },
     /// Rebuild from the decoded transcript of `model` (toggles, expansion,
     /// width): the file is never re-read (V-002).
     Rebuild {
         model: ViewerModel,
         hit: Option<ListHit>,
+        hit_scope: Option<RangeInclusive<usize>>,
     },
 }
 
@@ -172,12 +176,13 @@ fn run(
     stale: &dyn Fn() -> bool,
 ) -> Option<BuildResult> {
     let started = Instant::now();
-    let (opened, path, model, hit, parse_count) = match job {
+    let (opened, path, model, hit, hit_scope, parse_count) = match job {
         BuildJob::Open {
             path,
             prefs,
             history,
             hit,
+            hit_scope,
         } => {
             // Read before the decode: a write during it makes the count
             // older than the file, never newer.
@@ -191,7 +196,7 @@ fn run(
                         modified,
                         errors: model.transcript.diagnostics.len(),
                     };
-                    (true, path, model, hit, Some(count))
+                    (true, path, model, hit, hit_scope, Some(count))
                 }
                 Err(error) => {
                     return Some(BuildResult {
@@ -203,7 +208,11 @@ fn run(
                 }
             }
         }
-        BuildJob::Rebuild { model, hit } => (false, model.path.clone(), model, hit, None),
+        BuildJob::Rebuild {
+            model,
+            hit,
+            hit_scope,
+        } => (false, model.path.clone(), model, hit, hit_scope, None),
     };
     if stale() {
         return None;
@@ -217,7 +226,7 @@ fn run(
         return None;
     }
     let hit = hit.map(|hit| {
-        let found = hit::find(&items, &info, &hit);
+        let found = hit::find(&items, &info, &hit, hit_scope.as_ref());
         (hit, found)
     });
     if stale() {
@@ -336,6 +345,7 @@ mod tests {
                 prefs: ViewPrefs::default(),
                 history: EnvHistory::default(),
                 hit: None,
+                hit_scope: None,
             },
             80,
         );
@@ -378,6 +388,7 @@ mod tests {
                 prefs: ViewPrefs::default(),
                 history: EnvHistory::default(),
                 hit: None,
+                hit_scope: None,
             },
             80,
             &stale,
@@ -429,6 +440,7 @@ mod tests {
             prefs: ViewPrefs::default(),
             history: history.clone(),
             hit: None,
+            hit_scope: None,
         };
         let built = run(generation, job, 80, &|| false)
             .unwrap()
@@ -447,6 +459,7 @@ mod tests {
         let job = BuildJob::Rebuild {
             model: built.model,
             hit: None,
+            hit_scope: None,
         };
         let rebuilt = run(worker.begin(), job, 80, &|| false)
             .unwrap()

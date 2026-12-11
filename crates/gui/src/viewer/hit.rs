@@ -21,7 +21,7 @@
 //! no line here where upstream's pane anchors on one; text the GUI clips (a
 //! long call or summary row) is not searched, as in the `/` search.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use claude_history_core::browser::ListHit;
 use claude_history_core::display_format::ViewSearchQuery;
@@ -61,8 +61,15 @@ struct LineRef {
     range: Range<usize>,
 }
 
-/// Find `hit` in `items` (built with `info`).
-pub fn find(items: &[ViewerItem], info: &BuildInfo, hit: &ListHit) -> HitFound {
+/// Find `hit` in `items` (built with `info`). With `scope` (entry indices:
+/// the messages a Deep search hit was found in), only their lines may be the
+/// anchor; the query's matches everywhere are still highlighted.
+pub fn find(
+    items: &[ViewerItem],
+    info: &BuildInfo,
+    hit: &ListHit,
+    scope: Option<&RangeInclusive<usize>>,
+) -> HitFound {
     let mut lines: Vec<LineRef> = Vec::new();
     let mut texts: Vec<&str> = Vec::new();
     // The first line of each item, then the line count.
@@ -96,9 +103,27 @@ pub fn find(items: &[ViewerItem], info: &BuildInfo, hit: &ListHit) -> HitFound {
         })
         .filter(|message| message.start_line < message.end_line)
         .collect();
+    // The anchor of a scoped hit is chosen among its messages' lines only
+    // (two messages matching alike would otherwise go to the first).
+    let scoped_doc = scope.map(|scope| {
+        let in_scope: Vec<MessageRange> = messages
+            .iter()
+            .filter(|message| scope.contains(&message.entry_index))
+            .cloned()
+            .collect();
+        let mut scoped_texts = vec![""; texts.len()];
+        for message in &in_scope {
+            scoped_texts[message.start_line..message.end_line]
+                .copy_from_slice(&texts[message.start_line..message.end_line]);
+        }
+        PreviewDoc::new(scoped_texts, in_scope)
+    });
     let doc = PreviewDoc::new(texts, messages);
-    let anchor_ix = preview::anchor(&doc, &hit.query, hit.evidence.as_deref())
-        .filter(|&line| line < lines.len());
+    let anchor_ix = match &scoped_doc {
+        Some(scoped) => preview::anchor(scoped, &hit.query, hit.evidence.as_deref()),
+        None => preview::anchor(&doc, &hit.query, hit.evidence.as_deref()),
+    }
+    .filter(|&line| line < lines.len());
     let anchor_line = anchor_ix.map(|line| &lines[line]);
 
     let query = ViewSearchQuery::parse(&hit.query);

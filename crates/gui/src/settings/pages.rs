@@ -20,7 +20,7 @@ use claude_history_core::resume::terminal::{
 use claude_history_core::search::mode::SearchMode;
 use claude_history_core::settings::InitialToolDisplay;
 use claude_history_core::theme::ThemePreference;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -40,6 +40,7 @@ use crate::keymap;
 use crate::model::{KeyAction, SettingsPage};
 use crate::qa_ext::QaExt as _;
 use crate::services::services;
+use crate::widgets::segmented;
 
 /// The width of the label column (rem).
 const LABEL_REM: f32 = 12.0;
@@ -377,23 +378,18 @@ impl SettingsDialog {
         current: &Value,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut group = ButtonGroup::new(element_id("settings-seg", field))
-            .outline()
-            .compact();
+        let mut group = segmented::group(element_id("settings-seg", field));
         for (label, value) in options {
             let selected = &value == current;
-            group = group.child(
-                Button::new(SharedString::from(format!(
-                    "settings-{}-{label}",
-                    field.key_path()
-                )))
-                .label(label)
-                .small()
-                .selected(selected)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.set_value(field, value.clone(), cx)),
-                ),
-            );
+            let button = Button::new(SharedString::from(format!(
+                "settings-{}-{label}",
+                field.key_path()
+            )))
+            .label(label)
+            .small();
+            group = group.child(segmented::segment(button, selected, cx).on_click(
+                cx.listener(move |this, _, _, cx| this.set_value(field, value.clone(), cx)),
+            ));
         }
         group.into_any_element()
     }

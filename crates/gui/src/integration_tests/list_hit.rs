@@ -366,3 +366,93 @@ fn l109_an_open_within_the_debounce_of_a_cleared_query_drops_the_hit(cx: &mut Te
         assert!(viewer.hit_matches().is_none());
     });
 }
+
+/// Assert the hit's first match is drawn inside the viewport.
+fn assert_hit_in_view(cx: &mut TestAppContext, f: &ListFixture, viewer: &Entity<ViewerPane>) {
+    let (item, segment, byte) = cx.read(|cx| {
+        let anchor = viewer.read(cx).hit_anchor().expect("a hit").clone();
+        (anchor.item, anchor.segment, anchor.byte)
+    });
+    viewer.update(cx, |viewer, cx| {
+        viewer.request_text_probe(item, segment, byte, cx)
+    });
+    render(cx, f.handle);
+    cx.read(|cx| {
+        let viewer = viewer.read(cx);
+        let y = viewer.text_probe().expect("the hit is drawn").y;
+        let viewport = viewer.list_state().viewport_bounds();
+        assert!(
+            y >= viewport.top() && y <= viewport.bottom() - px(12.),
+            "the hit is in view: {y:?} in {viewport:?}"
+        );
+    });
+}
+
+/// §9.8a (fork): a hit deep inside one long paragraph (a single item far
+/// taller than the viewport) is scrolled into view.
+#[gpui_kit::test]
+fn a_hit_deep_in_one_long_paragraph_is_in_view(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let mut words: Vec<String> = (0..1500).map(|ix| format!("filler{ix}")).collect();
+    words.insert(1400, "rotate the token".to_string());
+    let messages = vec![
+        ("user", "a long question".to_string()),
+        ("assistant", words.join(" ")),
+        ("user", "thanks".to_string()),
+    ];
+    session(&world, 1, &messages, 1);
+    session(&world, 2, &filler(4), 48);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    f.type_text(cx, "token");
+    let viewer = preview(cx, &f);
+    assert_hit_in_view(cx, &f, &viewer);
+}
+
+/// §9.8a (fork): a hit deep inside a long code block (split into several
+/// chunk items) is scrolled into view.
+#[gpui_kit::test]
+fn a_hit_deep_in_a_long_code_block_is_in_view(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let mut code: Vec<String> = (0..400).map(|ix| format!("let x{ix} = {ix};")).collect();
+    code.insert(350, "rotate_the_token();".to_string());
+    let answer = format!("Here:\n\n```rust\n{}\n```\n\nDone.", code.join("\n"));
+    let messages = vec![("user", "show the code".to_string()), ("assistant", answer)];
+    session(&world, 1, &messages, 1);
+    session(&world, 2, &filler(4), 48);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    f.type_text(cx, "rotate_the_token");
+    let viewer = preview(cx, &f);
+    assert_hit_in_view(cx, &f, &viewer);
+}
+
+/// §9.8a (fork): a click on the row already shown brings its hit back into
+/// view after the viewer was scrolled away from it.
+#[gpui_kit::test]
+fn a_click_on_the_shown_row_brings_its_hit_back(cx: &mut TestAppContext) {
+    let (world, path) = dialogue_world(30);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    f.type_text(cx, "token");
+    let viewer = preview(cx, &f);
+    assert_hit_in_view(cx, &f, &viewer);
+    viewer.update(cx, |viewer, _| {
+        viewer
+            .list_state()
+            .scroll_to(gpui_kit::ListOffset::default())
+    });
+    render(cx, f.handle);
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).list_state().logical_scroll_top().item_ix),
+        0
+    );
+    let position = f.selected_position(cx).expect("a selected row");
+    f.with_window(cx, |list, window, cx| {
+        list.on_row_click(position, &path, false, window, cx)
+    });
+    cx.run_until_parked();
+    place(cx, f.handle, &viewer);
+    assert!(cx.read(|cx| viewer.read(cx).list_state().logical_scroll_top().item_ix) > 0);
+    assert_hit_in_view(cx, &f, &viewer);
+    // Erasing a Deep search query drops only a hit a Deep search opened.
+    viewer.update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+    assert!(cx.read(|cx| viewer.read(cx).list_hit().is_some()));
+}

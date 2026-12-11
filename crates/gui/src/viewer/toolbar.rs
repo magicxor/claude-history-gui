@@ -10,10 +10,10 @@
 //! orphaned one) with core's refusal text.
 
 use claude_history_core::view::{ToolDisplayMode, ViewPrefs};
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
-use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -25,6 +25,7 @@ use crate::actions::*;
 use crate::keymap::CTX_VIEWER;
 use crate::model::{ConversationTarget, SessionAct, ViewerMode};
 use crate::qa_ext::QaExt as _;
+use crate::widgets::segmented;
 
 /// The disabled tooltip of actions that need a known source.
 pub const UNKNOWN_SOURCE_TOOLTIP: &str = crate::model::UNKNOWN_SOURCE;
@@ -117,17 +118,15 @@ pub fn render_toolbar(
     model: ToolbarModel,
     focus: &FocusHandle,
     _window: &mut Window,
-    _cx: &mut Context<ViewerPane>,
+    cx: &mut Context<ViewerPane>,
 ) -> impl IntoElement + use<> {
+    let cx: &gpui_kit::App = cx;
     let tool = model.prefs.tool_display;
     let enabled = model.has_target;
     let mode_button = |(value, id, label): (ToolDisplayMode, &'static str, &'static str)| {
         let focus = focus.clone();
         let action = set_tools_action(value);
-        Button::new(id)
-            .label(label)
-            .xsmall()
-            .selected(tool == value)
+        segmented::segment(Button::new(id).label(label).xsmall(), tool == value, cx)
             .disabled(!enabled)
             .on_click(move |_, window, cx| {
                 focus.focus(window, cx);
@@ -137,11 +136,7 @@ pub fn render_toolbar(
     let toggle_button =
         |id: &'static str, label: &'static str, on: bool, action: Box<dyn Action>| {
             let focus = focus.clone();
-            Button::new(id)
-                .label(label)
-                .xsmall()
-                .outline()
-                .selected(on)
+            segmented::toggle(Button::new(id).label(label).xsmall(), on, cx)
                 .disabled(!enabled)
                 .tooltip_with_action(label, action.as_ref(), Some(CTX_VIEWER))
                 .on_click(move |_, window, cx| {
@@ -166,10 +161,7 @@ pub fn render_toolbar(
                 .gap_1()
                 .child(div().text_xs().child("Tools"))
                 .child(
-                    ButtonGroup::new("viewer-tools")
-                        .outline()
-                        .compact()
-                        .children(TOOL_DISPLAY_MODES.map(mode_button)),
+                    segmented::group("viewer-tools").children(TOOL_DISPLAY_MODES.map(mode_button)),
                 ),
         )
         .child(toggle_button(
@@ -197,9 +189,12 @@ pub fn render_toolbar(
         })
         .child(div().flex_1())
         .child(
-            action_button("toolbar-outline", "Outline", Box::new(ToggleOutline), focus)
-                .selected(model.outline_open)
-                .disabled(!enabled),
+            segmented::mark(
+                action_button("toolbar-outline", "Outline", Box::new(ToggleOutline), focus),
+                model.outline_open,
+                cx,
+            )
+            .disabled(!enabled),
         )
         .when(main, |this| {
             this.child(

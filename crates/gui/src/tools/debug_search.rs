@@ -390,6 +390,7 @@ impl Render for DebugSearchDialog {
                         move |scope, _, cx| {
                             entity.update(cx, |this, cx| this.set_scope(scope, cx)).ok();
                         },
+                        cx,
                     ))
                     .child(
                         Button::new("debug-search-run")

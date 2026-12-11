@@ -35,7 +35,7 @@ use gpui_kit::{
 };
 
 use super::ViewerPane;
-use super::items::{ItemKind, LaneRole, ViewerItem};
+use super::items::{ItemKind, LaneRole, Surface, ViewerItem};
 use super::lru::{HandleCache, TokenCache};
 use super::search::{Emphasis, MatchesByItem};
 use super::segments::{SegKind, Segment, Style, table_cell_ranges};
@@ -225,8 +225,10 @@ impl MatchStyles {
     /// The style of a match drawn with `emphasis`.
     pub fn style(&self, emphasis: Emphasis) -> HighlightStyle {
         match emphasis {
-            Emphasis::Current => self.current,
-            Emphasis::Other | Emphasis::Hit => self.other,
+            // The list hit's own matches are what you came for: the solid
+            // current-match fill (§9.8a, fork), not the `/` search's tint.
+            Emphasis::Current | Emphasis::Hit => self.current,
+            Emphasis::Other => self.other,
             Emphasis::Secondary => self.secondary,
         }
     }
@@ -787,18 +789,23 @@ pub fn render_item(
     let painted = ctx.painted.clone();
     let weak = ctx.weak.clone();
     let hover_weak = ctx.weak.clone();
-    gpui_kit::component::h_flex()
+    // Your own messages sit on a band (§9.4): the gap above a message stays
+    // the transcript's, half of it moves inside the band as its top padding.
+    let user = item.surface == Surface::User;
+    let row = gpui_kit::component::h_flex()
         .id(ElementId::NamedInteger("viewer-item".into(), item.key_hash))
         .w_full()
         .items_start()
         .relative()
-        .when(item.first_of_message, |d| d.pt_3())
+        .when(item.first_of_message && !user, |d| d.pt_3())
+        .when(item.first_of_message && user, |d| d.pt_1p5())
         .when(
             !item.first_of_message && item.first_chunk && !continues_call_lines,
             |d| d.pt_1(),
         )
-        .when(focused, |d| d.bg(roles.focus_tint))
-        .when(hovered && !focused, |d| d.bg(roles.list_hover))
+        .when(user, |d| d.bg(roles.user_surface))
+        .when(user && item.last_of_message, |d| d.pb_1p5())
+        .when(hovered, |d| d.bg(roles.list_hover))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             weak.update(cx, |this, cx| this.on_item_mouse_down(item_ix, cx))
                 .ok();
@@ -870,6 +877,10 @@ pub fn render_item(
             )
             .absolute()
             .size_0(),
-        )
-        .into_any_element()
+        );
+    if user && item.first_of_message {
+        div().w_full().pt_1p5().child(row).into_any_element()
+    } else {
+        row.into_any_element()
+    }
 }

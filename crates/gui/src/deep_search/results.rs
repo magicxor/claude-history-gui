@@ -23,6 +23,7 @@ use claude_history_core::agent::{
     AgentConversationInfo, AgentNotice, AgentOutlineResult, AgentReadResult, AgentResponse,
     AgentResult, AgentSearchResult,
 };
+use claude_history_core::browser::ListHit;
 use claude_history_core::search::mode::SearchMode;
 use claude_history_core::search::query::ParsedQuery;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,7 +46,7 @@ use crate::actions::{
 };
 use crate::deep_search::agent_text::{AgentTextView, toggle_bar};
 use crate::model::{
-    AgentTab, ContentVisibilityHint, ConversationTarget, RevealKind, RevealRequest,
+    AgentTab, ContentVisibilityHint, ConversationTarget, RevealHit, RevealKind, RevealRequest,
 };
 use crate::notify;
 use crate::qa_ext::QaExt as _;
@@ -134,6 +135,9 @@ pub struct RevealSpec {
     pub title: Option<String>,
     pub ordinal: usize,
     pub hint: ContentVisibilityHint,
+    /// The search hit to show in the message (a search row's query, snippet
+    /// and focus range), see [`RevealRequest::hit`].
+    pub hit: Option<RevealHit>,
 }
 
 impl RevealSpec {
@@ -147,6 +151,7 @@ impl RevealSpec {
                 ordinal: self.ordinal,
                 hint: self.hint,
             },
+            hit: self.hit.clone(),
         };
         (target, reveal)
     }
@@ -246,12 +251,22 @@ impl HitModel {
         )
     }
 
-    pub fn reveal(&self) -> Option<RevealSpec> {
+    /// The reveal of the hit's message, showing the hit of `query` in it
+    /// (the row's snippet picks the line, §9.8a).
+    pub fn reveal(&self, query: &str) -> Option<RevealSpec> {
+        let hit = (!query.trim().is_empty()).then(|| RevealHit {
+            hit: ListHit {
+                query: query.to_string(),
+                evidence: (!self.preview.trim().is_empty()).then(|| self.preview.clone()),
+            },
+            last_ordinal: self.focus.1,
+        });
         Some(RevealSpec {
             info: self.info.clone()?,
             title: Some(self.title.clone()),
             ordinal: self.ordinal(),
             hint: self.hint,
+            hit,
         })
     }
 
@@ -1281,7 +1296,7 @@ impl ResultsView {
                     if let SearchRow::Hit(hit) = row {
                         selectables.push(Selectable {
                             child: child + offset,
-                            reveal: hit.reveal(),
+                            reveal: hit.reveal(&model.query),
                             hit: Some(hit_index),
                         });
                         hit_index += 1;
@@ -1301,6 +1316,7 @@ impl ResultsView {
                             title: None,
                             ordinal,
                             hint: model.hint,
+                            hit: None,
                         }),
                         hit: None,
                     });
@@ -1318,6 +1334,7 @@ impl ResultsView {
                                 title: group.title.clone(),
                                 ordinal: card.ordinal,
                                 hint: model.hint,
+                                hit: None,
                             }),
                             hit: None,
                         });
@@ -2401,12 +2418,14 @@ fn outline_row(
                 title: None,
                 ordinal: *start,
                 hint,
+                hit: None,
             };
             let last = RevealSpec {
                 info: info.clone(),
                 title: None,
                 ordinal: *end,
                 hint,
+                hit: None,
             };
             let mut block = base.child(
                 h_flex()

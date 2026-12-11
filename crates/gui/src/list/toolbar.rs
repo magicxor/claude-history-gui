@@ -4,11 +4,9 @@
 
 use claude_history_core::WorkspaceScope;
 use claude_history_core::browser::{ListSearchMode, ListSortOrder};
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{
-    Disableable as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     Action, Anchor, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, div,
@@ -19,6 +17,7 @@ use crate::actions::{
     SetSortOldest, SetSortRelevance, ToggleUserOnly,
 };
 use crate::keymap::{CTX_LIST, CTX_LIST_TOOLBAR, CTX_WORKSPACE};
+use crate::widgets::segmented;
 use crate::widgets::time_range::{TimeRangeChoice, time_range_button};
 
 use super::ListPane;
@@ -148,67 +147,60 @@ pub fn render_toolbar(list: &ListPane, cx: &mut Context<ListPane>) -> impl IntoE
             h_flex()
                 .gap_2()
                 .child(
-                    ButtonGroup::new("list-mode")
-                        .outline()
-                        .compact()
+                    segmented::group("list-mode")
                         .child(
-                            Button::new("mode-lexical")
-                                .label("Lexical")
-                                .xsmall()
-                                .selected(model.mode == ListSearchMode::Lexical)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(SetModeLexical), cx)
-                                }),
+                            segmented::segment(
+                                Button::new("mode-lexical").label("Lexical").xsmall(),
+                                model.mode == ListSearchMode::Lexical,
+                                cx,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(SetModeLexical), cx)
+                            }),
                         )
                         .child(
-                            Button::new("mode-semantic")
-                                .label("Semantic")
-                                .xsmall()
-                                .selected(model.mode == ListSearchMode::Semantic)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(SetModeSemantic), cx)
-                                }),
+                            segmented::segment(
+                                Button::new("mode-semantic").label("Semantic").xsmall(),
+                                model.mode == ListSearchMode::Semantic,
+                                cx,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(SetModeSemantic), cx)
+                            }),
                         ),
                 )
                 .child(
-                    Button::new("user-only")
-                        .label(USER_ONLY_BUTTON)
-                        .xsmall()
-                        .outline()
-                        .compact()
-                        .selected(model.user_only)
-                        .tooltip_with_action(
-                            model.user_only_tooltip,
-                            &ToggleUserOnly,
-                            Some(CTX_LIST),
-                        )
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ToggleUserOnly), cx)
-                        }),
+                    segmented::toggle(
+                        Button::new("user-only").label(USER_ONLY_BUTTON).xsmall(),
+                        model.user_only,
+                        cx,
+                    )
+                    .tooltip_with_action(model.user_only_tooltip, &ToggleUserOnly, Some(CTX_LIST))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleUserOnly), cx)),
                 )
                 .child(
-                    ButtonGroup::new("list-scope")
-                        .outline()
-                        .compact()
+                    segmented::group("list-scope")
                         .child(
-                            Button::new("scope-all")
-                                .label("All")
-                                .xsmall()
-                                .selected(!model.scope_workspace)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(SetScopeAll), cx)
-                                }),
+                            segmented::segment(
+                                Button::new("scope-all").label("All").xsmall(),
+                                !model.scope_workspace,
+                                cx,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(SetScopeAll), cx)
+                            }),
                         )
                         .child(
-                            Button::new("scope-workspace")
-                                .label("Workspace")
-                                .xsmall()
-                                .selected(model.scope_workspace)
-                                .disabled(!model.workspace_enabled)
-                                .tooltip(model.workspace_tooltip)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(SetScopeWorkspace), cx)
-                                }),
+                            segmented::segment(
+                                Button::new("scope-workspace").label("Workspace").xsmall(),
+                                model.scope_workspace,
+                                cx,
+                            )
+                            .disabled(!model.workspace_enabled)
+                            .tooltip(model.workspace_tooltip)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(SetScopeWorkspace), cx)
+                            }),
                         ),
                 ),
         )

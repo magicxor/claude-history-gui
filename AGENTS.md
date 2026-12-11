@@ -76,9 +76,10 @@ after an edit takes about 15 s.
 
 * **Fresh worktree:** before the first cargo command, run
   `pwsh -NoProfile -File tools/dev/seed-target.ps1`. It copies the main checkout's compiled
-  dependencies into this worktree's `target/`, so only the two workspace crates are compiled. It
-  also fills a `target/` that rust-analyzer (an editor, a language-server tool) has created already,
-  and a cargo started meanwhile waits for the copy. Never point several worktrees at one
+  dependencies into this worktree's `target/`, so only the two workspace crates are compiled. A
+  `target/debug` that rust-analyzer (an editor, a language-server tool) has started to build is
+  cleared first (a copy over it once left a stale workspace crate: `E0463 can't find crate`), and a
+  cargo started meanwhile waits for the copy. Never point several worktrees at one
   `CARGO_TARGET_DIR`: cargo's build lock serializes their builds.
 * **While editing,** use `cargo check` or `cargo clippy` (for example
   `cargo clippy -p claude-history-gui --all-targets`): no code generation, no linking. Their output

@@ -620,7 +620,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ListPaneEvent::SelectionChanged { target, .. } => {
+            ListPaneEvent::SelectionChanged { target, user } => {
                 let Some(target) = target.clone() else {
                     return;
                 };
@@ -633,6 +633,18 @@ impl Workspace {
                     .read(cx)
                     .target()
                     .is_some_and(|current| current.path == target.path);
+                if shown
+                    && *user
+                    && hit.is_some()
+                    && self.viewer.read(cx).list_hit() == hit.as_ref()
+                {
+                    // A click on the row shown (§9.8a, fork): its hit comes
+                    // back into view, wherever the viewer was scrolled to.
+                    self.pending_preview = None;
+                    self.pending_hit = None;
+                    self.viewer.update(cx, |viewer, cx| viewer.replace_hit(cx));
+                    return;
+                }
                 if shown {
                     self.pending_preview = None;
                     self.schedule_hit(target.path, hit, window, cx);
@@ -764,12 +776,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let DeepSearchEvent::OpenHit {
-            target,
-            reveal,
-            focus_viewer,
-            agent_tab,
-        } = event;
+        let (target, reveal, focus_viewer, agent_tab) = match event {
+            DeepSearchEvent::OpenHit {
+                target,
+                reveal,
+                focus_viewer,
+                agent_tab,
+            } => (target, reveal, focus_viewer, agent_tab),
+            DeepSearchEvent::QueryCleared => {
+                self.viewer
+                    .update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+                return;
+            }
+        };
         let req = OpenRequest::new(target.clone(), *focus_viewer)
             .with_reveal(reveal.clone())
             .with_agent_tab(*agent_tab);

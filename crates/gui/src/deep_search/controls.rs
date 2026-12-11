@@ -7,15 +7,15 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
 };
+
+use crate::widgets::segmented as segmented_widget;
 
 /// A callback with the picked index.
 pub type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -56,14 +56,15 @@ pub fn segmented(
     segments: Vec<Segment>,
     current: usize,
     on_pick: OnPick,
+    cx: &App,
 ) -> impl IntoElement {
-    let mut group = ButtonGroup::new(id).outline().compact();
+    let mut group = segmented_widget::group(id);
     for (ix, segment) in segments.into_iter().enumerate() {
         let on_pick = on_pick.clone();
-        let mut button = Button::new(SharedString::from(format!("{id}-{ix}")))
+        let button = Button::new(SharedString::from(format!("{id}-{ix}")))
             .label(segment.label)
-            .xsmall()
-            .selected(ix == current)
+            .xsmall();
+        let mut button = segmented_widget::segment(button, ix == current, cx)
             .disabled(segment.disabled)
             .on_click(move |_, window, cx| on_pick(ix, window, cx));
         if let Some(tooltip) = segment.tooltip {

@@ -14,10 +14,8 @@ use claude_history_core::debug::DebugLevel;
 use claude_history_core::history::Conversation;
 use claude_history_core::maintenance::{ParseErrorReport, log_parse_errors, parse_error_report};
 use gpui_kit::base::Root;
-use gpui_kit::component::button::{Button, ButtonGroup};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -35,6 +33,7 @@ use crate::services::services;
 use crate::single_file::SingleFileWindow;
 use crate::viewer::ViewerPane;
 use crate::widgets::ReadOnlyText;
+use crate::widgets::segmented;
 
 /// The QA id of the dialog.
 pub const DIALOG_ID: &str = "debug-log";
@@ -437,15 +436,10 @@ impl Render for DebugLogDialog {
         let level = debug_buffer(cx).min_level();
         let tab_button =
             |tab: DebugLogTab, label: &'static str, id: &'static str, cx: &mut Context<Self>| {
-                Button::new(id)
-                    .label(label)
-                    .small()
-                    .selected(self.tab == tab)
+                segmented::segment(Button::new(id).label(label).small(), self.tab == tab, cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
             };
-        let tabs = ButtonGroup::new("debug-log-tabs")
-            .outline()
-            .compact()
+        let tabs = segmented::group("debug-log-tabs")
             .child(tab_button(
                 DebugLogTab::Messages,
                 "Messages",
@@ -464,22 +458,19 @@ impl Render for DebugLogDialog {
                 "debug-log-tab-file",
                 cx,
             ));
-        let mut levels = ButtonGroup::new("debug-log-levels").outline().compact();
+        let mut levels = segmented::group("debug-log-levels");
         for (label, value) in [
             ("Debug", DebugLevel::Debug),
             ("Info", DebugLevel::Info),
             ("Warn", DebugLevel::Warn),
             ("Error", DebugLevel::Error),
         ] {
-            levels = levels.child(
-                Button::new(format!("debug-log-level-{label}"))
-                    .label(label)
-                    .small()
-                    .selected(level == value)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.set_level(value, window, cx)),
-                    ),
-            );
+            let button = Button::new(format!("debug-log-level-{label}"))
+                .label(label)
+                .small();
+            levels = levels.child(segmented::segment(button, level == value, cx).on_click(
+                cx.listener(move |this, _, window, cx| this.set_level(value, window, cx)),
+            ));
         }
         let can_write = matches!(self.parse, ParseTab::Errors(_));
         v_flex()

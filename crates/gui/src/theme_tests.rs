@@ -23,6 +23,7 @@ fn roles_in(mode: ThemeMode, cx: &mut TestAppContext) -> Roles {
             cx.set_global(crate::test_support::KitInitialized);
         }
         Theme::change(mode, None, cx);
+        tune_chrome(cx);
         roles(cx)
     })
 }
@@ -76,6 +77,11 @@ fn search_match_text_is_legible_in_both_themes(cx: &mut TestAppContext) {
                 "{mode:?} {name}: {ratio:.2}:1 (text {text:?} on {fill:?})"
             );
         }
+        // The list hit's own matches are drawn like the current match (§9.8a,
+        // fork): the solid fill, not the `/` search's tint.
+        use crate::viewer::search::Emphasis;
+        assert_eq!(styles.style(Emphasis::Hit), styles.current);
+        assert_eq!(styles.style(Emphasis::Other), styles.other);
         // The list hit's secondary matches (L-109, 6755b3b) are a soft wash
         // that keeps the text's own color: every text role drawn in the
         // viewer is legible on the opaque wash over the transcript (it
@@ -116,6 +122,84 @@ fn search_match_text_is_legible_in_both_themes(cx: &mut TestAppContext) {
     assert!(legible_on(yellow, white, white).l < 0.1);
 }
 
+/// WCAG 1.4.11: every information-carrying fill (the selected segment, …)
+/// reaches its minimum contrast against the surfaces it is drawn on, in both
+/// themes; the tuned chrome tokens pass too.
+#[gpui_kit::test]
+fn every_non_text_fill_has_enough_contrast_in_both_themes(cx: &mut TestAppContext) {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let roles = roles_in(mode, cx);
+        let mut failures = Vec::new();
+        for pair in roles.non_text_pairs() {
+            let ratio = pair.ratio();
+            if ratio < pair.min {
+                failures.push(format!("{}: {ratio:.2} < {}", pair.name, pair.min));
+            }
+        }
+        assert!(failures.is_empty(), "{mode:?}:\n{}", failures.join("\n"));
+        cx.update(|cx| {
+            let theme = cx.theme();
+            let (bg, sidebar) = (theme.background, theme.sidebar);
+            for surface in [bg, sidebar] {
+                let input = contrast_ratio(theme.input, surface, surface);
+                assert!(
+                    input >= NON_TEXT_CONTRAST,
+                    "{mode:?} input border {input:.2}"
+                );
+            }
+            for surface in [bg, sidebar, theme.muted] {
+                let text = contrast_ratio(theme.muted_foreground, surface, bg);
+                assert!(text >= MIN_CONTRAST, "{mode:?} muted_foreground {text:.2}");
+            }
+            if mode == ThemeMode::Dark {
+                let row = contrast_ratio(theme.list_active, sidebar, sidebar);
+                assert!(row >= LIST_ACTIVE_CONTRAST, "{mode:?} list_active {row:.2}");
+            }
+        });
+    }
+}
+
+/// Tuning the chrome twice changes nothing the second time.
+#[gpui_kit::test]
+fn tune_chrome_is_idempotent(cx: &mut TestAppContext) {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        roles_in(mode, cx);
+        cx.update(|cx| {
+            let before = cx.theme().colors;
+            tune_chrome(cx);
+            assert!(before == cx.theme().colors, "{mode:?}");
+        });
+    }
+}
+
+/// OKLCH round trip, and gamut mapping keeps lightness and hue.
+#[test]
+fn oklch_round_trips() {
+    for color in [
+        gpui_kit::hsla(0.0, 0.0, 1.0, 1.0),
+        gpui_kit::hsla(0.0, 0.0, 0.04, 1.0),
+        gpui_kit::hsla(0.47, 0.53, 0.55, 1.0),
+        gpui_kit::hsla(0.14, 0.95, 0.5, 0.6),
+        gpui_kit::hsla(0.66, 0.7, 0.4, 1.0),
+    ] {
+        let (l, c, h) = to_oklch(color);
+        let back = from_oklch(l, c, h, color.a).to_rgb();
+        let orig = color.to_rgb();
+        for (a, b) in [
+            (orig.r, back.r),
+            (orig.g, back.g),
+            (orig.b, back.b),
+            (orig.a, back.a),
+        ] {
+            assert!((a - b).abs() < 0.002, "{color:?}: {orig:?} vs {back:?}");
+        }
+    }
+    // Far out of gamut: chroma shrinks, lightness stays.
+    let wild = from_oklch(0.7, 0.5, 2.0, 1.0);
+    let (l, c, _) = to_oklch(wild);
+    assert!((l - 0.7).abs() < 0.01 && c < 0.5, "{l} {c}");
+}
+
 /// The contrast math: black on white is 21:1, equal colours 1:1.
 #[test]
 fn contrast_ratio_matches_wcag() {
@@ -137,8 +221,10 @@ fn ensure_contrast_adjusts_only_failing_colours() {
     assert!(contrast_ratio(pale_yellow, white, white) < MIN_CONTRAST);
     let fixed = ensure_contrast(pale_yellow, &[white], white);
     assert!(contrast_ratio(fixed, white, white) >= MIN_CONTRAST);
-    assert_eq!(fixed.h, pale_yellow.h);
-    assert!(fixed.l < pale_yellow.l);
+    // OKLCH lightness moves, the OKLCH hue stays.
+    let (before, after) = (to_oklch(pale_yellow), to_oklch(fixed));
+    assert!((before.2 - after.2).abs() < 0.05, "{before:?} -> {after:?}");
+    assert!(after.0 < before.0);
     let dark = gpui_kit::hsla(0.6, 0.5, 0.15, 1.0);
     assert_eq!(ensure_contrast(dark, &[white], white).l, dark.l);
     // On a dark background lightness goes up instead.
