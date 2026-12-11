@@ -2565,7 +2565,8 @@ recorded each frame (for the keyboard context menu position).
 3. Open the window: `file` given → `single_file::open_window(path, cx)`; else `workspace::open_main_window(cx)`
    (as built on gpui-pre 0.3.16, where `open_window` is asynchronous: both give a `Task` with the window's handle,
    `app::open_first_window` registers step 4 when it resolves, and `app::run` activates the app after it, or panics
-   when the first window cannot be opened; later windows that cannot be opened leave an error in the debug log;
+   when the first window cannot be opened; later windows that cannot be opened leave an error in the debug log, and
+   `workspace::show_main_window` asked again while its main window is opening opens no second one;
    bounds from UiState validated against `cx.displays()`; else centered 1280×820 clamped to 85% of the primary
    display; left/panel widths clamped to the window, PD1).
 4. After the first frame (`cx.defer`): one configuration-error dialog per failing file (§5.20); startup tool (AD14:

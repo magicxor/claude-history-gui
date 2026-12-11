@@ -42,10 +42,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase,
-    DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Render, ScrollEvent, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, WindowBounds, WindowOptions, canvas, div, px,
-    rems, size,
+    DragMoveEvent, Entity, Global, InteractiveElement as _, IntoElement, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Render, ScrollEvent, Size, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, WindowBounds, WindowOptions,
+    canvas, div, px, rems, size,
 };
 
 use crate::actions::*;
@@ -1449,6 +1449,14 @@ fn default_main_window_options(cx: &App) -> WindowOptions {
     }
 }
 
+/// Whether a main window that [`show_main_window`] asked for is still
+/// opening: GPUI opens it on a later turn of the loop, and `MainPanes` names
+/// it only then.
+#[derive(Default)]
+struct MainWindowOpening(bool);
+
+impl Global for MainWindowOpening {}
+
 /// File → Show conversations: focus the main window, or open it.
 pub fn show_main_window(cx: &mut App) {
     if let Some(handle) = crate::globals::main_panes(cx).window
@@ -1458,10 +1466,17 @@ pub fn show_main_window(cx: &mut App) {
     {
         return;
     }
+    // Asked again before the window is open: the one on its way is the
+    // answer. Another would take `MainPanes` over from it.
+    if std::mem::replace(&mut cx.default_global::<MainWindowOpening>().0, true) {
+        return;
+    }
     let opening = open_main_window(cx);
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| cx.default_global::<MainWindowOpening>().0 = false);
         // The app is quitting, or the platform refused the window.
-        if let Err(error) = opening.await {
+        if let Err(error) = opened {
             claude_history_core::debug::error(
                 Some(claude_history_core::debug::DebugLevel::Error),
                 &format!("Couldn't open the main window: {error:#}"),

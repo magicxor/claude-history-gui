@@ -91,6 +91,32 @@ fn c065_show_conversations_opens_the_main_window(cx: &mut TestAppContext) {
     assert_eq!(cx.read(quit_requested), Some(EXIT_OK));
 }
 
+/// C-065: GPUI opens a window on a later turn of the loop, and `MainPanes`
+/// names the main window only then. Show conversations asked again before
+/// that still opens one main window.
+#[gpui_kit::test]
+fn c065_show_conversations_twice_at_once_opens_one_main_window(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let path = claude_session(&world, "proj", 1, "File launch");
+    let single = open_single_file(cx, &world, &path);
+    let before = cx.read(|cx| cx.windows().len());
+    cx.update(|cx| {
+        crate::workspace::show_main_window(cx);
+        crate::workspace::show_main_window(cx);
+        assert!(main_panes(cx).window.is_none(), "still opening");
+    });
+    settle(cx);
+    assert_eq!(cx.read(|cx| cx.windows().len()), before + 1);
+    let main = cx
+        .read(|cx| main_panes(cx).window)
+        .expect("the main window opened");
+    // Once it is open, a request finds it as before.
+    cx.dispatch_action(single, ShowConversations);
+    settle(cx);
+    assert_eq!(cx.read(|cx| cx.windows().len()), before + 1);
+    assert_eq!(cx.read(|cx| main_panes(cx).window), Some(main));
+}
+
 /// X-033: the main window and a single-file window share the app state — a
 /// theme change from either reaches both (kit theme, core palette, each
 /// viewer redrawn in the new kind).
