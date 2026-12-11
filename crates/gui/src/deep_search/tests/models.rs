@@ -354,8 +354,12 @@ fn a_hit_reveals_its_focus_ordinal_in_its_conversation() {
     // The hit travels with the reveal: the query, the row's snippet as the
     // evidence that picks the line (§9.8a).
     let carried = spec.hit.clone().expect("a non-blank query carries its hit");
-    assert_eq!(carried.query, model.query);
-    assert_eq!(carried.evidence.as_deref(), Some(hit.preview.as_str()));
+    assert_eq!(carried.hit.query, model.query);
+    assert_eq!(carried.hit.evidence.as_deref(), Some(hit.preview.as_str()));
+    assert_eq!(
+        carried.last_ordinal, hit.focus.1,
+        "the anchor stays in the focus"
+    );
     assert!(hit.reveal("  ").unwrap().hit.is_none());
     let (target, reveal) = spec.request();
     assert_eq!(target.path, corpus.retry);

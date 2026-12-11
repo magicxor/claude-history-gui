@@ -46,7 +46,7 @@ use crate::actions::{
 };
 use crate::deep_search::agent_text::{AgentTextView, toggle_bar};
 use crate::model::{
-    AgentTab, ContentVisibilityHint, ConversationTarget, RevealKind, RevealRequest,
+    AgentTab, ContentVisibilityHint, ConversationTarget, RevealHit, RevealKind, RevealRequest,
 };
 use crate::notify;
 use crate::qa_ext::QaExt as _;
@@ -135,9 +135,9 @@ pub struct RevealSpec {
     pub title: Option<String>,
     pub ordinal: usize,
     pub hint: ContentVisibilityHint,
-    /// The search hit to show in the message (a search row's query and
-    /// snippet), see [`RevealRequest::hit`].
-    pub hit: Option<ListHit>,
+    /// The search hit to show in the message (a search row's query, snippet
+    /// and focus range), see [`RevealRequest::hit`].
+    pub hit: Option<RevealHit>,
 }
 
 impl RevealSpec {
@@ -254,9 +254,12 @@ impl HitModel {
     /// The reveal of the hit's message, showing the hit of `query` in it
     /// (the row's snippet picks the line, §9.8a).
     pub fn reveal(&self, query: &str) -> Option<RevealSpec> {
-        let hit = (!query.trim().is_empty()).then(|| ListHit {
-            query: query.to_string(),
-            evidence: (!self.preview.trim().is_empty()).then(|| self.preview.clone()),
+        let hit = (!query.trim().is_empty()).then(|| RevealHit {
+            hit: ListHit {
+                query: query.to_string(),
+                evidence: (!self.preview.trim().is_empty()).then(|| self.preview.clone()),
+            },
+            last_ordinal: self.focus.1,
         });
         Some(RevealSpec {
             info: self.info.clone()?,

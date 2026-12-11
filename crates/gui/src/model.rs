@@ -423,10 +423,19 @@ pub struct RevealRequest {
     /// The full `ch_…` reference of the conversation, when known.
     pub full_ref: Option<String>,
     pub kind: RevealKind,
-    /// The search hit to show in the message (a Deep search hit: its query
-    /// and its snippet as the evidence): placed in view and highlighted like
-    /// the list's hit (DESIGN §9.8a); `None` reveals the message's top.
-    pub hit: Option<ListHit>,
+    /// The search hit to show in the message (a Deep search hit): placed in
+    /// view and highlighted like the list's hit (DESIGN §9.8a); `None`
+    /// reveals the message's top.
+    pub hit: Option<RevealHit>,
+}
+
+/// The search hit a reveal shows: the query, the row's snippet as the
+/// evidence, and the last message of the hit's focus range (`m12..m14`: the
+/// anchor is chosen in those messages only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealHit {
+    pub hit: ListHit,
+    pub last_ordinal: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

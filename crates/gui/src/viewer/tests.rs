@@ -1238,7 +1238,7 @@ mod pure {
             evidence: evidence.map(str::to_string),
         };
 
-        let found = hit::find(&items, &info, &hit_of("token", None));
+        let found = hit::find(&items, &info, &hit_of("token", None), None);
         let anchor = found.anchor.clone().expect("a line matches");
         assert_eq!(line_of(&anchor), "now rotate the token");
         assert_eq!(anchor.position, Some(2));
@@ -1282,18 +1282,24 @@ mod pure {
             &items,
             &info,
             &hit_of("token", Some("…rotated the token and restarted…")),
+            None,
         );
         let anchor = found.anchor.expect("the evidence's message");
         assert_eq!(line_of(&anchor), "rotated the token and restarted");
         assert_eq!(anchor.position, Some(3));
 
         // Evidence on a message without the query does not move the anchor.
-        let found = hit::find(&items, &info, &hit_of("token", Some("…the tunnel is up…")));
+        let found = hit::find(
+            &items,
+            &info,
+            &hit_of("token", Some("…the tunnel is up…")),
+            None,
+        );
         let anchor = found.anchor.expect("a matching line");
         assert_eq!(line_of(&anchor), "now rotate the token");
 
         // Nothing matches: no anchor, nothing highlighted.
-        let found = hit::find(&items, &info, &hit_of("absent", None));
+        let found = hit::find(&items, &info, &hit_of("absent", None), None);
         assert!(found.anchor.is_none());
         assert!(found.matches.is_empty());
     }
@@ -1323,7 +1329,7 @@ mod pure {
             evidence: None,
         };
 
-        let found = hit::find(&items, &info, &hit);
+        let found = hit::find(&items, &info, &hit, None);
 
         let anchor = found.anchor.expect("a line matches");
         let segment = &items[anchor.item].segments[anchor.segment].text;
@@ -4298,6 +4304,7 @@ mod gui {
     /// line in view and highlighted, even near the end of a long message.
     #[gpui_kit::test]
     fn a_reveal_with_a_hit_shows_it_deep_in_its_message(cx: &mut TestAppContext) {
+        use crate::model::RevealHit;
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let mut lines = long_conversation(30);
@@ -4314,9 +4321,12 @@ mod gui {
                 ordinal: 31,
                 hint: ContentVisibilityHint::default(),
             },
-            hit: Some(ListHit {
-                query: "needle".to_string(),
-                evidence: Some("the rare needle sits here".to_string()),
+            hit: Some(RevealHit {
+                hit: ListHit {
+                    query: "needle".to_string(),
+                    evidence: Some("the rare needle sits here".to_string()),
+                },
+                last_ordinal: 31,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4353,11 +4363,65 @@ mod gui {
         });
     }
 
+    /// §9.8a (fork): a Deep search hit anchors in its own message even when
+    /// an earlier message matches the query just as well (the snippet alone
+    /// cannot tell them apart).
+    #[gpui_kit::test]
+    fn a_reveal_hit_anchors_in_its_own_message(cx: &mut TestAppContext) {
+        use crate::model::RevealHit;
+        use claude_history_core::browser::ListHit;
+        let world = TestWorld::new();
+        let mut lines = long_conversation(30);
+        lines.push(user("try the retry"));
+        lines.push(assistant("filler between"));
+        lines.push(user("try the retry"));
+        let (handle, _ws, viewer, path) = open_main_viewer(cx, &world, &lines, &[]);
+        let reveal = RevealRequest {
+            path,
+            full_ref: None,
+            kind: RevealKind::AgentOrdinal {
+                ordinal: 33,
+                hint: ContentVisibilityHint::default(),
+            },
+            hit: Some(RevealHit {
+                hit: ListHit {
+                    query: "retry".to_string(),
+                    evidence: Some("try the retry".to_string()),
+                },
+                last_ordinal: 33,
+            }),
+        };
+        cx.update_window(handle, |_, window, cx| {
+            viewer.update(cx, |v, cx| assert!(v.reveal(reveal, window, cx)))
+        })
+        .unwrap();
+        wait_viewer_ready(cx, handle, &viewer);
+        cx.run_until_parked();
+        for _ in 0..6 {
+            draw(cx, handle);
+        }
+        read(cx, &viewer, |v| {
+            let anchor = v.hit_anchor().expect("the hit is found");
+            assert_eq!(anchor.position, Some(32), "m33, not the earlier m31");
+            assert_eq!(v.nav().focused(), Some(32));
+            // The earlier message's match is still highlighted, as secondary.
+            let emphases: Vec<_> = v
+                .hit_matches()
+                .unwrap()
+                .values()
+                .flatten()
+                .map(|m| m.2)
+                .collect();
+            assert!(emphases.contains(&crate::viewer::search::Emphasis::Secondary));
+        });
+    }
+
     /// §9.8a (fork): a Deep search query erased while the hit's
     /// conversation is still opening: the message is revealed, the hit is
     /// not installed when the open completes.
     #[gpui_kit::test]
     fn an_erased_query_drops_the_hit_of_a_pending_reveal(cx: &mut TestAppContext) {
+        use crate::model::RevealHit;
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let (handle, _ws, viewer, _) = open_main_viewer(cx, &world, &long_conversation(3), &[]);
@@ -4371,9 +4435,12 @@ mod gui {
                 ordinal: 31,
                 hint: ContentVisibilityHint::default(),
             },
-            hit: Some(ListHit {
-                query: "needle".to_string(),
-                evidence: None,
+            hit: Some(RevealHit {
+                hit: ListHit {
+                    query: "needle".to_string(),
+                    evidence: None,
+                },
+                last_ordinal: 31,
             }),
         };
         cx.update_window(handle, |_, window, cx| {

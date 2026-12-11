@@ -60,6 +60,7 @@ mod tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -355,6 +356,9 @@ pub struct ViewerPane {
     /// The search hit came with a reveal (a Deep search hit), not from the
     /// list: only that one goes when the Deep search query is erased.
     hit_from_reveal: bool,
+    /// The entries (messages) the hit's anchor may be in: a Deep search hit's
+    /// focus range; `None` for the list's hit (the whole conversation).
+    hit_scope: Option<RangeInclusive<usize>>,
     /// The list's search hit the conversation is shown at (upstream 411e227
     /// list preview, L-109): kept until another conversation opens without
     /// one, the list's query is cleared or a `/` search starts.
@@ -474,6 +478,7 @@ impl ViewerPane {
             reveal: None,
             reveal_y: Rc::new(Cell::new(None)),
             hit_from_reveal: false,
+            hit_scope: None,
             list_hit: None,
             hit_view: None,
             hit_scroll: None,
@@ -525,6 +530,7 @@ impl ViewerPane {
             self.prefs = app_state(cx).view_defaults;
             self.list_hit = req.list_hit.clone();
             self.hit_from_reveal = false;
+            self.hit_scope = None;
             self.start_open(req.reveal.clone(), cx);
             self.agent_panel.update(cx, |panel, cx| {
                 panel.set_viewer_target(Some(req.target.clone()), cx)
@@ -564,6 +570,7 @@ impl ViewerPane {
         self.back_stack.clear();
         self.list_hit = None;
         self.hit_from_reveal = false;
+        self.hit_scope = None;
         self._hit_task = Task::ready(());
         if self.target.take().is_some() {
             self.header = None;
@@ -1278,6 +1285,7 @@ impl ViewerPane {
                 prefs: self.prefs,
                 history: crate::globals::env_history(cx),
                 hit: self.list_hit.clone(),
+                hit_scope: self.hit_scope.clone(),
             },
             cx,
         );
@@ -1330,6 +1338,7 @@ impl ViewerPane {
                     let job = BuildJob::Rebuild {
                         model: built.model,
                         hit: self.list_hit.clone(),
+                        hit_scope: self.hit_scope.clone(),
                     };
                     let generation = self.submit(job, cx);
                     self.pending = Some(PendingBuild {
@@ -1562,7 +1571,15 @@ impl ViewerPane {
         loaded.model.prefs = prefs;
         let model = loaded.model.clone();
         let hit = self.list_hit.clone();
-        let generation = self.submit(BuildJob::Rebuild { model, hit }, cx);
+        let hit_scope = self.hit_scope.clone();
+        let generation = self.submit(
+            BuildJob::Rebuild {
+                model,
+                hit,
+                hit_scope,
+            },
+            cx,
+        );
         self.pending = Some(PendingBuild {
             generation,
             kind: PendingKind::Rebuild { anchor, then },
@@ -1727,11 +1744,23 @@ impl ViewerPane {
                 None,
             ),
         };
-        // A Deep search hit: shown like the list's hit (§9.8a), found in the
-        // background after the message is revealed, then placed in view.
+        // A Deep search hit: shown like the list's hit (§9.8a), anchored in
+        // the hit's own messages, found in the background after the message
+        // is revealed, then placed in view.
+        let scope = match (&reveal.hit, reveal.kind) {
+            (Some(hit), RevealKind::AgentOrdinal { .. }) => entry.map(|first| {
+                let last = loaded
+                    .model
+                    .entry_for_agent_ordinal(hit.last_ordinal)
+                    .filter(|&last| last >= first)
+                    .unwrap_or(first);
+                first..=last
+            }),
+            _ => entry.map(|entry| entry..=entry),
+        };
         let place_hit = match reveal.hit {
             Some(hit) => {
-                self.take_reveal_hit(hit);
+                self.take_reveal_hit(hit.hit, scope);
                 true
             }
             None => false,
@@ -1768,9 +1797,10 @@ impl ViewerPane {
     /// Make `hit` the viewer's search hit (a reveal that carries one): it
     /// replaces the list's hit and a running `/` search; its highlights
     /// appear once it is found.
-    fn take_reveal_hit(&mut self, hit: ListHit) {
+    fn take_reveal_hit(&mut self, hit: ListHit, scope: Option<RangeInclusive<usize>>) {
         self.list_hit = Some(hit);
         self.hit_from_reveal = true;
+        self.hit_scope = scope;
         self.hit_view = None;
         self._hit_task = Task::ready(());
         if self.search.mode() != ViewSearchMode::Off {
@@ -1857,6 +1887,7 @@ impl ViewerPane {
         }
         self.list_hit = hit;
         self.hit_from_reveal = false;
+        self.hit_scope = None;
         if self.search.mode() != ViewSearchMode::Off {
             self.search = ViewSearch::new();
             self.find_open = false;
@@ -1873,6 +1904,7 @@ impl ViewerPane {
     fn forget_list_hit(&mut self) {
         self.list_hit = None;
         self.hit_from_reveal = false;
+        self.hit_scope = None;
         self.hit_view = None;
         self._hit_task = Task::ready(());
         if self.hit_scroll.take().is_some() {
@@ -1926,10 +1958,11 @@ impl ViewerPane {
         let previous = self.hit_view.as_ref().and_then(|view| view.anchor.clone());
         let items = loaded.items.clone();
         let info = loaded.info.clone();
+        let scope = self.hit_scope.clone();
         self._hit_task = cx.spawn(async move |this, cx| {
             let (items, hit, found) = cx
                 .background_spawn(async move {
-                    let found = hit::find(&items, &info, &hit);
+                    let found = hit::find(&items, &info, &hit, scope.as_ref());
                     (items, hit, found)
                 })
                 .await;

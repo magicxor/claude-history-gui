@@ -2372,11 +2372,14 @@ row), taken from the handle LRU (§9.7).
 * Bringing the hit back (fork): a click on the row already shown (`SelectionChanged { user: true }` with the viewer's
   hit) and an open whose hit equals the shown one place the hit again (`ViewerPane::replace_hit`), wherever the
   viewer was scrolled to.
-* Deep search hits (fork): a hit row's reveal carries `RevealRequest::hit` (`ListHit { query: the search's query,
-  evidence: the row's snippet }`, `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals
-  the message as before (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and a
-  running `/` search), finds it in the background and places it like the list's hit; the snippet points the anchor at
-  the hit's own message. Without a matching line the message's top stays in view. Erasing the Deep search query
+* Deep search hits (fork): a hit row's reveal carries `RevealRequest::hit` (`RevealHit { hit: ListHit { query: the
+  search's query, evidence: the row's snippet }, last_ordinal: the end of the hit's focus range }`,
+  `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals the message as before
+  (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and a running `/` search) with
+  the entries of the focus range as its scope (`hit_scope`, passed to every `hit::find`: the build worker's and the
+  re-find task's), finds it in the background and places it like the list's hit. Only lines of the scope may be the
+  anchor, so an earlier message that matches just as well never takes it; matches elsewhere stay highlighted as
+  secondary. Without a matching line in the scope the message's top stays in view. Erasing the Deep search query
   (typed away, or ✕, which clears it the same way) emits `DeepSearchEvent::QueryCleared`; the workspace calls
   `ViewerPane::clear_reveal_hit`, which drops the highlights of a hit a reveal brought (`hit_from_reveal`) and leaves
   a list hit and the viewport alone.
