@@ -14,14 +14,15 @@ use std::rc::Rc;
 
 use claude_history_core::debug::DebugLevel;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonGroup};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     AnyWindowHandle, App, Entity, FocusHandle, Global, IntoElement, ParentElement as _, Render,
     SharedString, WeakEntity, Window, div,
 };
 
 use crate::globals::{DebugBufferHandle, app_state};
+use crate::widgets::segmented;
 use crate::workspace::startup::{LastDialog, last_dialog, register_dialog};
 
 /// Stack size of every Tools worker thread (§7.5).
@@ -223,19 +224,18 @@ pub fn scope_control(
     workspace_available: bool,
     disabled: bool,
     on_select: impl Fn(Scope, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
 ) -> impl IntoElement {
     let button = |which: Scope, enabled: bool| {
         let on_select = on_select.clone();
-        Button::new(SharedString::from(format!("{id}-{which:?}")))
+        let button = Button::new(SharedString::from(format!("{id}-{which:?}")))
             .label(which.label())
-            .small()
-            .selected(scope == which)
+            .small();
+        segmented::segment(button, scope == which, cx)
             .disabled(disabled || !enabled)
             .on_click(move |_, window, cx| on_select(which, window, cx))
     };
-    ButtonGroup::new(id)
-        .outline()
-        .compact()
+    segmented::group(id)
         .child(button(Scope::All, true))
         .child(button(Scope::Workspace, workspace_available))
 }

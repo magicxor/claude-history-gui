@@ -628,6 +628,7 @@ impl Render for DeepSearchPane {
                         view.update(cx, |this, cx| this.set_mode(ModeChoice::ALL[ix], cx));
                     }
                 }),
+                cx,
             ))
             .child(div().flex_1())
             .child(div().qa_id("deep:options").child({
@@ -703,6 +704,7 @@ impl Render for DeepSearchPane {
                                         });
                                     }
                                 }),
+                                cx,
                             ))
                             .child(div().text_xs().text_color(muted).child("Time"))
                             .child(time_range_button("deep-time", time_choice, {
@@ -771,6 +773,7 @@ impl Render for DeepSearchPane {
                                         view.update(cx, |this, cx| this.set_flat(ix == 1, cx));
                                     }
                                 }),
+                                cx,
                             )),
                     )
                     .child(

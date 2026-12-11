@@ -9,11 +9,9 @@
 //! verbatim.
 
 use claude_history_core::semantic_ops::{semantic_debug_report, semantic_search_report};
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
@@ -33,6 +31,7 @@ use crate::model::{SemanticOp, SemanticReportMode};
 use crate::notify;
 use crate::services::services;
 use crate::widgets::ReadOnlyText;
+use crate::widgets::segmented;
 
 /// The QA id of the dialog.
 pub const DIALOG_ID: &str = "semantic-debug";
@@ -364,16 +363,16 @@ impl Render for SemanticReportDialog {
             (None, None) => "Corpus: loading…".to_string(),
         };
         let mode = |dump: bool, label: &'static str, cx: &mut Context<Self>| {
-            Button::new(if dump {
+            let button = Button::new(if dump {
                 "semantic-mode-dump"
             } else {
                 "semantic-mode-search"
             })
             .label(label)
-            .small()
-            .selected(self.mode_dump == dump)
-            .disabled(running)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_debug_dump(dump, cx)))
+            .small();
+            segmented::segment(button, self.mode_dump == dump, cx)
+                .disabled(running)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_debug_dump(dump, cx)))
         };
         let search_button = mode(false, "Search report", cx);
         let dump_button = mode(true, "Debug dump", cx);
@@ -387,9 +386,7 @@ impl Render for SemanticReportDialog {
                     .items_center()
                     .child(div().flex_1().child(Input::new(&self.query).small()))
                     .child(
-                        ButtonGroup::new("semantic-mode")
-                            .outline()
-                            .compact()
+                        segmented::group("semantic-mode")
                             .child(search_button)
                             .child(dump_button),
                     )
@@ -412,6 +409,7 @@ impl Render for SemanticReportDialog {
                                 .update(cx, |this, cx| this.set_scope(scope, window, cx))
                                 .ok();
                         },
+                        cx,
                     ))
                     .child(div().flex_1())
                     .child(

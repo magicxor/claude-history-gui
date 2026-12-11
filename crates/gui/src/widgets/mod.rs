@@ -3,6 +3,7 @@
 
 pub mod confirm;
 pub mod path_list;
+pub mod segmented;
 pub mod text_view;
 pub mod time_range;
 

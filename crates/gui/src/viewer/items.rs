@@ -16,8 +16,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use claude_history_core::view::{
-    ConversationDocument, DocBlock, DocBlockKind, DocMessage, DocSubagentToolResult, DocToolCall,
-    DocToolResult, Fold, LabelRole, ToolOutputId, ViewerModel, call_line_suffix, fitted_name,
+    ConversationDocument, DocBlock, DocBlockKind, DocMessage, DocMessageKind,
+    DocSubagentToolResult, DocToolCall, DocToolResult, Fold, LabelRole, ToolOutputId, ViewerModel,
+    call_line_suffix, fitted_name,
 };
 
 use super::segments::{self, SegKind, Segment, Style};
@@ -143,6 +144,30 @@ pub struct BlockRef {
     pub detail: Option<usize>,
 }
 
+/// The surface a transcript row is drawn on (DESIGN §9.4): the text of your
+/// own messages (`You`, skill expansions included) sits on a slightly raised
+/// band, everything else (assistant, tools, subagents, notes) on the
+/// transcript background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Surface {
+    #[default]
+    Base,
+    User,
+}
+
+impl Surface {
+    fn of(message: &DocMessage, kind: ItemKind) -> Self {
+        let own_text = message.kind == DocMessageKind::User
+            && !message.is_subagent
+            && kind == ItemKind::Markdown;
+        if own_text {
+            Surface::User
+        } else {
+            Surface::Base
+        }
+    }
+}
+
 /// One row of the transcript list.
 #[derive(Clone, Debug)]
 pub struct ViewerItem {
@@ -159,6 +184,9 @@ pub struct ViewerItem {
     pub nav_position: Option<usize>,
     pub entry_index: usize,
     pub first_of_message: bool,
+    pub last_of_message: bool,
+    /// The surface the row is drawn on (your own messages stand apart).
+    pub surface: Surface,
     /// Lanes, header and chevron are drawn on the first chunk only.
     pub first_chunk: bool,
     pub last_chunk: bool,
@@ -247,6 +275,9 @@ pub fn build_with_info(
         }
         if out.len() > start {
             out[start].first_of_message = true;
+            if let Some(last) = out.last_mut() {
+                last.last_of_message = true;
+            }
         }
         if nav_position.is_some() {
             info.nav_first_item
@@ -581,6 +612,8 @@ impl MessageCtx<'_> {
                 nav_position: self.nav_position,
                 entry_index: self.message.entry_index,
                 first_of_message: false,
+                last_of_message: false,
+                surface: Surface::of(self.message, pending.kind),
                 first_chunk: first,
                 last_chunk: last,
                 lanes: if first {
@@ -776,6 +809,8 @@ fn item_version(item: &ViewerItem) -> u64 {
     item.kind.hash(&mut hasher);
     item.nav_position.hash(&mut hasher);
     item.first_of_message.hash(&mut hasher);
+    item.last_of_message.hash(&mut hasher);
+    item.surface.hash(&mut hasher);
     item.first_chunk.hash(&mut hasher);
     item.last_chunk.hash(&mut hasher);
     item.lanes.hash(&mut hasher);

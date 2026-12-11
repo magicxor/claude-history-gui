@@ -663,6 +663,21 @@ palette (`core::theme::current()`) only for roles gpui-kit lacks (label roles, d
 recency colors). Every foreground/background pair a role produces passes a ≥ 4.5:1 contrast test in both themes
 (§15, X-039). No literals at call sites.
 
+**Contrast tuning (fork).** Colours are adjusted in OKLCH: lightness moves away from the surfaces, hue and chroma
+stay (chroma shrinks only at the gamut edge; `theme_tokens::{to_oklch, from_oklch}`). Every theme switch goes
+through `theme_tokens::tune_chrome`, which raises three gpui-kit chrome tokens and is idempotent: `muted_foreground`
+to 4.5:1 on background, sidebar and muted; `input` (the border of inputs and outline buttons) to 3:1 on background
+and sidebar (WCAG 1.4.11); `list_active` (the selected row) in the dark theme to an opaque fill 1.8:1 from the
+sidebar (the light theme keeps its pale tint: a darker fill would darken every text colour on the row). Fills that
+carry information are listed in `Roles::non_text_pairs` and tested against their minimum (3:1 for a state
+indicator). **Segmented controls and toggle buttons** (`widgets::segmented`): gpui-kit marks a selected outline
+button only by the alpha of its input tint (about 1.2:1); the app paints the selected segment as an accent fill
+(`segment_selected`, ≥ 3:1 on background and sidebar) with semibold, contrast-checked text
+(`segment_selected_foreground`); unselected segments stay outline buttons, so a group is built with
+`segmented::group` (never `.outline()` on the group). Every exclusive button group and on/off toggle uses it (list
+toolbar, viewer toolbar, Deep search, settings, tool dialogs); the viewer's Outline action keeps its ghost style
+when off (`segmented::mark`).
+
 ### 5.1 Main window
 
 Window options: `WindowOptions { window_bounds: restored-or-centered(1280×820), window_min_size: 880×560, app_id:
@@ -702,9 +717,9 @@ Should-close handler: `cx.quit()` (PD6).
   about a third of the pane (`list::prompt_folder_chars`, average glyph width); status =
   `Browser::search_status_text()` (L-032; `…` substitution per §12) plus a `Spinner::new().xsmall()` while
   `has_search_work_in_flight()`.
-* Toolbar row 1: `ButtonGroup` (exclusive) **Lexical | Semantic**; the **You only** toggle button (outline, selected
-  while on; `ToggleUserOnly`, ae7ae39; tooltip with its key `Search only your own messages`, in semantic mode `Search
-  only your own messages (lexical search; semantic search ignores it)`); `ButtonGroup` **All | Workspace** (Workspace
+* Toolbar row 1: segmented control (§5 intro) **Lexical | Semantic**; the **You only** toggle button (outline, accent
+  fill while on; `ToggleUserOnly`, ae7ae39; tooltip with its key `Search only your own messages`, in semantic mode `Search
+  only your own messages (lexical search; semantic search ignores it)`); segmented control **All | Workspace** (Workspace
   disabled without a workspace). Row 2: workspace dropdown button (icon `FolderOpen`, label = workspace short name
   or "No workspace"), time filter dropdown (`dropdown_menu_with_anchor(Anchor::TopRight)`; label "Any time" or the
   active filter, e.g. "Since 2d" / "Before 2026-07-20"), sort dropdown (fork; icon `SortDescending`, `SortAscending`
@@ -2208,7 +2223,7 @@ Rules (parity with `markdown/layout.rs` + TUI sink, V-033…V-046, V-099, V-100)
 ### 9.4 Item renderer (render.rs)
 ```
 h_flex().w_full().items_start()                       // one ledger row per item
- ├─ focus mark  w(px(2)) h_full bg(accent 60%) + the whole item bg(list_active tint) when its message is focused and nav is active (PD7 flag)
+ ├─ focus mark  w(px(2)) h_full bg(accent 60%) when its message is focused and the bar is shown (J/K only, §9.9; fork: no row tint)
  ├─ timestamp   w_24 mono text_xs, text_secondary role, right padding — only when show_timing
  ├─ label       w_20 mono text_xs text_right, role color, bold/dimmed — label on the first chunk only
  ├─ separator   border_l_1 border role (dimmed rows: 50% opacity), px_2
@@ -2229,9 +2244,19 @@ h_flex().w_full().items_start()                       // one ledger row per item
 * Hover: items of an expandable tool output get `hover(|s| s.bg(hover role))` (V-017).
 * Spacing between messages: `pt_3` on the first item of each message; `pt_1` between items of a message; chunk
   items of the same block and consecutive call lines have no gap.
+* Surfaces (fork): the text items of your own messages (`ViewerItem::surface == Surface::User`: a top-level
+  `DocMessageKind::User` message, skill expansions included; its tool results, assistant, subagent and note messages
+  stay `Base`) are drawn on `user_surface`, the transcript background raised by OKLCH lightness 0.065 (dark, ≈ #181818
+  on #0a0a0a) or lowered by 0.035 (light, ≈ #f3f3f3 on white), so your messages and the assistant's read apart without
+  a border. The band keeps the gap above the message on the transcript background (half of `pt_3` outside the band,
+  half inside) and closes with `pb_1p5` on the message's last item. Every text role drawn there is contrast-checked on
+  it (X-039). The focused message no longer gets a tint (it moved with every scroll, §9.9).
 * Search highlights: `HighlightStyle { background_color: match role, color: on-match role }`; current match
-  `background_color: current-match role (warning token), color: on-current role` (V-075); the list hit's secondary
-  matches a soft accent wash (`soft_match_background`) without a color change (§9.8a). Style runs are built by a deterministic overlay (base spans, then
+  `background_color: current-match role (warning token, made ≥ 3:1 against the transcript and the user surface in
+  OKLCH: the light theme's yellow becomes amber), color: on-current role` (V-075); the list hit's own matches use the
+  current-match style (fork, §9.8a); its secondary matches a soft accent wash (`soft_match_background`: an opaque
+  fill of the accent hue at OKLCH chroma 0.05, 1.6:1 against the dark transcript, 1.2:1 against the light one) without
+  a color change (§9.8a). Style runs are built by a deterministic overlay (base spans, then
   code tokens, then match ranges on top; spike-list §6): `render::overlay_matches` cuts the base runs at the match
   boundaries by hand and lays each match's style over the base style (its fields win), since `combine_highlights`
   folds overlapping styles in hash order.
@@ -2326,13 +2351,14 @@ row), taken from the handle LRU (§9.7).
   the overlay, emphasized by core `view::preview::match_ranges` (upstream 949ec4e) once per hit for the whole
   conversation (on the build worker or the re-find task, never per paint): the hit's message (the one holding the
   anchor line) has its matches of the whole query (`ViewSearchQuery::covers_all_terms`, every word and literal in
-  the match) as the hit, or, when it has none, the matches on the anchor line; they are drawn with the fill of the
-  `/` search's other matches (`Emphasis::Hit`). Every other match is secondary, a soft accent wash
+  the match) as the hit, or, when it has none, the matches on the anchor line; they are drawn with the solid
+  current-match style (`Emphasis::Hit`; fork: upstream and earlier builds used the fill of the `/` search's other
+  matches, too faint to find at a glance). Every other match is secondary, a soft accent wash
   (`Emphasis::Secondary`; upstream 6755b3b: `search_match_soft_bg`; the text keeps its color). Matches widen to the whole words
   they touch (`widen_to_words`, alphanumeric characters), so a prefix match on `tests` covers the word. Lines are
   segment text: the ledger's name column, timestamp and wrapping are not searched (upstream's pane searches them).
 * Placement (upstream `scroll_offset`, in pixels): the anchor message's first item goes to the top and the message is
-  focused (`MessageNav::focus`, the GUI's hit marker; upstream marks the line in its gutter); the next frame's paint
+  focused (`MessageNav::focus`, without the focus bar, §9.9; upstream marks the line in its gutter); the next frame's paint
   reports the anchor's y (a `SelText` reveal at the line's first match): within the upper two thirds of the viewport
   it stays, else `scroll_by` puts it a third of the way down. When that frame painted no position (the anchor lies
   below the viewport), the anchor's item goes to the top and the next frame moves the anchor a third of the way down.
@@ -2343,6 +2369,14 @@ row), taken from the handle LRU (§9.7).
 * A hit change previews only the conversation the viewer already shows: with another conversation shown and no preview
   of the selected row pending, the row opens on the next selection change (PD2), not on a query edit. An open from the
   list (double-click, Enter) for the conversation shown makes the request's hit authoritative, `None` included.
+* Bringing the hit back (fork): a click on the row already shown (`SelectionChanged { user: true }` with the viewer's
+  hit) and an open whose hit equals the shown one place the hit again (`ViewerPane::replace_hit`), wherever the
+  viewer was scrolled to.
+* Deep search hits (fork): a hit row's reveal carries `RevealRequest::hit` (`ListHit { query: the search's query,
+  evidence: the row's snippet }`, `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals
+  the message as before (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and a
+  running `/` search), finds it in the background and places it like the list's hit; the snippet points the anchor at
+  the hit's own message. Without a matching line the message's top stays in view.
 * The hit's overlay and the `/` search's are never drawn together (one overlay of disjoint matches per segment,
   §9.4): `/` drops the hit, a new hit ends a running search.
 * Hidden tool output is neither searched nor expanded (upstream renders the preview with nothing expanded); an
@@ -2353,10 +2387,15 @@ row), taken from the handle LRU (§9.7).
 * `J`/`]` and `K`/`[`: `focus_next(count, first_visible)` / `focus_prev(..)` where `first_visible` = nav position of
   the message owning the first item overlapping the viewport (quirk 11 kept by core); ensure visible: if the focused
   message's first item is above/below the viewport (`item_is_above_viewport`/`below`) → `scroll_to(ListOffset{first_item, 0})` (V-067).
-* After any scroll while nav is active: `sync_after_scroll(first_visible)` (V-068).
+* After any scroll while nav is active: `sync_after_scroll(first_visible)` (V-068), unseen (fork: the focus bar
+  hides).
 * Clicking inside a message's item → `focus(position)` (V-059); clicking an expandable control also toggles it.
-* Focus mark on all items of the focused message while active (`highlighted()`, V-069). Esc with nav active →
-  `escape` deactivates (V-070).
+* Focus bar (fork) on all items of the focused message only while you step with J/K (`ViewerPane::nav_marker`, set by
+  a step; cleared by a click, a search jump or hit, a reveal, and every wheel or scroll-key scroll — gpui calls the
+  list's scroll handler only for the wheel, and the viewer's scroll keys call `after_scroll` themselves, a step
+  never does). The focus itself stays for `y` and the next step; no row tint (it jumped from message to message while
+  scrolling). Esc with nav active → `escape` deactivates (V-070), also when the bar is hidden (so an Esc after a click
+  or a drag selection does not leave the viewer or close a single-file window).
 * `y` with nav active → `copy_target(first_visible)` → `ops::copy::copy_message(target, model.message_text(entry))`;
   quirk 5 kept (summary group → `No text content in this message`).
 * `reveal(RevealRequest)`: `AgentOrdinal { ordinal, hint }` → apply the hint to this view only (tools/tool_results →
@@ -5026,7 +5065,7 @@ Expected conflicts and mitigations:
    are verified by WP0/WP6 against 0.7.3; fallbacks: palette items always enabled with a no-op toast when unhandled.
 8. **Flags taken in this design** (for the orchestrator): theme in gui.toml (PD9), default_workspace before last-used
    and Pi/OMP cwd heuristics (PD3), CreateProcessW dropped in favor of core's verified launchers (PD4), Ctrl+O
-   "Print and exit" desktop adaptation (PD5), main-window close quits (PD6), focus mark = tint + thin bar (PD7),
+   "Print and exit" desktop adaptation (PD5), main-window close quits (PD6), focus mark = thin bar while stepping with J/K (PD7; fork: no tint),
    copy rules over verbatim TUI texts in-app (PD16), config beats remembered state and no time-filter persistence
    (PD17), command palette and AD15–AD20, reserved clipboard/editing keys rejected as user bindings (§8.5),
    occurrence-based viewer search (AD7), AD9 cache generation ignores the time filter, headless `agent`/`--show-dir`/
@@ -5095,7 +5134,7 @@ Every review finding of revision 1, in the order received (lens / title), with t
 | F21 | AgentPanel inherits the viewer's key bindings | Accepted | The panel is a sibling of the `Viewer` context with its own bindings (§3, §7.7, §8.3; X-044). |
 | F22 | Focus-lost fallback ignores the visible tab | Accepted | Fallback = the visible tab's primary element, then the viewer; tab switches focus their primary element (§7.7; X-043). |
 | F23 | macOS Cmd+Shift+F collides; AD2 doesn't hold on macOS | Accepted | `Workspace > Input` duplicate; AD2 is Windows/Linux only, macOS keeps emacs Ctrl+A/E (AD2, §8.8). |
-| F24 | Viewer focus gutter conflicts with the rulebook | Accepted with flag | Background tint is the marker; a thin 2 px accent bar is kept because PD7 asks for a gutter (PD7, §9.4; V-069). |
+| F24 | Viewer focus gutter conflicts with the rulebook | Accepted with flag; revised (fork) | The thin 2 px accent bar is the marker, shown only while stepping with J/K; the background tint is gone (it followed every scroll); your own messages sit on `user_surface` instead (PD7, §9.4, §9.9; V-069). |
 | F25 | UI copy and terminology conflicts | Accepted | Copy rules: `…` and "conversation" in-app, verbatim only for text leaving the app; no duplicated feedback (§0, §12, PD16 flag). |
 | F26 | Error states have no recovery action | Accepted | Every §12 error state lists its recovery (Retry, Show debug log, Switch to lexical, Choose workspace…, Open Settings). |
 | F27 | Selection/copy limits; too many selection handles | Accepted | Partial-copy toasts, SmartCopy routing from the list input, handle-count LRU, one SelText per table row (§9.3–§9.7; V-088, V-103). |

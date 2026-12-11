@@ -423,6 +423,10 @@ pub struct RevealRequest {
     /// The full `ch_…` reference of the conversation, when known.
     pub full_ref: Option<String>,
     pub kind: RevealKind,
+    /// The search hit to show in the message (a Deep search hit: its query
+    /// and its snippet as the evidence): placed in view and highlighted like
+    /// the list's hit (DESIGN §9.8a); `None` reveals the message's top.
+    pub hit: Option<ListHit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

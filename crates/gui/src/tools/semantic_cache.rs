@@ -274,8 +274,7 @@ impl Render for GenerateDialog {
                 running,
                 move |scope, _, cx| {
                     entity.update(cx, |this, cx| this.set_scope(scope, cx)).ok();
-                },
-            ))
+                }, cx))
             .when(running, |this| {
                 this.child(Progress::new("generate-progress").value(self.percent()))
             })

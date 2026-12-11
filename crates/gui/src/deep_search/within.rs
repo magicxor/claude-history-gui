@@ -173,6 +173,7 @@ impl AgentPanel {
                                 });
                             }
                         }),
+                        cx,
                     ))
                     .child(
                         h_flex()

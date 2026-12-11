@@ -1113,6 +1113,39 @@ mod pure {
         assert!(index.find(&items, &doc, "").is_empty());
     }
 
+    /// §9.4 (fork): the text of your own messages sits on its own surface;
+    /// assistant text and tool calls and results stay on the base.
+    #[test]
+    fn your_own_text_sits_on_the_user_surface() {
+        use crate::viewer::items::Surface;
+        let lines = vec![
+            user("my question"),
+            assistant("the answer"),
+            bash_call("b", "ls", 1),
+            tool_result("b", "file.txt", 1),
+            skill_user("expanded skill"),
+        ];
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Full, false, false));
+        let items = items_of(&model, 80);
+        let surface_of = |needle: &str| {
+            items
+                .iter()
+                .find(|item| item_text(item).contains(needle))
+                .unwrap_or_else(|| panic!("no item with {needle:?}"))
+                .surface
+        };
+        assert_eq!(surface_of("my question"), Surface::User);
+        assert_eq!(surface_of("expanded skill"), Surface::User);
+        assert_eq!(surface_of("the answer"), Surface::Base);
+        assert_eq!(surface_of("file.txt"), Surface::Base);
+        // The band closes on the message's last item.
+        let question = items
+            .iter()
+            .position(|item| item_text(item).contains("my question"))
+            .unwrap();
+        assert!(items[question].first_of_message && items[question].last_of_message);
+    }
+
     /// V-073 (d2c0f07): the list's keyword rules, with ranges in the
     /// segment text.
     #[test]
@@ -1398,8 +1431,8 @@ mod pure {
         );
     }
 
-    /// L-109 (upstream 949ec4e): the list hit's hit is drawn with the fill
-    /// of the `/` search's other matches, its secondary matches as a soft
+    /// L-109 (upstream 949ec4e, fork §9.8a): the list hit's hit is drawn with
+    /// the solid fill of the current match, its secondary matches as a soft
     /// wash (6755b3b) over the base (background only); the match's fields win over every
     /// base run's, whatever the number of runs (the overlay does not depend
     /// on `combine_highlights`' hash order), and text outside base runs is
@@ -1410,7 +1443,7 @@ mod pure {
 
         use crate::viewer::search::Emphasis;
         let styles = test_match_styles();
-        assert_eq!(styles.style(Emphasis::Hit), styles.other);
+        assert_eq!(styles.style(Emphasis::Hit), styles.current);
         assert_eq!(styles.style(Emphasis::Secondary), styles.secondary);
         // Forty one-byte italic runs in alternating colors over bytes 0..40;
         // bytes 40..50 have no base run.
@@ -2423,6 +2456,8 @@ mod gui {
             assert_eq!(item.segments[1].line_count(), 10);
             assert!(v.nav().is_active());
             assert_eq!(v.nav().focused(), item.nav_position);
+            // A click focuses without the bar (§9.9, fork: only J/K shows it).
+            assert!(!v.nav_marker_shown());
         });
     }
 
@@ -2997,11 +3032,19 @@ mod gui {
         let world = TestWorld::new();
         let (handle, viewer, _) = open_viewer(cx, &world, &long_conversation(40), &[]);
         keys(cx, handle, &viewer, "shift-j");
+        // Stepping shows the focus bar (§9.9, fork).
+        assert!(read(cx, &viewer, |v| v.nav_marker_shown()));
         keys(cx, handle, &viewer, "pagedown");
         let top = top_item(cx, &viewer);
         let expected = read(cx, &viewer, |v| v.items().unwrap()[top].nav_position);
         assert_eq!(read(cx, &viewer, |v| v.nav().focused()), expected);
         assert!(expected.unwrap() > 1);
+        // Any other scroll hides it; the focus follows unseen.
+        assert!(!read(cx, &viewer, |v| v.nav_marker_shown()));
+        assert!(read(cx, &viewer, |v| v.nav().is_active()));
+        // The next step shows it again.
+        keys(cx, handle, &viewer, "shift-j");
+        assert!(read(cx, &viewer, |v| v.nav_marker_shown()));
     }
 
     /// V-068 by the mouse wheel: the list calls its scroll handler while its
@@ -3032,6 +3075,8 @@ mod gui {
         let expected = read(cx, &viewer, |v| v.items().unwrap()[top].nav_position);
         assert_eq!(read(cx, &viewer, |v| v.nav().focused()), expected);
         assert!(expected.unwrap() > 1);
+        // The wheel hides the focus bar (§9.9, fork).
+        assert!(!read(cx, &viewer, |v| v.nav_marker_shown()));
     }
 
     /// V-079: scroll keys do nothing while typing in the find bar.
@@ -4249,6 +4294,65 @@ mod gui {
 
     // ----- reveal, theme -------------------------------------------------------
 
+    /// §9.8a (fork): a reveal that carries a Deep search hit shows the hit's
+    /// line in view and highlighted, even near the end of a long message.
+    #[gpui_kit::test]
+    fn a_reveal_with_a_hit_shows_it_deep_in_its_message(cx: &mut TestAppContext) {
+        use claude_history_core::browser::ListHit;
+        let world = TestWorld::new();
+        let mut lines = long_conversation(30);
+        let mut paragraphs: Vec<String> = (0..200)
+            .map(|ix| format!("Paragraph {ix} of the answer."))
+            .collect();
+        paragraphs.insert(190, "the rare needle sits here".to_string());
+        lines.push(assistant(&paragraphs.join("\n\n")));
+        let (handle, _ws, viewer, path) = open_main_viewer(cx, &world, &lines, &[]);
+        let reveal = RevealRequest {
+            path,
+            full_ref: None,
+            kind: RevealKind::AgentOrdinal {
+                ordinal: 31,
+                hint: ContentVisibilityHint::default(),
+            },
+            hit: Some(ListHit {
+                query: "needle".to_string(),
+                evidence: Some("the rare needle sits here".to_string()),
+            }),
+        };
+        cx.update_window(handle, |_, window, cx| {
+            viewer.update(cx, |v, cx| assert!(v.reveal(reveal, window, cx)))
+        })
+        .unwrap();
+        wait_viewer_ready(cx, handle, &viewer);
+        cx.run_until_parked();
+        for _ in 0..6 {
+            draw(cx, handle);
+        }
+        let (item, segment, byte) = read(cx, &viewer, |v| {
+            assert!(!v.hit_placing(), "placed");
+            let anchor = v.hit_anchor().expect("the hit is found").clone();
+            assert_eq!(anchor.position, Some(30), "in the revealed message");
+            let matches = v.hit_matches().expect("highlighted");
+            assert!(
+                matches
+                    .values()
+                    .flatten()
+                    .any(|m| m.2 == crate::viewer::search::Emphasis::Hit)
+            );
+            (anchor.item, anchor.segment, anchor.byte)
+        });
+        viewer.update(cx, |v, cx| v.request_text_probe(item, segment, byte, cx));
+        draw(cx, handle);
+        read(cx, &viewer, |v| {
+            let y = v.text_probe().expect("the hit is drawn").y;
+            let viewport = v.list_state().viewport_bounds();
+            assert!(
+                y >= viewport.top() && y <= viewport.bottom(),
+                "in view: {y:?} {viewport:?}"
+            );
+        });
+    }
+
     /// §9.9: reveal by agent ordinal with a visibility hint.
     #[gpui_kit::test]
     fn reveal_by_agent_ordinal_applies_the_hint(cx: &mut TestAppContext) {
@@ -4266,6 +4370,7 @@ mod gui {
                     ..Default::default()
                 },
             },
+            hit: None,
         };
         cx.update_window(handle, |_, window, cx| {
             viewer.update(cx, |v, cx| assert!(v.reveal(reveal, window, cx)))
@@ -4287,6 +4392,7 @@ mod gui {
                 ordinal: 999,
                 hint: ContentVisibilityHint::default(),
             },
+            hit: None,
         };
         cx.update_window(handle, |_, window, cx| {
             viewer.update(cx, |v, cx| v.reveal(missing, window, cx))
@@ -4324,6 +4430,7 @@ mod gui {
                     ..Default::default()
                 },
             },
+            hit: None,
         };
         cx.update_window(handle, |_, window, cx| {
             viewer.update(cx, |v, cx| assert!(v.reveal(reveal, window, cx)))
