@@ -469,6 +469,9 @@ impl DeepSearchPane {
         } else if !self.query.read(cx).value().is_empty() {
             self.query
                 .update(cx, |query, cx| query.set_value("", window, cx));
+            // `set_value` sends no `InputEvent::Change`: say it here, like the
+            // input's own clear does (§9.8a).
+            cx.emit(DeepSearchEvent::QueryCleared);
         } else {
             window.dispatch_action(Box::new(FocusConversations), cx);
         }

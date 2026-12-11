@@ -906,4 +906,19 @@ fn erasing_the_query_drops_the_opened_hits_highlights(cx: &mut TestAppContext) {
             "the conversation stays"
         );
     });
+
+    // Esc in the query clears it too (programmatically, without an input
+    // change event): the highlights go the same way.
+    f.search(cx, "retry");
+    f.results
+        .update(cx, |results, cx| results.open_selected(false, cx));
+    cx.run_until_parked();
+    crate::test_support::fixtures_viewer::wait_viewer_ready(cx, f.handle, &viewer);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| viewer.read(cx).list_hit().is_some()));
+    f.with(cx, |pane, window, cx| pane.focus_query(window, cx));
+    cx.simulate_keystrokes(f.handle, "escape");
+    cx.run_until_parked();
+    assert!(cx.read(|cx| f.deep.read(cx).query.read(cx).value().is_empty()));
+    assert!(cx.read(|cx| viewer.read(cx).list_hit().is_none()));
 }
