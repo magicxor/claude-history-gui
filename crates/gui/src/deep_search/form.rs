@@ -15,72 +15,7 @@ use claude_history_core::config::{AgentScopeConfig, ConfigFile};
 use claude_history_core::search::mode::SearchMode;
 use claude_history_core::time_filter::TimePoint;
 
-/// Canonical help texts of the agent options (ADD E4: the product's own
-/// wording, the clap doc comments of `claude-history agent …`); the controls'
-/// tooltips use them verbatim.
-pub mod help {
-    pub const TOP: &str = "Maximum conversations, or message hits with --flat";
-    pub const WITHIN_TOP: &str = "Maximum number of results";
-    pub const FLAT: &str = "Rank message hits across conversations; --top counts hits";
-    pub const HITS_PER_CONV: &str =
-        "Maximum evidence hits to show per conversation in grouped output";
-    pub const ALL_HITS: &str = "Disable duplicate suppression inside grouped conversation results";
-    pub const BUDGET: &str = "Output budget in Unicode characters";
-    pub const NO_BUDGET: &str = "Disable output budgeting";
-    pub const LOCAL: &str = "Search only the current workspace";
-    pub const ALL: &str = "Search all workspaces";
-    pub const ALL_KINDS: &str = "Also search automated (Codex exec) and subagent conversations";
-    pub const USER_ONLY: &str =
-        "Search only your own messages; semantic and hybrid modes search lexically instead";
-    pub const MODE: &str =
-        "Search mode for this invocation [possible values: lexical, semantic, exact, hybrid]";
-    pub const HYBRID: &str =
-        "Alias for --mode hybrid. Combine lexical and semantic message ranking";
-    pub const SINCE: &str =
-        "Only conversations this recent, as a duration or date (2d, 1d6h, 6mo, 2026-07-20)";
-    pub const BEFORE: &str = "Only conversations older than this duration or date";
-    pub const ANCHOR: &str = "Durable message anchor to read within one conversation";
-    pub const FOCUS: &str = "Message or range to prioritize when budgeted output is truncated";
-    pub const LINES: &str = "Inclusive content line range within one message";
-    pub const MATCH: &str = "Find text within one message and return matching lines with context";
-    pub const CONTEXT: &str = "Content lines to include before and after each match";
-    pub const REFS: &str =
-        "ch_ handles, full UUIDs, or UUID-based session basenames/filenames, optionally :mN..mM";
-    pub const TOOLS: &str = "Include tool calls";
-    pub const TOOL_RESULTS: &str = "Include tool results";
-    pub const THINKING: &str = "Include thinking blocks";
-    pub const SUBAGENTS: &str = "Include subagent internals";
-
-    /// Every text with its option, in the order of the CLI help (the P test
-    /// pins them against ADD E4).
-    pub const TABLE: &[(&str, &str)] = &[
-        ("top", TOP),
-        ("within-top", WITHIN_TOP),
-        ("flat", FLAT),
-        ("hits-per-conv", HITS_PER_CONV),
-        ("all-hits", ALL_HITS),
-        ("budget", BUDGET),
-        ("no-budget", NO_BUDGET),
-        ("local", LOCAL),
-        ("all", ALL),
-        ("all-kinds", ALL_KINDS),
-        ("user-only", USER_ONLY),
-        ("mode", MODE),
-        ("hybrid", HYBRID),
-        ("since", SINCE),
-        ("before", BEFORE),
-        ("anchor", ANCHOR),
-        ("focus", FOCUS),
-        ("lines", LINES),
-        ("match", MATCH),
-        ("context", CONTEXT),
-        ("refs", REFS),
-        ("tools", TOOLS),
-        ("tool-results", TOOL_RESULTS),
-        ("thinking", THINKING),
-        ("subagents", SUBAGENTS),
-    ];
-}
+use crate::deep_search::tips;
 
 /// The search mode control: Default (the resolved `[agent].mode` →
 /// `[search].mode` → lexical) or an explicit mode.
@@ -150,6 +85,16 @@ impl ModeChoice {
         }
     }
 
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            ModeChoice::Default => tips::DEFAULT_MODE,
+            ModeChoice::Lexical => tips::LEXICAL,
+            ModeChoice::Semantic => tips::SEMANTIC,
+            ModeChoice::Exact => tips::EXACT,
+            ModeChoice::Hybrid => tips::HYBRID,
+        }
+    }
+
     fn modes(self) -> AgentSearchModeArgs {
         match self.mode() {
             Some(mode) => AgentSearchModeArgs::explicit(mode),
@@ -193,9 +138,9 @@ impl ScopeChoice {
 
     pub fn tooltip(self) -> &'static str {
         match self {
-            ScopeChoice::Default => "Use the [agent] scope of the configuration",
-            ScopeChoice::All => help::ALL,
-            ScopeChoice::Workspace => help::LOCAL,
+            ScopeChoice::Default => tips::DEFAULT_SCOPE,
+            ScopeChoice::All => tips::ALL,
+            ScopeChoice::Workspace => tips::WORKSPACE,
         }
     }
 }
@@ -427,12 +372,12 @@ impl Flag {
         }
     }
 
-    pub fn help(self) -> &'static str {
+    pub fn tooltip(self) -> &'static str {
         match self {
-            Flag::Tools => help::TOOLS,
-            Flag::ToolResults => help::TOOL_RESULTS,
-            Flag::Thinking => help::THINKING,
-            Flag::Subagents => help::SUBAGENTS,
+            Flag::Tools => tips::TOOLS,
+            Flag::ToolResults => tips::TOOL_RESULTS,
+            Flag::Thinking => tips::THINKING,
+            Flag::Subagents => tips::SUBAGENTS,
         }
     }
 
@@ -449,11 +394,6 @@ impl Flag {
             Flag::Subagents => agent.subagents,
         }
         .unwrap_or(false)
-    }
-
-    /// The tooltip of a flag that config forces on.
-    pub fn forced_tooltip(self) -> String {
-        format!("Enabled by [agent] {} in config", self.config_key())
     }
 }
 
@@ -725,74 +665,6 @@ mod tests {
         assert_eq!(Defaults::resolve(&search).mode, "hybrid");
     }
 
-    /// D-028: the tooltip table equals the ADD E4 strings.
-    #[test]
-    fn the_help_texts_equal_the_product_wording() {
-        let expected = [
-            ("top", "Maximum conversations, or message hits with --flat"),
-            (
-                "flat",
-                "Rank message hits across conversations; --top counts hits",
-            ),
-            (
-                "hits-per-conv",
-                "Maximum evidence hits to show per conversation in grouped output",
-            ),
-            (
-                "all-hits",
-                "Disable duplicate suppression inside grouped conversation results",
-            ),
-            (
-                "all-kinds",
-                "Also search automated (Codex exec) and subagent conversations",
-            ),
-            (
-                "user-only",
-                "Search only your own messages; semantic and hybrid modes search lexically instead",
-            ),
-            (
-                "hybrid",
-                "Alias for --mode hybrid. Combine lexical and semantic message ranking",
-            ),
-            ("budget", "Output budget in Unicode characters"),
-            (
-                "anchor",
-                "Durable message anchor to read within one conversation",
-            ),
-            (
-                "focus",
-                "Message or range to prioritize when budgeted output is truncated",
-            ),
-            ("lines", "Inclusive content line range within one message"),
-            (
-                "match",
-                "Find text within one message and return matching lines with context",
-            ),
-            (
-                "context",
-                "Content lines to include before and after each match",
-            ),
-            (
-                "since",
-                "Only conversations this recent, as a duration or date (2d, 1d6h, 6mo, 2026-07-20)",
-            ),
-            (
-                "before",
-                "Only conversations older than this duration or date",
-            ),
-        ];
-        for (name, text) in expected {
-            let (_, actual) = help::TABLE
-                .iter()
-                .find(|(key, _)| *key == name)
-                .unwrap_or_else(|| panic!("{name} is in the table"));
-            assert_eq!(*actual, text, "{name}");
-        }
-        // The time widget shares the same wording.
-        assert_eq!(help::SINCE, crate::widgets::time_range::SINCE_HELP);
-        assert_eq!(help::BEFORE, crate::widgets::time_range::BEFORE_HELP);
-    }
-
     #[test]
     fn time_texts_round_trip_the_widget_label() {
         let texts = TimeTexts::from_label(Some("Since 2d · Before 2026-07-20"));
@@ -898,13 +770,5 @@ mod tests {
         assert!(Flag::Tools.forced_by_config(&forced));
         assert!(!Flag::Thinking.forced_by_config(&forced));
         assert!(!Flag::Tools.forced_by_config(&ConfigFile::default()));
-        assert_eq!(
-            Flag::Tools.forced_tooltip(),
-            "Enabled by [agent] tools in config"
-        );
-        assert_eq!(
-            Flag::ToolResults.forced_tooltip(),
-            "Enabled by [agent] tool_results in config"
-        );
     }
 }

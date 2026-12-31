@@ -42,7 +42,7 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("Last year", "1y", "1y"),
 ];
 
-/// The tooltip texts of the two custom-range fields (ADD E4).
+/// The explanations under the two custom-range fields.
 pub const SINCE_HELP: &str =
     "Only conversations this recent, as a duration or date (2d, 1d6h, 6mo, 2026-07-20)";
 pub const BEFORE_HELP: &str = "Only conversations older than this duration or date";
@@ -175,7 +175,7 @@ pub fn time_range_button(
         .xsmall()
         .outline()
         .dropdown_caret(true)
-        .tooltip("Time filter")
+        .tooltip("Only conversations last active in this period")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
             let mut menu = menu;
             let choose = on_choose.clone();

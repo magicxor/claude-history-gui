@@ -52,6 +52,7 @@ use crate::deep_search::form::{Defaults, Flag, OutputForm, default_placeholder};
 use crate::deep_search::outline::{FormTab, OutlineTab};
 use crate::deep_search::read::ReadTab;
 use crate::deep_search::results::{ResultsEvent, ResultsView, progress_text};
+use crate::deep_search::tips;
 use crate::deep_search::within::WithinTab;
 use crate::deep_search::worker::{
     AgentClient, AgentJob, AgentJobKind, AgentReply, AgentWorkerHandle,
@@ -852,7 +853,7 @@ impl AgentPanel {
 
     /// How a visibility toggle shows: `(checked, disabled, tooltip)`. A flag
     /// `[agent]` forces on renders on and disabled (D-036).
-    pub fn flag_state(&self, tab: FormTab, flag: Flag, cx: &App) -> (bool, bool, String) {
+    pub fn flag_state(&self, tab: FormTab, flag: Flag, cx: &App) -> (bool, bool, &'static str) {
         let config: ConfigFile = app_state(cx).config.effective.clone();
         let form = match tab {
             FormTab::Outline => Some(&self.outline.form),
@@ -863,11 +864,7 @@ impl AgentPanel {
         (
             forced || form.is_some_and(|form| form.get(flag)),
             forced,
-            if forced {
-                flag.forced_tooltip()
-            } else {
-                flag.help().to_string()
-            },
+            if forced { tips::FORCED } else { flag.tooltip() },
         )
     }
 
@@ -911,8 +908,7 @@ impl AgentPanel {
             .gap_2()
             .items_center()
             .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(super::form::help::BUDGET)
-                    .build(window, cx)
+                gpui_kit::component::tooltip::Tooltip::new(tips::BUDGET).build(window, cx)
             })
             .child(div().text_xs().text_color(muted).child("Budget"))
             .child(
@@ -927,7 +923,7 @@ impl AgentPanel {
                 "No budget",
                 no_budget,
                 false,
-                Some(super::form::help::NO_BUDGET.into()),
+                Some(tips::NO_BUDGET.into()),
                 Rc::new(move |checked, _, cx| {
                     view.update(cx, |this, cx| this.set_no_budget(tab, checked, cx));
                 }),

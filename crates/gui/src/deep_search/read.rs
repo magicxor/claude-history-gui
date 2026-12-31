@@ -16,9 +16,10 @@ use gpui_kit::{
     rems,
 };
 
-use crate::deep_search::form::{Defaults, ReadForm, default_placeholder, help, parse_refs};
+use crate::deep_search::form::{Defaults, ReadForm, default_placeholder, parse_refs};
 use crate::deep_search::outline::FormTab;
 use crate::deep_search::panel::{AgentPanel, TabRun};
+use crate::deep_search::tips;
 use crate::deep_search::worker::AgentJobKind;
 use crate::globals::app_state;
 use crate::model::AgentTab;
@@ -233,33 +234,33 @@ impl AgentPanel {
         };
         v_flex()
             .gap_1()
-            .child(labelled("Refs", help::REFS, &self.read.refs, None))
+            .child(labelled("Refs", tips::REFS, &self.read.refs, None))
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
                     .child(labelled(
                         "Anchor",
-                        help::ANCHOR,
+                        tips::ANCHOR,
                         &self.read.anchor,
                         Some(9.0),
                     ))
-                    .child(labelled("Focus", help::FOCUS, &self.read.focus, Some(5.0))),
+                    .child(labelled("Focus", tips::FOCUS, &self.read.focus, Some(5.0))),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(labelled("Lines", help::LINES, &self.read.lines, Some(5.0)))
+                    .child(labelled("Lines", tips::LINES, &self.read.lines, Some(5.0)))
                     .child(labelled(
                         "Match",
-                        help::MATCH,
+                        tips::MATCH,
                         &self.read.match_query,
                         Some(8.0),
                     ))
                     .child(labelled(
                         "Context",
-                        help::CONTEXT,
+                        tips::CONTEXT,
                         &self.read.context,
                         // Wide enough for the `Default (3)` placeholder.
                         Some(6.0),

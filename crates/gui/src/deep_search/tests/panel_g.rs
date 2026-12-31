@@ -14,6 +14,7 @@ use crate::deep_search::form::{Flag, ModeChoice};
 use crate::deep_search::outline::FormTab;
 use crate::deep_search::panel::{AgentPanel, AgentPanelEvent, KeyState, OUT_OF_ROOT_TEXT};
 use crate::deep_search::results::Body;
+use crate::deep_search::tips;
 use crate::model::AgentTab;
 use crate::test_support::fixtures_agent::{
     agent_corpus, copy_outside_roots, duplicate_uuid_sessions, install_agent_embedder,
@@ -527,11 +528,11 @@ fn config_forced_flags_are_on_and_disabled(cx: &mut TestAppContext) {
         let panel = f.panel.read(cx);
         assert_eq!(
             panel.flag_state(FormTab::Outline, Flag::Tools, cx),
-            (true, true, "Enabled by [agent] tools in config".to_string())
+            (true, true, tips::FORCED)
         );
         let (checked, disabled, tooltip) = panel.flag_state(FormTab::Read, Flag::Thinking, cx);
         assert!(!checked && !disabled);
-        assert_eq!(tooltip, "Include thinking blocks");
+        assert_eq!(tooltip, tips::THINKING);
     });
     // The outline ran with the policy applied (tools are visible).
     let outline = cx.read(|cx| {

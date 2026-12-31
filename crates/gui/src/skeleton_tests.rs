@@ -6,6 +6,7 @@
 mod contracts;
 mod phase_b;
 mod safety_lint;
+mod tooltip_lint;
 
 use std::time::Duration;
 

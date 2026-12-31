@@ -2522,7 +2522,7 @@ fn group_card(
                     .ghost()
                     .xsmall()
                     .accessibility_label("Copy ref")
-                    .tooltip("Copy ref (full ch_ handle)")
+                    .tooltip(format!("Copy ref ({})", group.full_ref))
                     .on_click(move |_, window, cx| {
                         let full_ref = full_ref.clone();
                         copy_view

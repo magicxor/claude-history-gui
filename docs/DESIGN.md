@@ -720,7 +720,7 @@ Should-close handler: `cx.quit()` (PD6).
   about a third of the pane (`list::prompt_folder_chars`, average glyph width); status =
   `Browser::search_status_text()` (L-032; `…` substitution per §12) plus a `Spinner::new().xsmall()` while
   `has_search_work_in_flight()`.
-* Toolbar row 1: segmented control (§5 intro) **Lexical | Semantic**; the **You only** toggle button (outline, accent
+* Toolbar row 1: segmented control (§5 intro) **Lexical | Semantic** (tooltips §12); the **You only** toggle button (outline, accent
   fill while on; `ToggleUserOnly`, ae7ae39; tooltip with its key `Search only your own messages`, in semantic mode `Search
   only your own messages (lexical search; semantic search ignores it)`); segmented control **All | Workspace** (Workspace
   disabled without a workspace). Row 2: workspace dropdown button (icon `FolderOpen`, label = workspace short name
@@ -876,7 +876,7 @@ Viewer agent panel (right of the transcript, Ctrl+F for Within, `o` / toolbar "O
 └───────────────────────────────────────────────┘
 ┌ Within | Outline | Read ────────────────── ✕ ┐
 │ [✓tools] [✓tool results] [thinking] [subagents]│ visibility (AgentOutputFlags); config-true flags
-│ Budget [6000] ☐ No budget                     │   shown on + disabled ("Enabled by [agent] tools")
+│ Budget [6000] ☐ No budget                     │   shown on + disabled ("Always on: …")
 │ 42 visible messages                           │
 │ m1  user      312  ma_1f…  How do I …         │ ← ≤20: one row per message
 │ m2  assistant 1.2k ma_9b…  You can wrap…      │   >20: "seg m1..m10 · 8.1k chars" groups (expandable)
@@ -3054,7 +3054,8 @@ the app quits when no windows remain.
    * Read: `AgentReadArgs { refs: parsed from the Refs field (split on whitespace/commas; default = viewer full ref),
      anchor, focus, lines | match_query + context, output }`.
    * Visibility toggles: `AgentOutputFlags` flags OR the `[agent] tools/tool_results/thinking/subagents` booleans
-     (core ORs them); config-true flags render on and disabled with tooltip `Enabled by [agent] <key> in config`.
+     (core ORs them); config-true flags render on and disabled with tooltip `Always on: turned on in
+     Settings → Agent`.
    * On `TargetChanged`, agent sets of Within and Read for another conversation show the stale banner; their rows still reveal in
      **their own** conversation (`AgentPanelEvent::Reveal { target: set.target, … }` → Workspace opens it first,
      §7.2). Never `viewer.reveal` on a different conversation.
@@ -3211,8 +3212,11 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Footer / View menu / rows | automated and subagent conversations listed (cb990e6) | chip (accent, while on) / check mark / line-2 tag | `Ctrl+G all kinds` / `Show automated and subagent conversations` / `auto`, `sub` | `^G·all kinds` / help `Show/hide automated and subagent sessions` / `Provenance::list_label` |
 | Toolbar / footer / View menu | search limited to the user's own messages (ae7ae39) | toggle button (selected while on) + tooltip / chip (accent, while on) / check mark | `You only`, tooltip `Search only your own messages` (semantic mode: `Search only your own messages (lexical search; semantic search ignores it)`) / `Alt+U you only`, in semantic mode `Alt+U you only: not in semantic` / `Search only your own messages` | `^V·you only` / `you only: not in semantic` / help `Search only your own messages (lexical)` |
 | Toolbar / View menu | sort order of the rows (fork) | dropdown button (disabled in semantic mode) / submenu with check marks (disabled in semantic mode) | `Relevance` / `Newest` / `Oldest`, tooltip `Sort the results` (semantic mode: `Semantic results are ranked by similarity (sorting applies to lexical search)`); items `Relevance`, `Newest first`, `Oldest first` | — |
-| Deep search options | `--user-only` (dcd3978) | checkbox + tooltip | `Only my messages`; tooltip `Search only your own messages; semantic and hybrid modes search lexically instead` | clap help (verbatim tooltip) |
-| Deep search options | `--all-kinds` (cb990e6) | checkbox + tooltip | `Include exec and subagent runs`; tooltip `Also search automated (Codex exec) and subagent conversations` | clap help (verbatim tooltip) |
+| Within / Deep search | search modes | tooltips of the segments | Lexical `All your words, in any order`; Exact `Exact phrase, case-insensitive`; Semantic `Similar meaning, even if the words differ`; Hybrid `Combines Lexical and Semantic: matching words and similar meaning`; Deep search's Default `The mode chosen in Settings` | — |
+| Toolbar | search modes of the list | tooltips of the segments | Lexical `All your words, anywhere in the conversation`; Semantic `Similar meaning anywhere in the conversation, even if the words differ` | — |
+| Deep search options / agent panel | the other agent options | tooltips (`deep_search::tips`) | what the control does, in a few plain words: no option names, no `[section] key`, not the label again | the clap help stays in the CLI only |
+| Deep search options | `--user-only` (dcd3978) | checkbox + tooltip | `Only my messages`; tooltip `Skips replies and tool output. Semantic and Hybrid then search like Lexical` | clap help |
+| Deep search options | `--all-kinds` (cb990e6) | checkbox + tooltip | `Include exec and subagent runs`; tooltip `Also search conversations started by a script or another conversation` | clap help |
 | Toast S | refresh done | replaces previous | `Refreshed conversations: <old> → <new>` | `Refreshed sessions: <old> -> <new>` |
 | Toast W | refresh with project errors | + [Show debug log] | `Refresh incomplete; keeping the current list` | `Refresh incomplete; keeping existing sessions` |
 | Toast E | refresh fatal / interrupted | + [Retry] | `Refresh failed: <err>` / `Refresh failed; keeping the current list` | `Refresh failed: <err>` / `Refresh failed; keeping existing sessions` |
@@ -3730,7 +3734,7 @@ verified by core tests that WP-C writes when missing.
 ### 15.7 Review checklist (R)
 The integrator checks, per merge: (1) no string in the UI uses `...` or "session" for the list object (grep +
 screenshots); (2) every icon-only button has a tooltip and accessible label; every row has an accessibility label;
-focus is visible and restored after overlays; (3) tooltips/help texts for agent and time options equal ADD E4 texts;
+focus is visible and restored after overlays; (3) the CLI help of the agent and time options equals the ADD E4 texts, and no tooltip shows CLI syntax;
 (4) no file watcher, no polling loop besides the 30 s ticker; (5) non-goals untouched (no config.toml write, no skill
 install); (6) the safety lint passes and no new allow-list entry was added without a reason; (7) the companion-skill
 note and Windows build notes are in the README.

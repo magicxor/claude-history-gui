@@ -69,7 +69,7 @@ const RULES: &[(&str, &[&str])] = &[
     (concat!("cx.open_with", "_system("), &["services.rs"]),
 ];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir)
         .expect("read the source dir")
         .flatten()

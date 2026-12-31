@@ -42,10 +42,11 @@ use gpui_kit::{
 
 use crate::actions::{NextMatch, PrevMatch};
 use crate::deep_search::controls::{Segment, segmented};
-use crate::deep_search::form::{Defaults, ModeChoice, WithinForm, default_placeholder, help};
+use crate::deep_search::form::{Defaults, ModeChoice, WithinForm, default_placeholder};
 use crate::deep_search::outline::FormTab;
 use crate::deep_search::panel::{AgentPanel, AgentPanelEvent, KeyState, TabRun, key_failed_text};
 use crate::deep_search::results::{AgentNeed, Body, MatchModel};
+use crate::deep_search::tips;
 use crate::deep_search::worker::{AgentJob, AgentJobKind};
 use crate::globals::{app_state, same_path, update_app_state};
 use crate::keymap::CTX_WORKSPACE;
@@ -857,10 +858,10 @@ impl AgentPanel {
                 let off = out_of_root && mode.is_semantic();
                 Segment::new(mode.label(&defaults))
                     .disabled(off)
-                    .tooltip(match mode {
-                        _ if off => OUT_OF_ROOT_SEMANTIC,
-                        ModeChoice::Hybrid => help::HYBRID,
-                        _ => help::MODE,
+                    .tooltip(if off {
+                        OUT_OF_ROOT_SEMANTIC
+                    } else {
+                        mode.tooltip()
                     })
             })
             .collect();
@@ -977,7 +978,7 @@ impl AgentPanel {
                     .gap_1()
                     .items_center()
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(help::WITHIN_TOP)
+                        gpui_kit::component::tooltip::Tooltip::new(tips::WITHIN_TOP)
                             .build(window, cx)
                     })
                     .child(div().text_xs().text_color(muted).child("Top"))
