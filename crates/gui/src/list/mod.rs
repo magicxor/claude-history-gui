@@ -993,7 +993,9 @@ impl ListPane {
             self.show_semantic_details(window, cx);
         } else if any.is::<Refresh>() {
             self.refresh(cx);
-        } else if any.is::<CopyFocusedMessage>() {
+        } else if any.is::<CopyFocusedMessage>()
+            || any.is::<SearchWithinConversation>() && self.selected_target().is_none()
+        {
             return false;
         } else if routing::is_session_action(action) {
             self.run_session_action(action, window, cx);
@@ -1423,6 +1425,12 @@ impl ListPane {
     ) {
         if action.as_any().is::<CopyFocusedMessage>() {
             // The viewer's focused message: the window root forwards it there.
+            cx.propagate();
+            return;
+        }
+        if target.is_none() && action.as_any().is::<SearchWithinConversation>() {
+            // Ctrl+F with nothing selected searches the open conversation:
+            // the window root forwards it to the viewer.
             cx.propagate();
             return;
         }

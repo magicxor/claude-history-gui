@@ -199,7 +199,8 @@ fn agent_panel_session_actions_use_the_panel_target(cx: &mut TestAppContext) {
         cx.read(|cx| crate::globals::ActivePane::of_window(cx, handle)),
         PaneFocus::AgentPanel
     );
-    cx.dispatch_action(handle, SearchWithinConversation);
+    // (`SearchWithinConversation` always searches the viewer's conversation.)
+    cx.dispatch_action(handle, ReadRange);
     cx.run_until_parked();
     render(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -208,7 +209,7 @@ fn agent_panel_session_actions_use_the_panel_target(cx: &mut TestAppContext) {
             Some(other.clone()),
             "the panel's target, not the viewer's"
         );
-        assert_eq!(panel.read(cx).tab(), AgentTab::Within);
+        assert_eq!(panel.read(cx).tab(), AgentTab::Read);
         assert!(panel.read(cx).contains_focus(window, cx));
     })
     .unwrap();
@@ -392,7 +393,6 @@ fn help_rows_show_key_pairs(cx: &mut TestAppContext) {
             ("Move selection", "ctrl-p", "ctrl-n"),
             ("Jump by page", "pageup", "pagedown"),
             ("Jump to first/last", "home", "end"),
-            ("Next / prev match", "n", "shift-n"),
             ("Back", "q", "escape"),
             ("Word left/right", "alt-b", "alt-f"),
         ];

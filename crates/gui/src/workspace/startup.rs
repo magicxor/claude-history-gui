@@ -676,6 +676,7 @@ pub fn show_config_errors(window: &mut Window, cx: &mut App) {
     if let Some(dir) = workspace_not_found(&app_state(cx).launch) {
         Toast::warning(format!("Workspace not found: {}", dir.display())).show(window, cx);
     }
+    show_key_conflict(window, cx);
     let errors = app_state(cx).config_errors.clone();
     // gui.toml last, so its dialog is on top (the file that blocks saves).
     for kind in [ConfigFileKind::Cli, ConfigFileKind::Gui] {
@@ -683,6 +684,23 @@ pub fn show_config_errors(window: &mut Window, cx: &mut App) {
             open_config_error_dialog(kind, window, cx);
         }
     }
+}
+
+/// A `[keys]` binding on the key of the Within search is reported when it is
+/// new (an old configuration with Fork on Ctrl+F); Settings → Keys always
+/// shows it.
+pub fn show_key_conflict(window: &mut Window, cx: &mut App) {
+    let state = app_state(cx);
+    let (keys, _) = crate::keymap::sanitize_keys(&state.settings.keys);
+    let notice = crate::keymap::within_key_conflict(&keys);
+    if notice == state.ui.key_conflict_shown {
+        return;
+    }
+    if let Some(text) = &notice {
+        Toast::warning(text.clone()).sticky().show(window, cx);
+    }
+    update_app_state(cx, |state, _| state.ui.key_conflict_shown = notice);
+    crate::persist::schedule_save(cx);
 }
 
 /// The `--workspace` value when it names no existing directory (the toast

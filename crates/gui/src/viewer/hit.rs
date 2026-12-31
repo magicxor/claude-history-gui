@@ -7,11 +7,11 @@
 //! core's [`preview::anchor`] picks a line matching the query (the one in the
 //! message the row's semantic evidence points at, else the first); only when
 //! no line matches does the evidence alone decide (59195df). The query's
-//! matches are the `/` search's (core `ViewSearchQuery`, AD7), widened to
+//! matches are found like the Within search's (core `ViewSearchQuery`, AD7), widened to
 //! whole words and emphasized by core's [`preview::match_ranges`] (upstream
 //! 949ec4e): the matches of the whole query in the hit's message (or, when
 //! it has none, the matches on the anchor line) are the hit, drawn with the
-//! fill of the `/` search's other matches; every other match is secondary,
+//! fill of the Within search's other matches; every other match is secondary,
 //! a soft background wash (upstream also marks the anchor line in the gutter; the
 //! viewer focuses its message instead). They are classified once per hit,
 //! here, for the whole conversation, not per paint.
@@ -19,7 +19,7 @@
 //! As built: the lines are segment text, without the ledger's name column,
 //! timestamp and wrapping, so a query matching only a label (`claude`) finds
 //! no line here where upstream's pane anchors on one; text the GUI clips (a
-//! long call or summary row) is not searched, as in the `/` search.
+//! long call or summary row) is not searched.
 
 use std::ops::{Range, RangeInclusive};
 

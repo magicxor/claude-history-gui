@@ -155,7 +155,7 @@ fn fork_rename_and_delete_are_refused(cx: &mut TestAppContext) {
 
     f.recording.clear_calls();
     for (keys, expected) in [
-        ("ctrl-f", "Forking CP sessions is not supported"),
+        ("alt-r", "Forking CP sessions is not supported"),
         ("f2", "Renaming CP sessions is not supported"),
         ("ctrl-x", "Deleting CP sessions is not supported"),
     ] {

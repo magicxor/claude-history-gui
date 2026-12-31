@@ -1538,3 +1538,37 @@ fn conversation_labels_fall_back_from_title_to_session_id() {
     conversation.preview_first = "".into();
     assert_eq!(conversation_label(&conversation), "session");
 }
+
+/// Fork: the parts of a view search a message made of several texts needs:
+/// which terms each text holds, and the query as one phrase.
+#[test]
+fn view_search_marks_terms_and_reads_exact_phrases() {
+    let marks = |query: &str, texts: &[&str]| {
+        let query = ViewSearchQuery::parse(query);
+        let mut found = vec![false; query.term_count()];
+        for text in texts {
+            query.mark_terms(text, &NormalizedForm::new(text), &mut found);
+        }
+        found
+    };
+    assert_eq!(marks("token retry", &["the retry"]), [false, true]);
+    assert_eq!(marks("token retry", &["the retry", "Tokens"]), [true, true]);
+    // Words match at word starts, literals exactly; literals come last.
+    assert_eq!(
+        marks(
+            "ired \"the plan\" max_tokens",
+            &["fired the plan", "a max_tokens"]
+        ),
+        [false, true, true]
+    );
+    assert_eq!(marks("ΟΔΟΣ", &["οδος"]), [true]);
+
+    let exact = |query: &str, text: &str| ViewSearchQuery::exact(query).match_ranges(text);
+    assert_eq!(exact("the plan", "the big plan, the plan"), [(14, 22)]);
+    assert_eq!(exact(" the plan ", "the plan"), [(0, 8)]);
+    // Quoted literals keep their quotes' meaning, a stray quote is dropped.
+    assert_eq!(exact("\"big\" \"plan\"", "the big plan").len(), 2);
+    assert_eq!(exact("the \"plan\"", "the plan"), [(0, 8)]);
+    assert!(ViewSearchQuery::exact(" ").is_empty());
+    assert_eq!(ViewSearchQuery::exact(" ").term_count(), 0);
+}

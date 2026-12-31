@@ -6,8 +6,9 @@
 //!   `SingleFileWindow`) register the **fallback** for actions dispatched with
 //!   no pane on the path ([`forward`]): list-view actions → `ListPane`;
 //!   viewer actions → `ViewerPane` (toast `No conversation open` when it is
-//!   empty; `StartSearch` focuses the viewer first); session actions → the
-//!   `ActivePane` of that window, which resolves its own target.
+//!   empty); session actions → the `ActivePane` of that window, which
+//!   resolves its own target. `SearchWithinConversation` (Ctrl+F) without
+//!   such a target searches the viewer's conversation.
 //! * [`run_session_action`] maps a session action plus a captured target to
 //!   the `ops` entry points (every pane uses it) and tells the pane what is
 //!   left to do ([`SessionRoute`]): open the target in the viewer (with an
@@ -213,7 +214,6 @@ macro_rules! on_fallback_actions {
                 $crate::actions::SetToolsFull,
                 $crate::actions::ToggleThinking,
                 $crate::actions::ToggleTiming,
-                $crate::actions::StartSearch,
                 $crate::actions::NextMatch,
                 $crate::actions::PrevMatch,
                 $crate::actions::OpenParentConversation,
@@ -274,7 +274,6 @@ pub fn is_viewer_action(action: &dyn Action) -> bool {
         || a.is::<SetToolsFull>()
         || a.is::<ToggleThinking>()
         || a.is::<ToggleTiming>()
-        || a.is::<StartSearch>()
         || a.is::<NextMatch>()
         || a.is::<PrevMatch>()
         || a.is::<ToggleOutline>()
@@ -572,9 +571,6 @@ pub fn forward(
                 notify::no_conversation_open(window, cx);
                 return Forwarded::Handled;
             }
-            if action.as_any().is::<StartSearch>() {
-                viewer.update(cx, |viewer, cx| viewer.focus(window, cx));
-            }
             return Forwarded::from_bool(
                 viewer.update(cx, |viewer, cx| viewer.handle_forwarded(action, window, cx)),
             );
@@ -624,7 +620,10 @@ fn forward_session_action(
         PaneFocus::DeepSearch => {
             if let Some(deep) = &targets.deep {
                 let target = deep.read(cx).selected_hit_target(cx);
-                return run_with_target(action, target, targets, window, cx);
+                let searches = action.as_any().is::<SearchWithinConversation>();
+                if target.is_some() || !searches {
+                    return run_with_target(action, target, targets, window, cx);
+                }
             }
         }
         PaneFocus::AgentPanel => {

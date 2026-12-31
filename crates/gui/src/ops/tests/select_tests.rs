@@ -466,7 +466,7 @@ fn picker_show_id_ctrl_r_resumes_and_quits(cx: &mut TestAppContext) {
 #[cfg(windows)]
 #[gpui_kit::test]
 fn picker_show_path_ctrl_f_forks_and_quits(cx: &mut TestAppContext) {
-    picker_key_resumes_and_quits(cx, "--show-path", "ctrl-f");
+    picker_key_resumes_and_quits(cx, "--show-path", "alt-r");
 }
 
 #[cfg(windows)]

@@ -1,6 +1,8 @@
-# viewer-search-nav.qa (WP2; DESIGN §9.8, §9.9, §15.3): find-bar typing, live matches, commit,
-# n/N with wrap-around, the hidden-output auto-expand, Esc unwinding one step at a time, and
-# `x` toggling every output of the focused message.
+# viewer-search-nav.qa (DESIGN §9.8, §9.9, §15.3): searching within the open conversation in a
+# single-file window whose file lies outside the history folders: Ctrl+F, live matches, F3 /
+# Shift+F3 with wrap-around from the query and from the transcript, the hidden-output auto-expand,
+# a match the display mode hides, Esc unwinding one step at a time, and `x` toggling every output
+# of the focused message.
 #
 # Sandbox: tools/qa/new-sandbox.ps1, then crates/gui/tests/fixtures/viewer/prepare-sandbox.ps1.
 # Run (single-file window on the tour):
@@ -9,75 +11,101 @@
 
 wait-for viewer.status == ready 20s
 expect focus == viewer
+# The tool display is remembered between runs: start from Summary.
+action history::SetToolsSummary
+wait-for viewer.loading == false 5s
 key t t
 wait-for viewer.loading == false 5s
 expect viewer.tool_display == trn
 expect viewer.expanded == 0
 
-# Typing (V-072, V-012): no matches, Ctrl+U clears the query.
-key /
-expect viewer.search.mode == typing
+# Ctrl+F opens Within on the query, whatever tab was open (V-072); no matches (V-012).
+key o
+expect agent.tab == outline
+key ctrl-f
+expect agent.tab == within
+expect focus == agent
 type "zzz"
-expect viewer.find == "/zzz (no matches)"
+wait-for viewer.search.running == false 10s
+expect agent.counter == "No matches"
 expect viewer.search.count == 0
-key ctrl-u
-expect viewer.find == "/"
+wait-for agent.key == unavailable 15s
+expect agent.within_mode == lexical
 
-# Live matches and the first match's message focused (V-073); scrolling keys go to the input
-# while typing (V-079).
+# Ctrl+F again selects the query: typing replaces it. The first match's message is focused
+# (V-073); scrolling keys go to the input while typing (V-079).
+key ctrl-f
 type "token"
+wait-for viewer.search.running == false 10s
+wait-for viewer.loading == false 5s
+expect agent.query == token
 expect viewer.search.count > 5
-expect viewer.search.current == 1
+expect agent.counter contains "1/"
 expect viewer.nav_active == true
-expect viewer.find contains "/token (1/"
-key pagedown end
-expect viewer.indicator contains "[1/"
-key enter
-expect viewer.search.mode == active
-expect focus == viewer
-
-# n / N wrap (V-074).
-key n
-expect viewer.search.current == 2
-key shift-n
-expect viewer.search.current == 1
-key shift-n
-expect viewer.search.current > 2
-key n
-expect viewer.search.current == 1
+expect viewer.search.current_text contains "oken"
 set-theme dark
-shot viewer-search-dark-active
-set-theme light
-shot viewer-search-light-active
+shot viewer-search-dark-typing
 
-# Esc order (V-077): committed search → off; nav → off.
-key escape
-expect viewer.nav_active == false
-expect viewer.search.mode == active
-key escape
-expect viewer.search.mode == off
-expect viewer.search.count == 0
+# F3 / Shift+F3 wrap (V-074), from the query and from the transcript.
+key f3
+expect agent.counter contains "2/"
+key shift-f3
+expect agent.counter contains "1/"
+key shift-f3
+expect agent.counter !contains "1/"
+key f3
+expect agent.counter contains "1/"
+expect focus == agent
+click viewer.list
+wait-for viewer.loading == false 5s
+key f3
+expect agent.counter contains "2/"
+expect focus == viewer
+key shift-f3
 
 # A match only in the hidden lines of a truncated output expands it (V-078, PD7).
-key /
+key ctrl-f
 type "line_37"
-expect viewer.search.count == 1
+wait-for viewer.search.running == false 10s
+wait-for viewer.expanded == 1 5s
 wait-for viewer.loading == false 5s
-expect viewer.expanded == 1
-key enter
-expect viewer.search.mode == active
+expect viewer.search.count == 1
+expect viewer.search.current_text == line_37
+set-theme light
 shot viewer-search-light-hidden-match
-key escape escape
-expect viewer.search.mode == off
 
-# Typing search → Esc clears it first (V-077).
-key /
-type "refresh"
+# The same match with the tools off: typing leaves the view alone, F3 shows it.
+action history::SetToolsOff
+wait-for viewer.loading == false 5s
+key ctrl-f
+type "line_3"
+wait-for viewer.search.running == false 10s
+expect viewer.tool_display == off
+expect agent.counter contains "match"
+key f3
+wait-for viewer.tool_display == trn 5s
+wait-for viewer.loading == false 5s
+expect viewer.search.current_text contains "line_3"
+
+# Esc in the panel (V-077): the query, then the transcript.
 key escape
-expect viewer.search.mode == off
+expect viewer.search.count == 0
+expect agent.query == ""
+key escape
 expect focus == viewer
+expect viewer.agent_panel == true
+key o
+expect agent.tab == outline
+key o
+expect viewer.agent_panel == false
+# The transcript is rebuilt for its new width.
+wait 300ms
+wait-for viewer.loading == false 5s
 
 # Message navigation and `x` on the focused message (V-067, V-095).
+expect viewer.nav_active == true
+key escape
+expect viewer.nav_active == false
 key g
 key shift-j shift-j
 expect viewer.nav_focus == 3
@@ -88,5 +116,6 @@ key x
 wait-for viewer.loading == false 5s
 key escape
 expect viewer.nav_active == false
+action history::SetToolsSummary
 
 quit 0

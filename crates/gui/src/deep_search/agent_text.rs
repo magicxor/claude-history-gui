@@ -88,6 +88,12 @@ impl AgentTextView {
         }
     }
 
+    /// Forget the text and show the rows again (a live search has none until
+    /// it is asked for).
+    pub fn forget(&mut self) {
+        *self = Self::new();
+    }
+
     /// A new response (`None` = nothing to show).
     pub fn set_response(
         &mut self,
@@ -172,10 +178,12 @@ impl AgentTextView {
 }
 
 /// The footer of a result view: `[Show agent text output] [Copy]`.
+/// `enabled`: the text can be shown; `copyable`: it is there.
 pub fn toggle_bar<T: 'static>(
     id: &'static str,
     shown: bool,
     enabled: bool,
+    copyable: bool,
     on_toggle: impl Fn(&mut T, bool, &mut Window, &mut gpui_kit::Context<T>) + 'static + Clone,
     on_copy: impl Fn(&mut T, &mut Window, &mut gpui_kit::Context<T>) + 'static,
     cx: &mut gpui_kit::Context<T>,
@@ -200,7 +208,7 @@ pub fn toggle_bar<T: 'static>(
                 .label("Copy")
                 .xsmall()
                 .outline()
-                .disabled(!enabled)
+                .disabled(!copyable)
                 .tooltip("Copy the agent text output")
                 .on_click(cx.listener(move |this, _, window, cx| on_copy(this, window, cx))),
         )

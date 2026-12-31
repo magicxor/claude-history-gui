@@ -1,141 +1,482 @@
-//! In-viewer search over item segments (DESIGN §9.8) with core
-//! `view::ViewSearch<SegMatch>`; hidden tool output auto-expands. WP2.
+//! The search engine of the agent panel's Within tab for the Lexical and
+//! Exact modes (DESIGN §9.8). Gpui-free: a background task runs it.
 //!
-//! Matching follows the list's keyword rules (core
-//! `display_format::ViewSearchQuery`, upstream d2c0f07): any query word
-//! matches at word starts, normalized and case-folded (anywhere for CJK
-//! queries), and quoted or `_` literals match exactly (smart case). It runs
-//! over the rendered segment text (no label, timestamp or separator lanes;
-//! AD7, quirk 12 fixed) and counts every match range: words joined by
-//! separators on one line, such as `needle_token` for `needle token`, are one
-//! match. The per-segment normalized forms are built lazily on the first
-//! search after an open or rebuild (V-102). For a collapsed tool output the
-//! matches in its full text beyond the visible ones are extra matches with
-//! `hidden: Some(id)`: revealing one expands the output (PD7, V-078).
+//! It searches the open transcript itself, not the file: everything the
+//! viewer can show of it, whatever the display toggles hide right now (the
+//! items of a build with tools in full and thinking on, [`FindIndex`]). So it
+//! works for a file outside the history folders, finds every match however
+//! long a text is, and what it finds is what the transcript highlights.
+//!
+//! * Lexical: a message is found when it holds **every** word and literal of
+//!   the query; each of them is a match (core
+//!   `display_format::ViewSearchQuery`, the list's keyword rules: words match
+//!   at word starts, normalized and case-folded, anywhere for CJK queries;
+//!   quoted and `_` literals match exactly, smart case).
+//! * Exact: the query as one phrase (`ViewSearchQuery::exact`).
+//!
+//! Every match range counts: words joined by separators on one line, such as
+//! `needle_token` for `needle token`, are one match. Labels, timestamps and
+//! the generated tool summaries are not searched.
+//!
+//! A match is known by its block (the items' stable `ItemKey`) and its place
+//! among the block's matches ([`MatchRef`]), so it survives every rebuild of
+//! the items. [`locate`] maps the matches to the installed items: their
+//! highlights and where each match is, if its block is shown at all.
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
+use claude_history_core::browser::ListSortOrder;
 use claude_history_core::display_format::ViewSearchQuery;
 use claude_history_core::text_match::NormalizedForm;
-use claude_history_core::view::{ConversationDocument, ToolOutputId};
+use claude_history_core::view::{ToolDisplayMode, ToolOutputId, ViewPrefs, ViewerModel};
 
-use super::items::{ViewerItem, hidden_full_text};
+use super::items::{self, ItemKey, ItemKind, ViewerItem};
 
-/// One occurrence of the query.
+/// Characters of a preview before its first match and in all.
+const PREVIEW_BEFORE_CHARS: usize = 40;
+const PREVIEW_CHARS: usize = 200;
+/// The label of a message whose first match is in a tool's result.
+const RESULT_LABEL: &str = "Result";
+/// How often a search looks whether it was cancelled (messages).
+const CANCEL_EVERY: usize = 64;
+/// The width the index builds its items at; no text of an output in full
+/// depends on it.
+const INDEX_COLS: usize = 200;
+
+/// What the Within tab searches the open transcript for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SegMatch {
-    pub item_ix: usize,
-    pub segment_ix: usize,
-    /// Byte range in the segment text (empty for a hidden match).
-    pub range: Range<usize>,
-    /// The collapsed output that holds this occurrence in its hidden lines.
-    pub hidden: Option<ToolOutputId>,
+pub struct FindRequest {
+    /// The query, trimmed, not empty.
+    pub text: String,
+    /// Exact mode (one phrase) instead of Lexical (every word).
+    pub exact: bool,
 }
 
-/// The full text of a collapsed output with its normalized form.
-struct HiddenText {
+impl FindRequest {
+    fn query(&self) -> ViewSearchQuery {
+        if self.exact {
+            ViewSearchQuery::exact(&self.text)
+        } else {
+            ViewSearchQuery::parse(&self.text)
+        }
+    }
+}
+
+/// Where a text comes from, best first (the order of equally good results).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TextSource {
+    Dialogue,
+    Tool,
+    Thinking,
+}
+
+impl TextSource {
+    /// The badge of a result row (none for dialogue).
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            TextSource::Dialogue => None,
+            TextSource::Tool => Some("tool"),
+            TextSource::Thinking => Some("thinking"),
+        }
+    }
+}
+
+/// A text with its normalized form.
+struct IndexedText {
     text: String,
     form: NormalizedForm,
 }
 
-/// The lazily built normalized forms of the installed items' segments.
-#[derive(Default)]
-pub struct SearchIndex {
-    forms: Vec<Vec<NormalizedForm>>,
-    hidden: HashMap<usize, HiddenText>,
+/// One block of the transcript (a text, a thinking block, a tool call or
+/// result) with all of its text.
+pub struct FindBlock {
+    pub key: ItemKey,
+    pub source: TextSource,
+    /// Part of a subagent's messages.
+    pub subagent: bool,
+    /// A tool's result: it stands in a message of the person, who did not
+    /// write it.
+    result: bool,
+    texts: Vec<IndexedText>,
 }
 
-impl SearchIndex {
-    /// Build the normalized form of every segment.
-    pub fn build(items: &[ViewerItem]) -> Self {
-        let forms = items
-            .iter()
-            .map(|item| {
-                item.segments
-                    .iter()
-                    .map(|segment| NormalizedForm::new(&segment.text))
-                    .collect()
-            })
-            .collect();
-        Self {
-            forms,
-            hidden: HashMap::new(),
-        }
+impl FindBlock {
+    /// Whether the viewer shows it only with thinking on: thinking, and
+    /// everything of a subagent.
+    pub fn needs_thinking(&self) -> bool {
+        self.subagent || self.source == TextSource::Thinking
     }
 
-    /// Heap bytes held (probe).
-    pub fn bytes(&self) -> usize {
-        self.forms
-            .iter()
-            .flatten()
-            .map(NormalizedForm::heap_bytes)
-            .sum::<usize>()
-            + self
-                .hidden
-                .values()
-                .map(|hidden| hidden.text.capacity() + hidden.form.heap_bytes())
-                .sum::<usize>()
-    }
-
-    /// Every match of `query` in document order.
-    pub fn find(
-        &mut self,
-        items: &[ViewerItem],
-        doc: &ConversationDocument,
-        query: &str,
-    ) -> Vec<SegMatch> {
-        let query = ViewSearchQuery::parse(query);
-        if query.is_empty() {
-            return Vec::new();
+    /// The output to expand to see all of the block.
+    pub fn output(&self) -> Option<&ToolOutputId> {
+        match &self.key {
+            ItemKey::Tool(id) => Some(id),
+            ItemKey::Text { .. } => None,
         }
-        let mut matches = Vec::new();
-        for (item_ix, item) in items.iter().enumerate() {
-            let Some(forms) = self.forms.get(item_ix) else {
-                break;
+    }
+}
+
+/// A message: the entries of one agent message (`mN`; a streamed message has
+/// several), or an entry that is none.
+struct FindMessage {
+    ordinal: Option<usize>,
+    label: String,
+    blocks: Vec<u32>,
+    bytes: usize,
+}
+
+/// Every text of a transcript with its normalized form.
+pub struct FindIndex {
+    blocks: Vec<FindBlock>,
+    by_key: HashMap<ItemKey, u32>,
+    /// In transcript order (by first block).
+    messages: Vec<FindMessage>,
+    average_bytes: f64,
+}
+
+impl FindIndex {
+    /// Index all the viewer can show of `model`'s transcript; `None` when
+    /// cancelled.
+    pub fn build(model: &ViewerModel, cancelled: &dyn Fn() -> bool) -> Option<Self> {
+        let mut full = model.clone();
+        full.prefs = ViewPrefs {
+            tool_display: ToolDisplayMode::Full,
+            show_thinking: true,
+            show_timing: false,
+        };
+        full.expanded.clear();
+        let doc = full.document();
+        if cancelled() {
+            return None;
+        }
+        let items = items::build(&doc, &full, INDEX_COLS, cancelled)?;
+        let ordinals: HashMap<usize, usize> = model.agent_ordinals().iter().copied().collect();
+
+        let mut index = FindIndex {
+            blocks: Vec::new(),
+            by_key: HashMap::new(),
+            messages: Vec::new(),
+            average_bytes: 1.0,
+        };
+        let mut message_of: HashMap<(bool, usize), usize> = HashMap::new();
+        for (ix, item) in items.into_iter().enumerate() {
+            if ix % CANCEL_EVERY == 0 && cancelled() {
+                return None;
+            }
+            let ordinal = ordinals.get(&item.entry_index).copied();
+            let identity = match ordinal {
+                Some(ordinal) => (true, ordinal),
+                None => (false, item.entry_index),
             };
-            let mut visible = 0usize;
-            for (segment_ix, (segment, form)) in item.segments.iter().zip(forms).enumerate() {
-                for (start, end) in query.match_ranges_in(&segment.text, form) {
-                    visible += 1;
-                    matches.push(SegMatch {
-                        item_ix,
-                        segment_ix,
-                        range: start..end,
-                        hidden: None,
-                    });
-                }
-            }
-            if item.more.is_some()
-                && let Some(id) = &item.toggle
-            {
-                let full = self.hidden.entry(item_ix).or_insert_with(|| {
-                    let text = hidden_full_text(doc, item.block).unwrap_or_default();
-                    let form = NormalizedForm::new(&text);
-                    HiddenText { text, form }
+            let shown = &doc.messages[item.message_index];
+            let message = *message_of.entry(identity).or_insert_with(|| {
+                index.messages.push(FindMessage {
+                    ordinal,
+                    label: shown.label.clone(),
+                    blocks: Vec::new(),
+                    bytes: 0,
                 });
-                let total = query.match_ranges_in(&full.text, &full.form).len();
-                let last_segment = item.segments.len().saturating_sub(1);
-                for _ in visible..total {
-                    matches.push(SegMatch {
-                        item_ix,
-                        segment_ix: last_segment,
-                        range: 0..0,
-                        hidden: Some(id.clone()),
+                index.messages.len() - 1
+            });
+            let block = match index.by_key.get(&item.id.key) {
+                Some(&block) => block,
+                None => {
+                    let block = index.blocks.len() as u32;
+                    index.by_key.insert(item.id.key.clone(), block);
+                    index.blocks.push(FindBlock {
+                        key: item.id.key.clone(),
+                        source: match item.kind {
+                            ItemKind::Markdown => TextSource::Dialogue,
+                            ItemKind::Thinking => TextSource::Thinking,
+                            _ => TextSource::Tool,
+                        },
+                        subagent: shown.is_subagent,
+                        result: matches!(
+                            item.kind,
+                            ItemKind::ToolResult | ItemKind::SubagentResult
+                        ),
+                        texts: Vec::new(),
+                    });
+                    index.messages[message].blocks.push(block);
+                    block
+                }
+            };
+            let segments =
+                Arc::try_unwrap(item.segments).unwrap_or_else(|shared| (*shared).clone());
+            for segment in segments {
+                index.messages[message].bytes += segment.text.len();
+                index.blocks[block as usize].texts.push(IndexedText {
+                    form: NormalizedForm::new(&segment.text),
+                    text: segment.text,
+                });
+            }
+        }
+        let bytes: usize = index.messages.iter().map(|message| message.bytes).sum();
+        index.average_bytes = (bytes as f64 / index.messages.len().max(1) as f64).max(1.0);
+        Some(index)
+    }
+
+    pub fn block(&self, block: u32) -> &FindBlock {
+        &self.blocks[block as usize]
+    }
+
+    /// The last agent message (`mN`); 0 without any.
+    pub fn last_ordinal(&self) -> usize {
+        self.messages
+            .iter()
+            .filter_map(|message| message.ordinal)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Heap bytes held by the texts (probe).
+    pub fn bytes(&self) -> usize {
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.texts)
+            .map(|text| text.text.capacity() + text.form.heap_bytes())
+            .sum()
+    }
+}
+
+/// One match: the `nth` of block `block` of the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MatchRef {
+    pub block: u32,
+    pub nth: u32,
+}
+
+/// A message that was found: a row of the Within tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundMessage {
+    /// The agent message (`m12`); `None` for an entry that is none (a note
+    /// where a fork begins, inherited history).
+    pub ordinal: Option<usize>,
+    /// Who it is from, as the transcript labels it (`You`, `Claude`), or
+    /// `Result` when its first match is in a tool's result.
+    pub label: String,
+    /// The source of its first match.
+    pub source: TextSource,
+    /// Its matches in transcript order.
+    pub matches: Vec<MatchRef>,
+    /// The text around the first match on one line, and the matches in it.
+    pub preview: String,
+    pub preview_matches: Vec<Range<usize>>,
+    /// Some match holds the whole query.
+    full: bool,
+    score: f64,
+}
+
+/// The result of a search.
+pub struct Found {
+    pub request: FindRequest,
+    pub index: Arc<FindIndex>,
+    /// The found messages in transcript order.
+    pub messages: Vec<FoundMessage>,
+    /// Matches in all of them.
+    pub total: usize,
+    query: ViewSearchQuery,
+}
+
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Found")
+            .field("request", &self.request)
+            .field("messages", &self.messages.len())
+            .field("total", &self.total)
+            .finish()
+    }
+}
+
+impl Found {
+    /// The messages (indices into [`Self::messages`]) in `order`. Oldest and
+    /// newest follow the transcript. Relevance: messages holding the whole
+    /// query in one match first, then dialogue before tools before thinking,
+    /// then by how much of the message the matches are.
+    pub fn order(&self, order: ListSortOrder) -> Vec<u32> {
+        let mut rows: Vec<u32> = (0..self.messages.len() as u32).collect();
+        match order {
+            ListSortOrder::Oldest => {}
+            ListSortOrder::Newest => rows.reverse(),
+            ListSortOrder::Relevance => rows.sort_by(|a, b| {
+                let (a, b) = (&self.messages[*a as usize], &self.messages[*b as usize]);
+                b.full
+                    .cmp(&a.full)
+                    .then_with(|| a.source.cmp(&b.source))
+                    .then_with(|| b.score.total_cmp(&a.score))
+            }),
+        }
+        rows
+    }
+}
+
+/// The first text of a message with matches, and those.
+struct FirstMatch<'a> {
+    text: &'a IndexedText,
+    ranges: Vec<(usize, usize)>,
+    block: &'a FindBlock,
+}
+
+/// Search `index` for `request`; `None` when cancelled.
+pub fn find(
+    index: &Arc<FindIndex>,
+    request: &FindRequest,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Found> {
+    let query = request.query();
+    let mut found = Found {
+        request: request.clone(),
+        index: index.clone(),
+        messages: Vec::new(),
+        total: 0,
+        query: query.clone(),
+    };
+    if query.is_empty() {
+        return Some(found);
+    }
+    let mut terms = vec![false; query.term_count()];
+    for (ix, message) in index.messages.iter().enumerate() {
+        if ix % CANCEL_EVERY == 0 && cancelled() {
+            return None;
+        }
+        terms.fill(false);
+        let mut matches = Vec::new();
+        let mut full = false;
+        // The first match, for the preview.
+        let mut first: Option<FirstMatch<'_>> = None;
+        for &block_ix in &message.blocks {
+            let block = index.block(block_ix);
+            let mut nth = 0;
+            for text in &block.texts {
+                let ranges = query.match_ranges_in(&text.text, &text.form);
+                if ranges.is_empty() {
+                    continue;
+                }
+                if terms.contains(&false) {
+                    query.mark_terms(&text.text, &text.form, &mut terms);
+                }
+                full = full
+                    || terms.len() == 1
+                    || ranges
+                        .iter()
+                        .any(|&(start, end)| query.covers_all_terms(&text.text[start..end]));
+                for _ in &ranges {
+                    matches.push(MatchRef {
+                        block: block_ix,
+                        nth,
+                    });
+                    nth += 1;
+                }
+                if first.is_none() {
+                    first = Some(FirstMatch {
+                        text,
+                        ranges,
+                        block,
                     });
                 }
             }
         }
-        matches
+        // Every word and literal, in one message.
+        let Some(FirstMatch {
+            text,
+            ranges,
+            block,
+        }) = first.filter(|_| !terms.contains(&false))
+        else {
+            continue;
+        };
+        let (preview, preview_matches) = preview(&text.text, &ranges);
+        // Term frequency against the message's length (BM25's saturation).
+        let count = matches.len() as f64;
+        let length = message.bytes as f64 / index.average_bytes;
+        found.total += matches.len();
+        found.messages.push(FoundMessage {
+            ordinal: message.ordinal,
+            label: if block.result {
+                RESULT_LABEL.to_string()
+            } else {
+                message.label.clone()
+            },
+            source: block.source,
+            matches,
+            preview,
+            preview_matches,
+            full,
+            score: count / (count + 1.2 * (0.25 + 0.75 * length)),
+        });
     }
+    Some(found)
+}
+
+/// The text around the first of `ranges` on one line (whitespace runs become
+/// one space), with the ranges that fall into it.
+fn preview(text: &str, ranges: &[(usize, usize)]) -> (String, Vec<Range<usize>>) {
+    let first = ranges.first().map_or(0, |range| range.0);
+    let start = text[..first]
+        .char_indices()
+        .rev()
+        .nth(PREVIEW_BEFORE_CHARS)
+        .map_or(0, |(at, _)| at);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    let mut marks: Vec<Range<usize>> = Vec::new();
+    let mut ranges = ranges.iter().filter(|range| range.0 >= start).peekable();
+    let mut open: Option<(usize, usize)> = None;
+    let mut chars = 0;
+    let mut pending_space = false;
+    let mut cut = false;
+    for (offset, c) in text[start..].char_indices() {
+        let at = start + offset;
+        if let Some((end, from)) = open
+            && at >= end
+        {
+            marks.push(from..out.len());
+            open = None;
+        }
+        if chars >= PREVIEW_CHARS {
+            cut = true;
+            break;
+        }
+        if c.is_whitespace() || c.is_control() {
+            pending_space = !out.is_empty() && out != "…";
+        } else {
+            if pending_space {
+                out.push(' ');
+                chars += 1;
+                pending_space = false;
+            }
+            if open.is_none()
+                && let Some(&&(from, end)) = ranges.peek()
+                && at >= from
+            {
+                ranges.next();
+                open = Some((end, out.len()));
+            }
+            out.push(c);
+            chars += 1;
+        }
+    }
+    if let Some((_, from)) = open {
+        marks.push(from..out.len());
+    }
+    if cut {
+        out.push('…');
+    }
+    (out, marks)
 }
 
 /// How a highlighted match is drawn (`render::MatchStyles`, V-075, L-109).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Emphasis {
-    /// The `/` search's current match.
+    /// The current match of the Within search.
     Current,
-    /// Every other match of the `/` search.
+    /// Every other match of the Within search.
     Other,
     /// The list hit's hit (core `preview::MatchEmphasis::Hit`), drawn with
     /// the fill of [`Emphasis::Other`] (upstream 949ec4e: the filled block).
@@ -149,21 +490,117 @@ pub enum Emphasis {
 /// byte order.
 pub type MatchesByItem = HashMap<usize, Vec<(usize, Range<usize>, Emphasis)>>;
 
-/// Group the visible matches by item for rendering.
-pub fn by_item(matches: &[SegMatch], current: Option<usize>) -> MatchesByItem {
-    let mut out: MatchesByItem = HashMap::new();
-    for (ix, m) in matches.iter().enumerate() {
-        if m.hidden.is_some() || m.range.is_empty() {
+/// Where a match is in the installed items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MatchPlace {
+    At {
+        item: usize,
+        segment: usize,
+        range: Range<usize>,
+    },
+    /// Its block starts at this item, but this match is not in its visible
+    /// lines (a collapsed output).
+    Hidden { item: usize },
+    /// Its block is not shown (the display toggles hide it).
+    Absent,
+}
+
+/// The matches of a search in the installed items.
+#[derive(Clone, Debug, Default)]
+pub struct Located {
+    pub matches: Arc<MatchesByItem>,
+    /// The items `(first, count)` of every found block that is shown.
+    shown: HashMap<u32, (usize, usize)>,
+}
+
+impl Located {
+    pub fn is_shown(&self, block: u32) -> bool {
+        self.shown.contains_key(&block)
+    }
+
+    pub fn place(&self, m: MatchRef) -> MatchPlace {
+        let Some(&(first, count)) = self.shown.get(&m.block) else {
+            return MatchPlace::Absent;
+        };
+        let mut left = m.nth as usize;
+        for item in first..first + count {
+            let matches = self.matches.get(&item).map_or(&[][..], Vec::as_slice);
+            if let Some((segment, range, _)) = matches.get(left) {
+                return MatchPlace::At {
+                    item,
+                    segment: *segment,
+                    range: range.clone(),
+                };
+            }
+            left -= matches.len();
+        }
+        MatchPlace::Hidden { item: first }
+    }
+}
+
+/// Find the matches of `found` in `items`.
+pub fn locate(items: &[ViewerItem], found: &Found) -> Located {
+    let mut matched = vec![false; found.index.blocks.len()];
+    for m in found.messages.iter().flat_map(|message| &message.matches) {
+        matched[m.block as usize] = true;
+    }
+    let mut shown: HashMap<u32, (usize, usize)> = HashMap::new();
+    let mut by_item = MatchesByItem::new();
+    for (item_ix, item) in items.iter().enumerate() {
+        let Some(&block) = found.index.by_key.get(&item.id.key) else {
+            continue;
+        };
+        if !matched[block as usize] {
             continue;
         }
-        let emphasis = if current == Some(ix) {
-            Emphasis::Current
-        } else {
-            Emphasis::Other
-        };
-        out.entry(m.item_ix)
-            .or_default()
-            .push((m.segment_ix, m.range.clone(), emphasis));
+        // A block's items follow each other.
+        shown.entry(block).or_insert((item_ix, 0)).1 += 1;
+        let mut matches = Vec::new();
+        for (segment_ix, segment) in item.segments.iter().enumerate() {
+            let form = NormalizedForm::new(&segment.text);
+            for (start, end) in found.query.match_ranges_in(&segment.text, &form) {
+                matches.push((segment_ix, start..end, Emphasis::Other));
+            }
+        }
+        if !matches.is_empty() {
+            by_item.insert(item_ix, matches);
+        }
     }
-    out
+    Located {
+        matches: Arc::new(by_item),
+        shown,
+    }
+}
+
+/// The lazily built index of one opened transcript, shared with the searches
+/// that run in the background: the first one builds it, the others wait for
+/// it, and dropping the transcript cancels the build.
+#[derive(Default)]
+pub struct IndexSlot {
+    index: Mutex<Option<Arc<FindIndex>>>,
+    dropped: AtomicBool,
+}
+
+impl IndexSlot {
+    /// The index, built now if there is none; `None` when dropped.
+    pub fn get_or_build(&self, model: &ViewerModel) -> Option<Arc<FindIndex>> {
+        let mut slot = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            let dropped = || self.dropped.load(Ordering::SeqCst);
+            *slot = Some(Arc::new(FindIndex::build(model, &dropped)?));
+        }
+        slot.clone()
+    }
+
+    /// The transcript is gone: stop building.
+    pub fn drop_index(&self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the index exists (never waits for a build).
+    pub fn is_built(&self) -> bool {
+        self.index
+            .try_lock()
+            .is_ok_and(|slot| slot.as_ref().is_some())
+    }
 }

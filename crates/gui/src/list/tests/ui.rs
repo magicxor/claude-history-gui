@@ -246,7 +246,7 @@ fn the_row_menu_keeps_its_captured_target(cx: &mut TestAppContext) {
     }
     assert_eq!(model.shortcut("Open"), Some(kbd("enter").as_str()));
     assert_eq!(model.shortcut("Resume"), Some(kbd("ctrl-r").as_str()));
-    assert_eq!(model.shortcut("Fork"), Some(kbd("ctrl-f").as_str()));
+    assert_eq!(model.shortcut("Fork"), Some(kbd("alt-r").as_str()));
     assert_eq!(model.shortcut("Rename…"), Some("F2"));
     assert_eq!(model.shortcut("Delete…"), Some(kbd("ctrl-x").as_str()));
     let MenuEntry::Submenu { entries, .. } = model.item("Copy to clipboard").unwrap() else {

@@ -78,7 +78,7 @@ fn search_match_text_is_legible_in_both_themes(cx: &mut TestAppContext) {
             );
         }
         // The list hit's own matches are drawn like the current match (§9.8a,
-        // fork): the solid fill, not the `/` search's tint.
+        // fork): the solid fill, not the Within search's tint.
         use crate::viewer::search::Emphasis;
         assert_eq!(styles.style(Emphasis::Hit), styles.current);
         assert_eq!(styles.style(Emphasis::Other), styles.other);

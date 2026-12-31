@@ -1,4 +1,4 @@
-//! The viewer's agent panel: Outline / Within / Read (PD11, DESIGN §5.4,
+//! The viewer's agent panel: Within / Outline / Read (PD11, DESIGN §5.4,
 //! §11.14). WP4.
 //!
 //! The panel is a **sibling** of the transcript's `Viewer` key context (own
@@ -8,7 +8,8 @@
 //!
 //! Frozen contracts:
 //! * key contexts: `AgentPanel` on the root (Esc, `o`, `?`),
-//!   `AgentPanel > Input` for its inputs (Enter runs) and `AgentRows` on the
+//!   `AgentPanel > Input` for its inputs (Enter runs, or goes to the next
+//!   match of the Within search) and `AgentRows` on the
 //!   focusable row list (`↑`/`↓`/`j`/`k`, Enter reveals) — the panel's
 //!   buttons keep Enter/Space;
 //! * session actions with the panel focused reach the window root's fallback
@@ -20,8 +21,9 @@
 //!
 //! The viewer's conversation key (`ch_…`, K8) is resolved on the agent
 //! worker when the panel is shown (and again when the viewer target changes
-//! while it is shown). A file outside the history roots has none: the panel
-//! body says so (D-035) and nothing runs.
+//! while it is shown). A file outside the history roots has none: Outline and
+//! Read say so (D-035); Within searches it in the Lexical and Exact modes,
+//! which the viewer runs on the transcript it shows (§9.8).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -57,11 +59,14 @@ use crate::globals::same_path;
 use crate::globals::{ActivePane, app_state};
 use crate::keymap::CTX_AGENT;
 use crate::model::{AgentTab, ConversationTarget, PaneFocus, RevealRequest};
+use crate::viewer::search::{FindRequest, MatchRef};
 
-/// The panel body of a file outside the history roots (D-035).
-pub const OUT_OF_ROOT_TEXT: &str = "Outline, Within and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders.";
+/// The body of Outline and Read for a file outside the history roots (D-035).
+pub const OUT_OF_ROOT_TEXT: &str = "Outline and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders.";
 
 /// Events of the agent panel (§7.2).
+// A few events per user action: the size difference costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgentPanelEvent {
     /// Reveal a message of the conversation the result set was computed for
@@ -69,7 +74,18 @@ pub enum AgentPanelEvent {
     Reveal {
         target: ConversationTarget,
         reveal: RevealRequest,
+        /// Move the keyboard focus to the transcript.
+        focus: bool,
     },
+    /// Search the viewer's transcript (`None`: no search) for the Within
+    /// tab's Lexical and Exact modes; the viewer answers with
+    /// [`AgentPanel::set_found`]. `typed`: the user is searching right now.
+    Find {
+        request: Option<FindRequest>,
+        typed: bool,
+    },
+    /// Go to a match of that search.
+    ShowMatch { target: MatchRef, focus: bool },
 }
 
 /// The conversation a result set belongs to, captured when it ran.
@@ -175,6 +191,7 @@ impl AgentPanel {
             cx.on_focus_in(&focus, window, |_, window, cx| {
                 ActivePane::set(cx, window.window_handle(), PaneFocus::AgentPanel);
             }),
+            cx.subscribe(&within.query, Self::on_within_query),
             // Settings changes (live apply, K12) change the `Default (N)`
             // placeholders.
             cx.observe_global_in::<crate::globals::AppState>(window, |this, window, cx| {
@@ -197,7 +214,7 @@ impl AgentPanel {
         Self {
             focus,
             visible: false,
-            tab: AgentTab::Outline,
+            tab: AgentTab::default(),
             viewer_target: None,
             key: KeyState::Unknown,
             pending_run: None,
@@ -272,6 +289,7 @@ impl AgentPanel {
             if self.visible {
                 self.start_key_lookup(cx);
             }
+            self.conversation_changed(cx);
         }
         cx.notify();
     }
@@ -285,6 +303,9 @@ impl AgentPanel {
             self.start_key_lookup(cx);
         }
         self.maybe_run_outline(cx);
+        if !was_visible {
+            self.refresh_find(false, cx);
+        }
         self.focus_tab(window, cx);
         cx.notify();
     }
@@ -299,7 +320,11 @@ impl AgentPanel {
             return;
         }
         match self.tab {
-            AgentTab::Within => self.within.query.focus_handle(cx).focus(window, cx),
+            // The old query is selected, so typing replaces it.
+            AgentTab::Within => self.within.query.update(cx, |query, cx| {
+                query.focus(window, cx);
+                query.select_all(window, cx);
+            }),
             AgentTab::Read => self.read.refs.focus_handle(cx).focus(window, cx),
             AgentTab::Outline => {
                 let rows = self.outline.run.results.clone();
@@ -317,11 +342,13 @@ impl AgentPanel {
         }
     }
 
-    /// The panel shows a message instead of the tab body: a file outside the
-    /// history roots (D-035), a failed key lookup, or no conversation.
+    /// The panel shows a message instead of the tab body: no conversation, or
+    /// for Outline and Read a file outside the history roots (D-035) or a
+    /// failed key lookup.
     fn shows_message(&self) -> bool {
-        matches!(self.key, KeyState::Unavailable(_) | KeyState::Failed(..))
-            || self.viewer_target.is_none()
+        self.viewer_target.is_none()
+            || self.tab != AgentTab::Within
+                && matches!(self.key, KeyState::Unavailable(_) | KeyState::Failed(..))
     }
 
     /// Down in an input of the panel moves into the tab's rows.
@@ -402,8 +429,10 @@ impl AgentPanel {
         self.tab
     }
 
+    /// Close the panel; the query stays, its highlights go.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.refresh_find(false, cx);
         cx.notify();
     }
 
@@ -588,6 +617,11 @@ impl AgentPanel {
                 {
                     self.focus.focus(window, cx);
                 }
+                let full_ref = self.viewer_full_ref().map(str::to_string);
+                self.within
+                    .run
+                    .results
+                    .update(cx, |results, _| results.set_matches_ref(full_ref));
                 self.after_key(cx);
                 cx.notify();
             }
@@ -612,8 +646,14 @@ impl AgentPanel {
                 response,
             } => {
                 let Some(tab) = tab_of(&kind) else { return };
+                if self.on_companion_reply(generation, &response, window, cx) {
+                    return;
+                }
                 if self.run_of(tab).generation != generation {
                     return;
+                }
+                if tab == AgentTab::Within {
+                    self.within.placed = false;
                 }
                 if tab == AgentTab::Read {
                     self.retarget_read_set(&response);
@@ -699,7 +739,12 @@ impl AgentPanel {
     /// The key is known: run what was asked for, or the automatic outline.
     fn after_key(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.key, KeyState::Known { .. }) {
-            self.pending_run = None;
+            // Within falls back to a mode that works without the ref.
+            if self.pending_run.take() == Some(AgentTab::Within) {
+                self.run_within(cx);
+            } else if self.within.form.mode.is_semantic() {
+                self.refresh_find(false, cx);
+            }
             return;
         }
         match self.pending_run.take() {
@@ -719,16 +764,27 @@ impl AgentPanel {
     ) {
         match event {
             ResultsEvent::Selection(target) => {
-                for tab in [AgentTab::Outline, AgentTab::Within, AgentTab::Read] {
+                for tab in AgentTab::ALL {
                     if self.results_of(tab) == results {
                         self.run_of(tab).selected = target.clone();
                     }
                 }
+                if self.results_of(AgentTab::Within) == results {
+                    self.within_row_selected(cx);
+                }
             }
-            ResultsEvent::Open { target, reveal, .. } => cx.emit(AgentPanelEvent::Reveal {
-                target: target.clone(),
-                reveal: reveal.clone(),
-            }),
+            ResultsEvent::Open { target, reveal, .. } => {
+                if self.results_of(AgentTab::Within) == results {
+                    self.within.placed = true;
+                }
+                cx.emit(AgentPanelEvent::Reveal {
+                    target: target.clone(),
+                    reveal: reveal.clone(),
+                    focus: true,
+                });
+            }
+            ResultsEvent::OpenMatch { row } => self.open_match_row(*row, cx),
+            ResultsEvent::NeedAgent(need) => self.run_companion(*need, cx),
             ResultsEvent::FillRefs(handle) => {
                 self.tab = AgentTab::Read;
                 self.set_refs(handle, window, cx);
@@ -854,7 +910,18 @@ impl AgentPanel {
 
     // ----- actions --------------------------------------------------------------------------
 
-    fn on_run(&mut self, _: &RunDeepSearch, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_run(&mut self, _: &RunDeepSearch, window: &mut Window, cx: &mut Context<Self>) {
+        // A live search already ran: Enter in its query goes on to the next
+        // match.
+        if self.tab == AgentTab::Within && self.live_mode().is_some() {
+            if self.within.query.focus_handle(cx).is_focused(window) {
+                self.step(true, cx);
+            } else {
+                // Top or Budget: they are the agent text's.
+                self.refresh_agent_text(cx);
+            }
+            return;
+        }
         self.run_current(cx);
     }
 
@@ -882,7 +949,11 @@ impl AgentPanel {
         if let Some(input) = input
             && !input.read(cx).value().is_empty()
         {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+            if tab == AgentTab::Within {
+                self.clear_within_query(window, cx);
+            } else {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
             return;
         }
         // Nothing to clear or cancel: the viewer focuses the transcript.
@@ -924,6 +995,11 @@ impl AgentPanel {
                 .as_ref()
                 .is_some_and(|set| self.is_stale(set))
                 .to_string(),
+            "agent.within_mode" => self.within_mode().name().to_string(),
+            "agent.within_sort" => format!("{:?}", self.within.sort).to_lowercase(),
+            "agent.within_options" => self.within.options_open.to_string(),
+            "agent.query" => self.within.query.read(cx).value().to_string(),
+            "agent.counter" => self.match_counter(),
             "agent.within_top_placeholder" => default_placeholder(self.applied.within_top),
             "agent.rows" | "agent.hits" => results.selectable_count().to_string(),
             "agent.status" => results.status_text(),
@@ -941,11 +1017,17 @@ impl AgentPanel {
             "agent.summary" => match results.body() {
                 crate::deep_search::results::Body::Outline(model) => model.summary(),
                 crate::deep_search::results::Body::Search(model) => model.stats_line(),
+                crate::deep_search::results::Body::Matches(model) => model.stats_line(),
                 _ => String::new(),
             },
             _ => return None,
         })
     }
+}
+
+/// A failed key lookup: never silent (PD16).
+pub(super) fn key_failed_text(error: &str) -> String {
+    format!("Could not look up this conversation's ref: {error}")
 }
 
 /// The panel's width while it is open (rem): the remembered width within
@@ -984,28 +1066,21 @@ impl Render for AgentPanel {
         let border = theme.border;
         let danger_color = theme.danger;
         let accent = theme.accent;
-        let selected = match self.tab {
-            AgentTab::Outline => 0,
-            AgentTab::Within => 1,
-            AgentTab::Read => 2,
-        };
+        let selected = AgentTab::ALL
+            .iter()
+            .position(|tab| *tab == self.tab)
+            .unwrap_or(0);
         let width = panel_width_rem(cx);
-        let unavailable = matches!(self.key, KeyState::Unavailable(_));
 
         let tabs = TabBar::new("agent-tabs")
             .underline()
             .selected_index(selected)
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                let tab = match ix {
-                    0 => AgentTab::Outline,
-                    1 => AgentTab::Within,
-                    _ => AgentTab::Read,
-                };
-                this.select_tab(tab, cx);
+                if let Some(tab) = AgentTab::ALL.get(*ix) {
+                    this.select_tab(*tab, cx);
+                }
             }))
-            .child("Outline")
-            .child("Within")
-            .child("Read")
+            .children(AgentTab::ALL.map(AgentTab::label))
             .suffix(
                 Button::new("agent-close")
                     .icon(IconName::Close)
@@ -1021,24 +1096,8 @@ impl Render for AgentPanel {
                     }),
             );
 
-        let body = if let KeyState::Failed(_, error) = &self.key {
-            div()
-                .id("agent-key-failed")
-                .p_3()
-                .text_sm()
-                .text_color(danger_color)
-                .child(format!(
-                    "Could not look up this conversation's ref: {error}"
-                ))
-                .into_any_element()
-        } else if unavailable {
-            div()
-                .id("agent-out-of-root")
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child(OUT_OF_ROOT_TEXT)
-                .into_any_element()
+        let body = if !self.shows_message() {
+            self.render_body(cx).into_any_element()
         } else if self.viewer_target.is_none() {
             div()
                 .id("agent-no-conversation")
@@ -1047,8 +1106,22 @@ impl Render for AgentPanel {
                 .text_color(muted)
                 .child("Open a conversation to outline, search within or read it.")
                 .into_any_element()
+        } else if let KeyState::Failed(_, error) = &self.key {
+            div()
+                .id("agent-key-failed")
+                .p_3()
+                .text_sm()
+                .text_color(danger_color)
+                .child(key_failed_text(error))
+                .into_any_element()
         } else {
-            self.render_body(cx).into_any_element()
+            div()
+                .id("agent-out-of-root")
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child(OUT_OF_ROOT_TEXT)
+                .into_any_element()
         };
 
         v_flex()

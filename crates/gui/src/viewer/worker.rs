@@ -31,10 +31,11 @@ use std::time::{Instant, SystemTime};
 
 use claude_history_core::browser::ListHit;
 use claude_history_core::history::adapter::is_cancelled;
-use claude_history_core::view::{ConversationDocument, ViewPrefs, ViewerModel};
+use claude_history_core::view::{ViewPrefs, ViewerModel};
 
 use super::hit::{self, HitFound};
 use super::items::{self, BuildInfo, ViewerItem};
+use super::search::{self, Found, Located};
 use crate::globals::EnvHistory;
 
 /// What to build. With a `hit`, the build also finds the list's search hit
@@ -56,18 +57,22 @@ pub enum BuildJob {
         model: ViewerModel,
         hit: Option<ListHit>,
         hit_scope: Option<RangeInclusive<usize>>,
+        /// What the Within search found: the build finds it in its items too
+        /// (§9.8).
+        found: Option<Arc<Found>>,
     },
 }
 
 /// A finished build.
 pub struct Built {
     pub model: ViewerModel,
-    pub doc: Arc<ConversationDocument>,
     pub items: Arc<Vec<ViewerItem>>,
     pub info: Arc<BuildInfo>,
     pub cols: usize,
     /// The job's search hit and what was found for it in `items`.
     pub hit: Option<(ListHit, HitFound)>,
+    /// The job's `found` and its matches in `items`.
+    pub located: Option<(Arc<Found>, Located)>,
     /// An open's count of the file's malformed lines (`None` for a rebuild).
     pub parse_count: Option<ParseCount>,
     /// Wall time of the build (background thread).
@@ -176,7 +181,7 @@ fn run(
     stale: &dyn Fn() -> bool,
 ) -> Option<BuildResult> {
     let started = Instant::now();
-    let (opened, path, model, hit, hit_scope, parse_count) = match job {
+    let (opened, path, model, hit, hit_scope, found, parse_count) = match job {
         BuildJob::Open {
             path,
             prefs,
@@ -196,7 +201,7 @@ fn run(
                         modified,
                         errors: model.transcript.diagnostics.len(),
                     };
-                    (true, path, model, hit, hit_scope, Some(count))
+                    (true, path, model, hit, hit_scope, None, Some(count))
                 }
                 Err(error) => {
                     return Some(BuildResult {
@@ -212,7 +217,16 @@ fn run(
             model,
             hit,
             hit_scope,
-        } => (false, model.path.clone(), model, hit, hit_scope, None),
+            found,
+        } => (
+            false,
+            model.path.clone(),
+            model,
+            hit,
+            hit_scope,
+            found,
+            None,
+        ),
     };
     if stale() {
         return None;
@@ -229,6 +243,10 @@ fn run(
         let found = hit::find(&items, &info, &hit, hit_scope.as_ref());
         (hit, found)
     });
+    let located = found.map(|found| {
+        let located = search::locate(&items, &found);
+        (found, located)
+    });
     if stale() {
         return None;
     }
@@ -238,11 +256,11 @@ fn run(
         opened,
         outcome: Ok(Built {
             model,
-            doc: Arc::new(doc),
             items: Arc::new(items),
             info: Arc::new(info),
             cols,
             hit,
+            located,
             parse_count,
             build_ms: started.elapsed().as_secs_f64() * 1000.0,
         }),
@@ -460,6 +478,7 @@ mod tests {
             model: built.model,
             hit: None,
             hit_scope: None,
+            found: None,
         };
         let rebuilt = run(worker.begin(), job, 80, &|| false)
             .unwrap()

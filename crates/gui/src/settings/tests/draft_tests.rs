@@ -731,12 +731,12 @@ fn key_warnings_cover_app_wide_viewer_and_list_search_rows() {
         ("f6", "in the window"),
         ("f10", "in the window"),
         ("ctrl+s", "in the window"),
-        ("f3", "in the viewer"),
+        ("f3", "in the window"),
         ("ctrl+k", "in the list search"),
         ("ctrl+u", "in the list search"),
     ];
     // macOS binds Next match to Cmd+G instead of F3, and a user binding has no
-    // Cmd modifier: nothing in the viewer's own context can be replaced there.
+    // Cmd modifier, so nothing replaces it there.
     if cfg!(target_os = "macos") {
         cases.retain(|(key, _)| *key != "f3");
     }

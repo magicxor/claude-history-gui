@@ -471,9 +471,22 @@ pub enum ViewerMode {
 #[serde(rename_all = "snake_case")]
 pub enum AgentTab {
     #[default]
-    Outline,
     Within,
+    Outline,
     Read,
+}
+
+impl AgentTab {
+    /// The tabs in display order.
+    pub const ALL: [AgentTab; 3] = [AgentTab::Within, AgentTab::Outline, AgentTab::Read];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentTab::Within => "Within",
+            AgentTab::Outline => "Outline",
+            AgentTab::Read => "Read",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

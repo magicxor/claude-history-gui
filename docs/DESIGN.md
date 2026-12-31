@@ -102,7 +102,7 @@ reason; implementers follow the refined text.
     scope All/Workspace + workspace picker, time filter, refresh), the virtualized conversation list, the list
     footer (count, semantic activity or key hints).
   * **Right pane**: the viewer (minimum 32rem) = header, toolbar, transcript, status bar; plus an optional *agent
-    panel* (Outline / Within / Read, PD11) to its right (`h_resizable("viewer-split")`, default 22rem, range
+    panel* (Within / Outline / Read, PD11) to its right (`h_resizable("viewer-split")`, default 22rem, range
     18–28rem, hidden by default). The agent panel is a **sibling** of the transcript's `Viewer` key context, never a
     descendant (§7.7).
   * Opening the agent panel when `window width − left − panel < 32rem` collapses the left pane (focus-viewer mode,
@@ -128,10 +128,10 @@ reason; implementers follow the refined text.
   the same 150 ms debounce, again only while the list has focus; a cleared query drops the highlights.
 * Any list-target action (Resume, Fork, Rename, Delete, Export, Copy…, Ctrl+O) first **flushes** a pending debounced
   preview, so the viewer always shows the conversation the action targets (§7.8).
-* Esc in the viewer follows core `view::escape` (upstream order): (1) search being typed → clear it; (2) message
-  navigation active → deactivate; (3) committed search → clear it; (4) otherwise leave: move focus to the list
-  (re-showing it if focus-viewer mode hid it). In a single-file window step (4) closes the window. `q` skips
-  (1)–(3) (TUI parity V-084).
+* Esc in the transcript unwinds in upstream's order: (1) message navigation active → deactivate; (2) a search within
+  the conversation → clear its query; (3) otherwise leave: move focus to the list (re-showing it if focus-viewer mode
+  hid it). In a single-file window step (3) closes the window. `q` skips (1)–(2) (TUI parity V-084). In the agent
+  panel Esc clears the query, then moves the focus to the transcript.
 
 ### PD3 Workspace (replaces the TUI's process cwd)
 Resolution at startup, first match wins:
@@ -303,7 +303,8 @@ sink. The TUI strings "Sent to terminal clipboard" never appear.
 ### PD11 Deep Search (agent protocol)
 Left-pane tab **Deep search** (wider pane, PD1) with every `agent search` option (common options visible, the rest
 behind an "Options" disclosure), results with evidence as compact cards, open-at-hit, Cancel; plus the viewer's
-agent panel for `within`, `outline`, `read`. Every result set is tied to the conversation(s) it was computed for
+agent panel: **Within**, the one search of the open conversation (Ctrl+F; it replaced upstream's `/` find bar),
+**Outline** and **Read**. Every result set is tied to the conversation(s) it was computed for
 (§11.14). Every result view has a "Show agent text output" toggle showing the exact CLI text and a Copy button.
 Large text views use a read-only `Textarea`. Details §5.4, §11.14, D-001…D-036.
 
@@ -328,8 +329,8 @@ unavailable there (TUI parity; their hints are hidden — fix of V quirk 9). Esc
 when it was the last window and no main window exists). Semantic search is off. Header from
 `core::history::process_conversation_file_in` in the app's env (a Codex rollout of the env's home finds its state
 database as the viewer does; a Copilot `events.jsonl` decodes as its session, §11.12). Unreadable/empty files show an error state with the reason
-(`core::browser::Browser::single_file_error` semantics, ADD D1). The agent panel works only for files inside the
-history roots (D-035).
+(`core::browser::Browser::single_file_error` semantics, ADD D1). For a file outside the history roots the agent panel
+searches (Within: Lexical and Exact) but does not outline or read (D-035).
 
 ### PD15 Safety
 Every dialog, menu, palette command, agent result set and viewer action captures its `ConversationTarget` (path,
@@ -351,7 +352,8 @@ explicitly.
 ### PD17 Persisted UI state
 `<home>/.local/state/claude-history-gui/state.json` (separate from gui.toml; never the CLI's files): window bounds per
 window kind, left-pane widths (conversations / deep search), agent-panel width/visibility/tab, focus-viewer mode,
-active left tab, workspace + recents, last search mode, last sort order (fork), last tool display, show thinking,
+active left tab, workspace + recents, last search mode, last sort order (fork), last mode and sort order of the
+Within tab, last tool display, show thinking,
 show timing, last export dir. **Precedence** for the view defaults and the list mode: CLI flag > config key (gui.toml > config.toml) when set >
 remembered value from state.json (only when `[gui] restore_session`) > built-in default **[FLAG: refined; a
 remembered value must never mask a config key]**. The time filter is **not** persisted (every launch starts
@@ -381,7 +383,7 @@ artifact names, toolchain pinned.
 | AD4 | PageUp/PageDown move by the number of visible rows; Ctrl+D by half of that. | LIST quirk 4 [fix]. |
 | AD5 | Mouse wheel scrolls the list viewport (does not move the selection). | Desktop convention; virtual list (LIST quirk 5 [fix]). |
 | AD6 | Viewing (click/Enter → viewer) is allowed while loading. Resume/Fork/Ctrl+O work once the rows are listed newest first (`Readiness::list`: the first cards of the store's generation, §11.2, upstream 3708bb6), else they wait for the load; Rename/Delete stay disabled until the load ends (store mode: until the generation is shown in full; upstream 358becb allows them on the first cards). Hints and row-menu items are dimmed/disabled accordingly. | Capture-at-open makes viewing safe; cards carry the path, source and project resume needs; edits wait like upstream's (the loader may be reading the files). |
-| AD7 | In-viewer search matches over the rendered segment text (no ledger chrome) by the list's keyword rules (core `display_format::ViewSearchQuery`, upstream d2c0f07) and counts match ranges (separator-joined words on one line are one), `i/n` = match index; state machine = core `view::ViewSearch<SegMatch>`. | PD7; fixes VIEW quirk 12. |
+| AD7 | In-viewer search matches over the rendered segment text (no ledger chrome) by the list's keyword rules (core `display_format::ViewSearchQuery`, upstream d2c0f07) and counts match ranges (separator-joined words on one line are one), `i/n` = match index. It is the Within tab's Lexical and Exact search (§9.8): Lexical needs every word of the query in one message (upstream's `/` matched any word). | PD7; fixes VIEW quirk 12. |
 | AD8 | Rename (F2) and Refresh also work from the viewer (additive). | Menus work everywhere; no conflict. |
 | AD9 | Generate semantic cache always uses the whole corpus (fresh load, no time filter), so core's `GENERATE_WITH_TIME_FILTER_ERROR` never triggers. | The GUI loads independently of the list filter. |
 | AD10 | Timestamps older than the current calendar year render as `%b %d %Y, %H:%M` (TUI: `%b %d, %H:%M`). | spike-list follow-up; additive clarity. |
@@ -391,7 +393,7 @@ artifact names, toolchain pinned.
 | AD14 | One-shot CLI flags split by nature: **print** commands (`--show-dir`, `--render FILE` when stdout is redirected, `agent …`) run headless and print exactly like upstream; **interactive/destructive** ones (`--delete`, `--debug-search`, hidden semantic flags, `delete-empty`, `update`) open the matching Tools dialog prefilled after start; nothing destructive runs without confirmation (`--yes` is ignored). | Keeps scripting uses (`cd "$(…--show-dir)"`, `--render f \| less`, the agent protocol) and makes the rest "a GUI". |
 | AD15 | Command palette (`secondary-shift-p`, `f10`) lists every menu command with live shortcuts and enabled state. | AppMenuBar has no keyboard activation. |
 | AD16 | F6 / Shift+F6 cycle the regions: list search → list toolbar → viewer → agent panel (if open) → deep search (if active) → back. | DG §5.2 (Tab exits a region). |
-| AD17 | Frequent menu-only commands get default shortcuts: Choose workspace… `secondary-shift-w`, Reveal in file manager `secondary-shift-r`, Search within conversation… `secondary-shift-i`, Read range… `secondary-shift-m`, Settings `secondary-,`, Debug log `secondary-shift-l`. | Keyboard-first (DG rule 12). |
+| AD17 | Frequent menu-only commands get default shortcuts: Choose workspace… `secondary-shift-w`, Reveal in file manager `secondary-shift-r`, Search within conversation… `secondary-f` (and `secondary-shift-i`), Read range… `secondary-shift-m`, Settings `secondary-,`, Debug log `secondary-shift-l`. | Keyboard-first (DG rule 12). |
 | AD18 | Destructive confirmations ignore Enter; `y`/`Y` confirms and `n`/`N`/Esc cancels (TUI parity), clicking the danger button confirms. | Upstream accepted only y/Y; a stray Enter must not delete. |
 | AD19 | Rename dialog keys: Ctrl+U clears the whole field, Ctrl+E end, Ctrl+Home/Ctrl+End start/end (TUI); Ctrl+A select all on Windows/Linux (AD2). | TUI parity within desktop norms. |
 | AD20 | List row = three text lines (title/time, meta, preview) plus the literal-context line in literal mode (§10.1). | The TUI single-line header is unreadable at pane widths (spike-list). |
@@ -540,7 +542,7 @@ client (the CLI, VS Code, JetBrains) are listed, `session-store.db` is not read.
   home leaves the hash as it was.
 
 Duplicates the GUI must **not** write (each was planned in revision 1): its own loader bridge and refresh buffer
-(use `HistoryLoader`), viewer navigation/search state machines (use `MessageNav`, `ViewSearch<M>`, `escape`,
+(use `HistoryLoader`), viewer navigation state machine and keyword matching (use `MessageNav`, `ViewSearchQuery`,
 `capture_anchor_entry`, `find_entry_or_prev`), message copy text (use `ViewerModel::message_text`), picker output
 (use `settings::picker_output`), view-default precedence (use `settings::effective_settings` +
 `EffectiveSettings::initial_view_prefs`, with the state.json layer of PD17 on top), delete-empty scan/delete/report
@@ -706,7 +708,7 @@ Should-close handler: `cx.quit()` (PD6).
 │    preview …                       │                       │ (4 more lines…)                     │
 ├────────────────────────────────────┤             Thinking  │ Considering the retry budget …      │
 │ 12/340 · ⟳ sem embedding 40% 12/30 │─────────────────────────────────────────────────────────────│
-│                                    │ [12/42] tools·sum think·off info·off │ / search  e export  F1 │ viewer status bar
+│                                    │ [12/42] tools·sum think·off info·off │ Ctrl+F search  e export  F1 │ viewer status bar
 └────────────────────────────────────┴─────────────────────────────────────────────────────────────┘
 ```
 
@@ -759,7 +761,7 @@ selection (A1). Right-click also selects and previews the row (the list keeps fo
 ┌──────────────────────────────┐
 │ Open                   Enter │
 │ Resume               Ctrl+R  │
-│ Fork                 Ctrl+F  │
+│ Fork                  Alt+R  │
 │ Rename…                  F2  │
 │ Export…                      │
 │ Copy to clipboard          ▸ │ Ledger (formatted) / Plain text / Markdown / JSONL (raw)
@@ -768,7 +770,7 @@ selection (A1). Right-click also selects and previews the row (the list keeps fo
 │ Copy header session ID       │ (only when it differs from the file stem)
 │ Reveal in file manager       │
 │ ──────────────────────────── │
-│ Search within conversation…  │
+│ Search within convers… Ctrl+F│
 │ Outline                      │
 │ ──────────────────────────── │
 │ Delete…              Ctrl+X  │
@@ -851,29 +853,43 @@ Inverted range → inline `Invalid time range: lower bound … is later than upp
 * Results stay when switching tabs (DeepSearchPane keeps its state); a running search shows `Searching…` with the
   progress line and a **Cancel** button (D-033).
 
-Viewer agent panel (right of the transcript, `o` / toolbar "Outline", own key context `AgentPanel`):
+Viewer agent panel (right of the transcript, Ctrl+F for Within, `o` / toolbar "Outline", own key context `AgentPanel`):
 ```
-┌ Outline | Within | Read ────────────────── ✕ ┐
+┌ Within | Outline | Read ────────────────── ✕ ┐
 │ For: Fix login bug (ch_9c1e42a7b3d1 ⧉)        │ ← the conversation this result set belongs to
+│ [token refresh                              ] │ ← Ctrl+F focuses and selects it; [Search]/[Cancel] beside it in the
+│ (Lexical|Exact|Semantic|Hybrid)               │   semantic modes
+│ ⌃ ⌄ 3/57             [↓ Relevance ▾] Options ▸│ ← Shift+F3 / F3; remembered order; Options = Top, Budget, No budget
+│ m12  Claude                      2 matches  ⧉ │ ← one row per message that was found, its matches highlighted
+│ …retry on 401, then refresh the token…        │
+│ m14  Claude  tool                 1 match   ⧉ │   "tool" / "thinking": where its first match is
+│ …                                             │
+│ 12 messages · 57 matches                      │
+│ [Show agent text output] [Copy]               │
+└───────────────────────────────────────────────┘
+┌ Within | Outline | Read ────────────────── ✕ ┐
 │ [✓tools] [✓tool results] [thinking] [subagents]│ visibility (AgentOutputFlags); config-true flags
 │ Budget [6000] ☐ No budget                     │   shown on + disabled ("Enabled by [agent] tools")
 │ 42 visible messages                           │
 │ m1  user      312  ma_1f…  How do I …         │ ← ≤20: one row per message
 │ m2  assistant 1.2k ma_9b…  You can wrap…      │   >20: "seg m1..m10 · 8.1k chars" groups (expandable)
 │ …                                             │
-│ [Show agent text output] [Copy]               │
 └───────────────────────────────────────────────┘
-Stale banner (Within/Read when the viewer moved on): "Results are for Fix login bug. [Run for this conversation]"
-Within tab: query + Mode + Top(20) + Budget/No budget + [Search]/[Cancel]; target = the viewer's conversation at the
-  moment of the run (no conversation field); target line "conversation project=pr_… uuid=… ref=ch_…"; hits as in Deep
-  search.
+Within tab: the one search of the open conversation. Modes Lexical (first launch) / Exact / Semantic / Hybrid and the
+  sort order are remembered (state.json). Lexical and Exact search while typing, the transcript shown (§9.8): every
+  match, no Top, no length limit, files outside the history folders included. Semantic and Hybrid run core's `agent
+  within` on Enter with Top (20) for the viewer's conversation at the moment of the run (target line "conversation
+  project=pr_… uuid=… ref=ch_…", hits as in Deep search); they are disabled for a file outside the history folders,
+  where a remembered one searches in Lexical mode.
+Stale banner (agent results of Within and Read when the viewer moved on): "Results are for Fix login bug. [Run for this
+  conversation]". A Lexical or Exact query instead searches the new conversation at once, without moving it.
 Read tab: Refs [ch_…:m10..m14  ch_…] (one or more, separated by spaces or commas; default = the viewer's ref)
   Anchor [ma_…] Focus [m12] (Lines S..E | Match [text] Context [3]) Budget/No budget, visibility toggles, [Read];
   cards "m12 · assistant · line 88 · ma_…" + body (numbered lines for Lines; `>` markers and `…` gaps for Match),
   grouped under a "Fix login bug · ch_…" header per conversation; "Load previous / Load next" extend the range by 5
   messages (single-ref reads only;
   multi-ref reads show the `continue read` line with "Copy read command").
-Out-of-root file (single-file window on an export or attachment): panel body "Outline, Within and Read work only for
+Out-of-root file (single-file window on an export or attachment): Outline and Read show "Outline and Read work only for
   conversations inside the Claude, Codex, Copilot, Pi or OMP history folders." (D-035).
 ```
 
@@ -887,7 +903,7 @@ Out-of-root file (single-file window on an export or attachment): panel body "Ou
 ├────────────────────────────────────────────────────────────────────────────┤
 │ (transcript as in the main window)                                         │
 ├────────────────────────────────────────────────────────────────────────────┤
-│ [12/42] tools·sum think·off info·off │ / search  e export  q close  F1     │
+│ [12/42] tools·sum think·off info·off │ Ctrl+F search  e export  q close  F1     │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 The menu tree is the shared one (§8.10): Session items without a handler here (Resume, Fork, Rename, Delete,
@@ -1170,7 +1186,7 @@ Any key closes (TUI parity); clicking outside closes. Lines are exactly the TUI 
 ┌ ⌕ Type a command…                                        ┐
 │ Session                                                    │
 │   Resume                                         Ctrl+R    │
-│   Fork                                           Ctrl+F    │
+│   Fork                                           Alt+R     │
 │ View                                                       │
 │ ✓ Show thinking                                  Shift+T   │
 │ Tools                                                      │
@@ -1293,7 +1309,7 @@ App
  │     │                                    poll task (waker), ticker task, UniformListScrollHandle, row-menu targets
  │     ├─ Entity<DeepSearchPane>            owns form InputStates, result set (with its query), AgentWorker client
  │     ├─ Entity<ViewerPane>                owns core ViewerModel (current), ConversationTarget, viewer worker client,
- │     │     │                              gpui ListState, items Arc, caches, find InputState, MessageNav, ViewSearch
+ │     │     │                              gpui ListState, items Arc, caches, MessageNav, FindState (the Within search)
  │     │     └─ Entity<AgentPanel>          owns outline/within/read result sets (each with its target), AgentWorker client
  │     └─ transient dialog entities         RenameDialog, ConfirmDialogs, CopyToWorkspaceDialog, ExportMenu, SettingsDraft,
  │                                          tool dialogs … (each captures its target and registers it in OpenTargets)
@@ -1346,7 +1362,12 @@ pub enum DeepSearchEvent {
 // deep_search/panel.rs (WP4)
 pub enum AgentPanelEvent {
     /// Reveal a message of the conversation the result set was computed for (may differ from the viewer's).
-    Reveal { target: ConversationTarget, reveal: RevealRequest },
+    Reveal { target: ConversationTarget, reveal: RevealRequest, focus: bool },
+    /// Within, Lexical and Exact: search the viewer's transcript (None: stop); the viewer answers with
+    /// `AgentPanel::set_found`. `typed`: the user is searching right now (go to the first result).
+    Find { request: Option<FindRequest>, typed: bool },
+    /// Go to a match of that search.
+    ShowMatch { target: MatchRef, focus: bool },
 }
 // workspace bus (globals.rs, WP0): emitted by ops/tools after deletions
 pub enum CorpusNotice { Deleted(Vec<PathBuf>) }
@@ -1373,6 +1394,8 @@ Workspace (`workspace/mod.rs`) subscribes with `subscribe_in`:
 * `ViewerPaneEvent::LeaveRequested` → show list (if collapsed) + `list.focus_search()`.
 * `ViewerPaneEvent::TargetChanged` → `agent_panel.set_viewer_target(..)` (re-runs Outline if visible; marks
   Within/Read stale, §11.14).
+* `AgentPanelEvent::Find` / `ShowMatch` are the viewer's own (it subscribes to its panel, §9.8); in a single-file
+  window it also answers `Reveal` for its file.
 * `DeepSearchEvent::OpenHit` / `AgentPanelEvent::Reveal` → if `target.path` equals the viewer's path → `viewer.reveal`;
   else select the row in the list if present (`list.select_path`) and `viewer.open(OpenRequest::new(target, focus)
   .with_reveal(reveal).with_agent_tab(agent_tab))`.
@@ -1632,7 +1655,7 @@ channel closes; every named thread uses an 8 MiB stack.
 | `ListToolbar` | toolbar container (F6 region, `ListPane::focus_toolbar`) | its buttons (`tab_stop`); the list's keys are bound in `ConversationList && !ListToolbar`, so a focused toolbar button keeps Enter/Space/Tab/arrows |
 | `DeepSearch` | Deep search tab container | query `InputState`, form inputs, or `deep_results_focus` (results list, `tab_stop`) |
 | `DeepResults` (as built) | Deep search results list inside `DeepSearch` | `deep_results_focus`; hit keys (`up`/`down`/`enter`) are bound here |
-| `Viewer` | transcript column `v_flex` (header, toolbar, transcript, status) | `viewer_focus` (`tab_stop(true)`), or the find `InputState` |
+| `Viewer` | transcript column `v_flex` (header, toolbar, transcript, status) | `viewer_focus` (`tab_stop(true)`) |
 | `AgentPanel` | agent panel root — **sibling** of `Viewer` inside the viewer split | panel inputs or `panel_focus` |
 | `AgentRows` (as built) | the agent panel's row list (outline/hit/read rows) inside `AgentPanel` | `panel_focus`; row keys (`up`/`down`/`j`/`k`/`enter`) are bound here |
 | `Confirm` | focused content div inside destructive AlertDialogs (§5.7) | content focus handle (focused on open) |
@@ -1723,7 +1746,7 @@ Option<RevealRequest> }`; `RevealRequest { path: PathBuf, full_ref: Option<Strin
 `agent_tab: Option<AgentTab>` (open the agent panel on that tab and focus it) with `OpenRequest::{new(target, focus),
 with_reveal(reveal), with_agent_tab(tab)}`; (upstream 411e227) `OpenRequest.list_hit: Option<ListHit>` (core
 `browser::ListHit { query, evidence }`, the list's search hit, L-109) with `with_list_hit(hit)`; `ViewerMode::{Main, SingleFile}`;
-`AgentTab::{Outline, Within, Read}`; `LeftTab::{Conversations, DeepSearch}`; `PaneFocus::{List, ListToolbar,
+`AgentTab::{Within, Outline, Read}` (+`ALL`, `label`); `LeftTab::{Conversations, DeepSearch}`; `PaneFocus::{List, ListToolbar,
 DeepSearch, Viewer, AgentPanel, Other}`; `HelpSection::{List, Viewer, AgentPanel, DeepSearch, Global, Dialogs}`;
 `SettingsPage::{General, Display, Search, Keys, Resume, Agent}`; `KeyAction::{Resume, Fork, Rename, Delete,
 Refresh}` (+`label`, TUI priority order); `KeyValidation { errors: Vec<(KeyAction, String)>, warnings: Vec<String> }`;
@@ -1761,13 +1784,13 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
   `ConversationList > Input` (spike-list; GK-INFRA §8.4).
 * Plain-letter bindings use `Viewer && !Input`, `DeepSearch && !Input` or `AgentPanel && !Input` so typing in any
   input is never swallowed. Navigation keys that a single-line Input does not consume (`up`, `down`, `pageup`,
-  `pagedown`) also use `… && !Input` in the viewer, so they never scroll while the find bar has focus (V-079).
+  `pagedown`) also use `… && !Input` in the viewer (V-079).
 * **Session actions are handled by panes** (ListPane, ViewerPane, DeepSearchPane, AgentPanel), each resolving its
   own target (§7.8). Menus and the palette dispatch to the element that had focus (AppMenuBar remembers it; the
   palette stores it), so the focused pane handles them. `workspace/routing.rs` (frozen, shared by Workspace and
   SingleFileWindow) provides the **fallback** for actions dispatched with no pane on the path: list-view actions
   (SetMode*, SetScope*, ToggleScope, ToggleSearchMode, ShowSemanticDetails, Refresh) → ListPane; viewer actions
-  (CycleToolDisplay, SetTools*, ToggleThinking, ToggleTiming, StartSearch (focuses the viewer first), NextMatch,
+  (CycleToolDisplay, SetTools*, ToggleThinking, ToggleTiming, NextMatch,
   PrevMatch, ToggleOutline, YankOrCopyMessage, CopyFocusedMessage) → ViewerPane (toast `No conversation open` when
   empty); session actions → the `ActivePane` of that window (§7.8).
 * **Routing API (as built, `workspace/routing.rs`):**
@@ -1780,7 +1803,9 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
     calls `cx.propagate()` so the root forwards it to its viewer), `NotSession`.
   * `forward(action, &RouteTargets { list, viewer, deep, active }, window, cx) -> Forwarded::{Unhandled, Handled,
     Open(Box<OpenRequest>)}` is the root fallback; a session action goes to the `ActivePane` first when that is the
-    list, its toolbar or Deep search (their target, even for Outline / Copy message).
+    list, its toolbar or Deep search (their target, even for Outline / Copy message). `SearchWithinConversation`
+    without such a target (no row, no hit selected) searches the viewer's conversation, and from the agent panel
+    always does (the pane root handles it), whatever row is selected there.
   * `row_menu_action(item: RowMenuItem) -> Box<dyn Action>` maps row-menu items to their session actions;
     `run_app_action` handles window-level commands (tools, settings, help, palette, theme, copy) for both roots;
     predicates `is_list_action`, `is_viewer_action`, `is_session_action`, `needs_known_source`, `is_main_window_only`,
@@ -1820,8 +1845,7 @@ gpui_kit::actions!(history, [
   SetScopeAll, SetScopeWorkspace, SetSortRelevance, SetSortNewest, SetSortOldest, OpenRowContextMenu,
   // viewer
   ScrollLineDown, ScrollLineUp, NextMessage, PrevMessage, ScrollHalfPageDown, ScrollHalfPageUp,
-  ScrollPageDown, ScrollPageUp, ScrollTop, ScrollBottom, StartSearch, NextMatch, PrevMatch, CommitSearch,
-  CancelSearch, FindClearQuery, CycleToolDisplay, SetToolsOff, SetToolsSummary, SetToolsCalls, SetToolsTruncated,
+  ScrollPageDown, ScrollPageUp, ScrollTop, ScrollBottom, NextMatch, PrevMatch, CycleToolDisplay, SetToolsOff, SetToolsSummary, SetToolsCalls, SetToolsTruncated,
   SetToolsFull,
   ToggleThinking, ToggleTiming, ToggleOutputs, ViewerEscape, ViewerBack, OpenParentConversation,
   ShowSubagentsAndForks,
@@ -1863,7 +1887,8 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | SelectAndExit | `ctrl-o` | `ctrl-o` | `ConversationList && !ListToolbar` | `ops::select::select_and_exit` (PD5) | Session → Print and exit / Select (picker) |
 | ShowSemanticDetails | `ctrl-s` | `ctrl-s` | `Workspace` | routing → `ListPane::show_semantic_details` | Session → Semantic result details |
 | RevealInFileManager | `secondary-shift-r` | `cmd-shift-r` | `Workspace`, `SingleFileWindow` | pane → `ops::copy::reveal` | Session → Reveal in file manager (AD17) |
-| SearchWithinConversation | `secondary-shift-i` | `cmd-shift-i` | `Workspace` | pane → agent panel Within tab | Session → Search within conversation… |
+| SearchWithinConversation | `secondary-f`, `secondary-shift-i` | `cmd-f`, `cmd-shift-i` | `Workspace`, `SingleFileWindow`; `secondary-f` also `Workspace > Input`, `SingleFileWindow > Input` (gpui-kit's Input binds it to its own `Search`) | pane → agent panel Within tab, query focused and selected | Edit and Session → Search within conversation… |
+| NextMatch / PrevMatch | `f3` / `shift-f3` | `cmd-g` / `cmd-shift-g` | `Workspace`, `SingleFileWindow` | ViewerPane → the next / previous Within match or result; without a search, opens Within | Edit → Next match / Previous match |
 | ReadRange | `secondary-shift-m` | `cmd-shift-m` | `Workspace` | pane → agent panel Read tab | Session → Read range… |
 | ShowDebugLog | `secondary-shift-l` | `cmd-shift-l` | `Workspace`, `SingleFileWindow` | `tools::open_debug_log` | Tools → Debug log… |
 | SelectPrev | `up`, `ctrl-p` | same | `ConversationList && !ListToolbar` | ListPane | single-line Input does not handle up |
@@ -1882,20 +1907,15 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | NextMessage | `shift-j`, `]` | same | `Viewer && !Input` | ViewerPane | |
 | PrevMessage | `shift-k`, `[` | same | `Viewer && !Input` | ViewerPane | |
 | ScrollHalfPageDown | `d`, `ctrl-d` | same | `Viewer && !Input` | ViewerPane | |
-| ScrollHalfPageUp | `u`, `ctrl-u` | same | `Viewer && !Input` | ViewerPane | in the find input ctrl-u clears (§8.4) |
-| ScrollPageDown / ScrollPageUp | `pagedown` / `pageup` | same | `Viewer && !Input` | ViewerPane | keys go to the find input while typing (V-079) |
+| ScrollHalfPageUp | `u`, `ctrl-u` | same | `Viewer && !Input` | ViewerPane | |
+| ScrollPageDown / ScrollPageUp | `pagedown` / `pageup` | same | `Viewer && !Input` | ViewerPane | keys go to an input while typing (V-079) |
 | ScrollTop | `g`, `home` | same | `Viewer && !Input` | ViewerPane | |
 | ScrollBottom | `shift-g`, `end` | same | `Viewer && !Input` | ViewerPane | |
-| StartSearch | `/` | `/` | `Viewer && !Input` | ViewerPane | Edit → Find in conversation |
-| NextMatch / PrevMatch | `n` / `shift-n` | same | `Viewer && !Input` | ViewerPane | only when search is Active |
-| NextMatch / PrevMatch | `f3` / `shift-f3` | `cmd-g` / `cmd-shift-g` | `Viewer` | ViewerPane | desktop aliases (additive) |
-| CommitSearch | `enter` | `enter` | `Viewer > Input` | ViewerPane | `ViewSearch::commit`; focus back to viewer; no matches → toast `No matches for /<query>` |
-| CancelSearch | `escape` | `escape` | `Viewer > Input` | ViewerPane | `view::escape` (clears a search being typed) |
 | CycleToolDisplay | `t` | `t` | `Viewer && !Input` | ViewerPane | View → Tool display ▸ (SetTools*) |
 | ToggleThinking | `shift-t` | `shift-t` | `Viewer && !Input` | ViewerPane | View → Show thinking (checked) |
 | ToggleTiming | `i` | `i` | `Viewer && !Input` | ViewerPane | View → Show timestamps (checked) |
 | ToggleOutputs | `x` | `x` | `Viewer && !Input` | ViewerPane | AD12 |
-| ViewerEscape | `escape` | `escape` | `Viewer` | ViewerPane | PD2 unwinding (`view::escape`) |
+| ViewerEscape | `escape` | `escape` | `Viewer` | ViewerPane | PD2 unwinding: navigation, the Within search, leave |
 | ViewerBack | `q` | `q` | `Viewer && !Input` | ViewerPane | → the back stack's last conversation (`OpenRelated`), else LeaveRequested (upstream 3c2ffeb) |
 | ShowSubagentsAndForks | `s` | `s` | `Viewer && !Input` | ViewerPane (main window only) | Session → Subagents and forks…: the picker (`FamilyMenu`, `viewer/family.rs`), else toast `No subagents or forks in this conversation` (upstream 3c2ffeb) |
 | OpenParentConversation | `shift-p` | `shift-p` | `Viewer && !Input` | ViewerPane (main window only) | Session → Open parent conversation: `OpenRelated(parent)`, else toast `This conversation has no parent` / `Parent conversation not found` (upstream 3c2ffeb) |
@@ -1908,7 +1928,7 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | AgentPanelEscape | `escape` | `escape` | `AgentPanel` | AgentPanel (clear input / cancel running / focus transcript) | |
 | AgentSelectNext / AgentSelectPrev | `down`, `j` / `up`, `k` | same | `AgentRows` | AgentPanel | outline/hit/read rows |
 | AgentOpenSelected | `enter` | `enter` | `AgentRows` | AgentPanel → Reveal | |
-| RunDeepSearch | `enter` | `enter` | `DeepSearch > Input`, `AgentPanel > Input` | DeepSearchPane / AgentPanel (current tab) | |
+| RunDeepSearch | `enter` | `enter` | `DeepSearch > Input`, `AgentPanel > Input` | DeepSearchPane / AgentPanel (current tab; in the query of a live Within search: the next match) | |
 | CancelDeepSearch | — | — | `DeepSearch`, `AgentPanel` | cancel the running job (Cancel button) | |
 | DeepSearchEscape | `escape` | `escape` | `DeepSearch` | running → cancel; query → clear; empty → Conversations tab | |
 | DeepSelectNext / DeepSelectPrev | `down` / `up` | same | `DeepResults` | DeepSearchPane | |
@@ -1934,7 +1954,6 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 |---|---|---|
 | `ctrl-e` | `MoveEnd` | cursor end |
 | `ctrl-b` | `MoveLeft` | cursor left |
-| `ctrl-f` | `MoveRight` — registered only while Fork is not bound to `ctrl+f` (re-evaluated by `install_user_bindings`) | cursor right (LIST §7.3) |
 | `alt-b` / `alt-f` | `MoveToPreviousWord` / `MoveToNextWord` | word left/right |
 | `ctrl-k` | `DeleteToEndOfLine` | kill to end |
 | `ctrl-u` | `DeleteToBeginningOfLine` | kill to start (README's "half page up" is wrong; code wins) |
@@ -1942,8 +1961,6 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 | `ctrl-a` | Input default (Windows/Linux `SelectAll`; macOS `MoveHome`) | AD2 |
 | `ctrl-left/right`, `left/right`, `backspace`, `delete`, `ctrl-home/end` | Input defaults | |
 
-* **Viewer find input** (`Viewer > Input`): `ctrl-u` → `FindClearQuery` (TUI: clear query), `ctrl-w` → word delete
-  (above).
 * **Rename input** (`RenameDialog > Input`): `ctrl-u` → `RenameClear`, `ctrl-e` → `MoveEnd`; `ctrl-home`/`ctrl-end`
   are Input defaults; `ctrl-a` = select all on Windows/Linux (AD19). Deep-search and other dialog inputs keep Input
   defaults plus `ctrl-w`.
@@ -1952,7 +1969,8 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 Seven actions — **Resume, Fork, Rename, Delete, Refresh**, **ToggleAllKinds** (Show automated and subagent
 conversations, upstream cb990e6) and **ToggleUserOnly** (Search only your own messages, upstream ae7ae39) — take
 their keystroke from the effective `KeyBindings` (`gui.toml [keys]` > `config.toml [keys]` > defaults ctrl+r,
-ctrl+f, f2, ctrl+x, ctrl+l, ctrl+g, alt+u; core `settings::EffectiveSettings::keys`). **[dev]** `user_only` defaults
+alt+r, f2, ctrl+x, ctrl+l, ctrl+g, alt+u; core `settings::EffectiveSettings::keys`). **[dev]** Fork defaults to
+`alt+r`, next to Resume: upstream's `ctrl+f` searches within the conversation. **[dev]** `user_only` defaults
 to `alt+u`: upstream's `ctrl+v` is paste in the search field and reserved below (a `config.toml` that sets `ctrl+v`
 keeps Alt+U, with the usual debug-log line). Registration order rename, user only, all kinds, refresh, fork, resume,
 delete (later wins): the TUI check order delete > resume > fork > refresh > all kinds > user only > rename (C-028).
@@ -1970,6 +1988,10 @@ Validation and warnings (Settings → Keys, also applied at startup):
   (`"<c>": a plain character can't be typed in the search field`), `ctrl+t` (`ctrl+t disables the Lexical/Semantic
   shortcut`), duplicates among the seven (`<a> and <b> share <key>; <winner> wins` using TUI priority), shadowing a
   static binding in the same context (`<key> replaces "<label>" in the conversation list/viewer`).
+* An action on the key of the Within search (an old configuration with `fork = "ctrl+f"`) wins in the list and the
+  transcript, as every user binding does; the search keeps the key elsewhere. Besides the warning above, the main
+  window says so in a sticky toast after its first frame (`keymap::within_key_conflict`,
+  `startup::show_key_conflict`), once per conflict (state.json `key_conflict_shown`).
 * `ctrl+c`, `ctrl+v`, `ctrl+a`, `ctrl+z`, `ctrl+y`, `ctrl+w` are rejected with `<key> is reserved for clipboard and
   editing` **[FLAG: TUI allowed them; in the GUI they would break copy/paste/word delete in inputs]**.
 
@@ -1982,7 +2004,7 @@ pub const CTX_LIST_INPUT: &str = "ConversationList > Input";
 pub const CTX_VIEWER_KEYS: &str = "Viewer && !Input";
 pub const CTX_DEEP_RESULTS: &str = "DeepResults";                    // (as built)
 pub const CTX_AGENT_ROWS: &str = "AgentRows";                        // (as built)
-// … plus CTX_VIEWER, CTX_VIEWER_INPUT, CTX_WORKSPACE(_INPUT), CTX_SINGLE_FILE, CTX_DEEP(_KEYS/_INPUT),
+// … plus CTX_VIEWER, CTX_WORKSPACE(_INPUT), CTX_SINGLE_FILE(_INPUT), CTX_DEEP(_KEYS/_INPUT),
 //   CTX_AGENT(_KEYS/_INPUT), CTX_CONFIRM, CTX_RENAME_INPUT, CTX_EXPORT_MENU, CTX_INPUT, USER_BINDING_CONTEXTS
 pub fn install_all(cx: &mut App);                                  // static + input editing + user (AppState.settings.keys)
 pub fn static_bindings() -> Vec<KeyBinding>;                       // §8.3 + §8.4 tables, platform-filtered
@@ -1990,7 +2012,7 @@ pub fn user_bindings(keys: &KeyBindings) -> Result<Vec<KeyBinding>, String>;  //
 pub fn install_user_bindings(cx: &mut App, keys: &KeyBindings) -> Result<(), String>;
    // validate first; then (inside cx.defer): kept = cx.key_bindings() minus exactly the bindings recorded in the
    // `UserBindingSet` global at the last install (same keystrokes + predicate + action) and minus the conditional
-   // static rows (ToggleSearchMode ctrl-t, list ctrl-f MoveRight); clear_key_bindings(); bind_keys(kept);
+   // static row (ToggleSearchMode ctrl-t); clear_key_bindings(); bind_keys(kept);
    // re-add the conditional rows per the new keys; bind_keys(user); record the new UserBindingSet;
    // menus::rebuild(cx); palette::rebuild(cx); cx.refresh_windows()
 pub fn binding_labels(action: &dyn Action, context: &str, cx: &App) -> Vec<SharedString>;
@@ -2006,7 +2028,7 @@ pub fn help_keys_for(row: &HelpRow, single_file: bool, cx: &App) -> SharedString
 pub fn help_row_visible(row: &HelpRow, single_file: bool, cx: &App) -> bool;
 // validation (as built): sanitize_keys(&KeyBindings) -> (KeyBindings, KeyValidation) keeps the default for a
 // rejected/reserved key (debug-log lines at startup); validate_keys(&KeysConfig), validate_bindings(&KeyBindings);
-// install_user_bindings validates again on live rebinding; conditional_bindings(keys) = the ctrl-t / ctrl-f rows.
+// install_user_bindings validates again on live rebinding; conditional_bindings(keys) = the ctrl-t row.
 ```
 Static rows such as `f5 → Refresh` are never removed by a rebinding (C-034). Never pass user strings to
 `KeyBinding::new` (panics); `KeyChord::gpui_keystroke()` already produces GPUI syntax.
@@ -2034,9 +2056,10 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     mode; accent/bold, upstream's `^V·you only`; never dropped), `Ctrl+T lex|sem`
     (only when ToggleSearchMode is bound; active value accent/bold), `F1 help`; picker mode puts `Esc cancel` first.
     Semantic activity or the refresh indicator replaces the hints (TUI parity).
-  * Viewer status (priority order, search inactive): `/ search`, `e export`, `y yank`, Resume `resume`, Fork `fork`,
-    Delete `del`, `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. Search active with
-    matches: `n next`, `N prev`, `<i>/<n>`, `Esc clear`.
+  * Viewer status (priority order, search inactive): `Ctrl+F search`, `e export`, `y yank`, Resume `resume`, Fork `fork`,
+    Delete `del`, `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. A Within
+    search with matches: `F3 next`, `Shift+F3 prev`, `<i>/<n>` (`<n> matches` before the first step), `Esc clear`; in a narrow
+    pane first the previous, then the clear hint goes.
 * The Shortcuts dialog lists `help_rows()` grouped by section; keys = `binding_labels(...)` joined with ` / `,
   falling back to `fallback_keys` when no binding is found (typing keys handled by Input). Row labels are the TUI
   help texts:
@@ -2049,31 +2072,32 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     search (TUI: Quit —
     PD6); plus GUI rows `Ctrl+E` End of line, `Alt+B / Alt+F` Word left/right, `Shift+F10` Row menu.
   * **Viewer** (TUI order): `j / ↓` Scroll down; `k / ↑` Scroll up; `J / ]` Next message; `K / [` Previous message;
-    `d / Ctrl+D` Half page down; `u / Ctrl+U` Half page up; `g / Home` Jump to top; `G / End` Jump to bottom; `/`
-    Search; `n / N` Next / prev match; `t` Cycle tools: off/sum/calls/trunc/full (TUI text, d0aca95, a60dfe9); `T`
+    `d / Ctrl+D` Half page down; `u / Ctrl+U` Half page up; `g / Home` Jump to top; `G / End` Jump to bottom; `t` Cycle tools: off/sum/calls/trunc/full (TUI text, d0aca95, a60dfe9); `T`
     Toggle thinking; `i` Toggle timing; `e` Export to file; `y` Copy to clipboard / message; `p` Show file path; `Y` Copy path; `I` Copy
     session ID; Subagents and forks (`s`); Open parent conversation (`P`); Resume; Fork resume; Delete; `q / Esc` Back (upstream 3c2ffeb; single-file: `Close`); plus GUI rows `x`
     Expand/collapse tool output, `o` Outline, `Ctrl+C` Copy selection.
   * **Agent panel**, **Deep search**, **Global** (Quit, Command palette, Settings, Keyboard shortcuts, Open JSONL
     file, Choose workspace, Focus conversations / deep search / viewer, Next/previous region (F6), Focus viewer mode,
-    Refresh, Debug log), **Dialogs** (confirm `Y/N`, export `1-4`, `j/k`).
+    Refresh, Search within conversation (`Ctrl+F / Ctrl+Shift+I`), Next / prev match (`F3 / Shift+F3`), Debug log),
+    **Dialogs** (confirm `Y/N`, export `1-4`, `j/k`).
 
 ### 8.8 Conflicts and how they are resolved
 
 | Conflict | Resolution |
 |---|---|
-| `ctrl-x` Delete vs Input Cut (consumed even with no selection) | `ConversationList > Input` duplicate (verified GK-INFRA §8.4). In the viewer find input, Cut wins. |
-| `ctrl-f` Fork vs Input Search | No conflict for a non-searchable Input (spike-list); Fork duplicate registered; when Fork is rebound, `ctrl-f` = MoveRight in the list search. |
+| `ctrl-x` Delete vs Input Cut (consumed even with no selection) | `ConversationList > Input` duplicate (verified GK-INFRA §8.4). In the agent panel's inputs, Cut wins. |
+| `secondary-f` Search within vs Input Search | `Workspace > Input` / `SingleFileWindow > Input` duplicates registered after gpui-kit → win. The agent text view (a searchable `Textarea`) gives the key up too; dialogs are outside the window contexts, so their text views keep their own search. |
+| `ctrl-f` in `[keys]` | The user binding wins in the list and the transcript; reported (§8.5). |
 | `home`/`end` rows vs Input caret | `ConversationList > Input` duplicates; caret via `ctrl-home/end`. |
 | `enter` Open vs Input PressEnter (emits and propagates) | bind `enter` → OpenConversation; ignore `PressEnter` in the list. |
 | `enter` vs Dialog `enter → Confirm` in destructive confirms | `Confirm` content context binds `enter` → `ConfirmEnterIgnored` (deeper). |
 | `tab` ToggleScope vs Root focus cycling | `ConversationList` deeper → wins; without a workspace the handler propagates. F6 always moves regions. |
-| `escape` | Input propagates; ListPane ClearQuery; Viewer find uses deeper `Viewer > Input`; AgentPanel own context. |
+| `escape` | Input propagates; ListPane ClearQuery; AgentPanel own context. |
 | `ctrl-c` (TUI quit) | SmartCopy / Input Copy; never quit (PD6). |
 | `ctrl-w` (TUI delete word) vs close window | `ctrl-w` = delete word in every Input (Win/Linux); CloseWindow only in `SingleFileWindow`. |
 | `ctrl-a` (TUI cursor home) | Select all on Windows/Linux (AD2); macOS keeps Input's emacs binding. |
 | `?` typed in the list query | `?` not bound in `ConversationList` → typed (LIST quirk 1 fix); help = F1. |
-| Plain letters / arrows in viewer vs find input | `Viewer && !Input`. |
+| Plain letters / arrows in viewer vs an input | `Viewer && !Input`. |
 | Viewer keys vs agent panel focus | AgentPanel is a sibling context; viewer bindings never see its focus (F21). |
 | `ctrl-d`/`ctrl-u` list vs viewer | different contexts; in the list ctrl-u is kill-to-start (TUI). |
 | `ctrl-t` user binding | ToggleSearchMode not registered (TUI rule). |
@@ -2103,7 +2127,7 @@ the `disabled` flags set (S-033). The
 tree is rebuilt — and every open AppMenuBar `reload()`ed — after theme changes, keymap changes and window
 activation (check marks reflect the active window's viewer, tracked in `ActivePane`).
 * **File**: Open JSONL file…, Show conversations, Choose workspace…, Clear workspace, Export…, Close window, Quit.
-* **Edit**: Copy, Find in conversation, Find in all conversations….
+* **Edit**: Copy, Select All, Search within conversation…, Next match, Previous match, Find in all conversations….
 * **View**: Conversations, Deep search, Viewer, Focus viewer, Tool display ▸ Off/Summary/Calls/Truncated/Full,
   Show thinking, Show timestamps, Search mode ▸ Lexical/Semantic, Scope ▸ All/Workspace, Sort ▸ Relevance/Newest
   first/Oldest first (fork; check mark on the order the rows are in, every item disabled in semantic mode: the tree
@@ -2207,7 +2231,7 @@ pub fn markdown(text: &str) -> Vec<Segment>;
 pub fn code_block(text: &str, lang: &str) -> Segment;          // fenced ```text for tool results
 pub fn tool_body(lines: &[ToolBodyLine], clip_cols: Option<usize>) -> Segment;  // diff_add / diff_remove / dimmed per line
 pub fn plain(text: &str, dimmed: bool, clip_cols: Option<usize>) -> Segment;    // subagent results
-// search.rs keeps core `text_match::NormalizedForm::new(&seg.text)` per segment, built lazily on the first search
+// search.rs keeps the texts and core `text_match::NormalizedForm::new(&seg.text)` per segment, built by the first search
 // (the search-normalized text plus a sparse offset map back to the segment text, as core DocSearchIndex)
 ```
 Rules (parity with `markdown/layout.rs` + TUI sink, V-033…V-046, V-099, V-100):
@@ -2325,31 +2349,43 @@ row), taken from the handle LRU (§9.7).
 * All caches cleared on theme change (ThemeKind is part of the key anyway) and on open; the previous document and
   items are dropped as soon as the new ones are installed.
 
-### 9.8 In-viewer search (search.rs)
-* State machine = core `view::ViewSearch<SegMatch>` (`start`, `set_query`, `commit`, `next_match`, `prev_match`,
-  `refresh`, `input_status`, `match_counter`) and `view::escape`. `SegMatch { item_ix, segment_ix, range, hidden:
-  Option<ToolOutputId> }`.
-* `/` → find bar visible (`Input` small, `cleanable`), focus it; `ViewSearch::start` (V-072).
-* Every query change: `set_query(q, find)` where `find` = core `ViewSearchQuery::parse(q)` matched with
-  `match_ranges_in` over the items' lazy normalized forms (visible text) plus, for collapsed tool outputs, over their
-  full text taken from the model on demand (`DocToolResult::text`, the full body lines, the subagent text) →
-  `hidden: Some(id)`. The rules are the list's keyword rules (upstream d2c0f07): any query word matches at word
-  starts, normalized and case-folded (`istanbul` finds `İstanbul`, `strasse` finds `Straße`; anywhere for CJK
-  queries; `ired` does not match inside `fired`), quoted and `_` literals match exactly (smart case), and words joined
-  by separators on one line (`needle_token` for `needle token`) form one range. Match ranges are counted (AD7). The
-  first match is revealed and its message focused (`MessageNav::focus`, V-073).
-* Reveal: if `hidden` → toggle that output expanded (anchored rebuild, then `refresh` recomputes matches) — PD7
-  auto-expand; then `scroll_to(ListOffset{item_ix, 0})`; on the next frame SelText reports the match y;
-  `scroll_by(y - viewport_top - 3 * line)` so the match sits a few lines from the top (exact, two frames). Only
-  scroll if the match is outside the viewport (n/N parity).
-* Enter → `commit` (Active if matches else Off); focus returns to `viewer_focus`; a query with text and no matches
-  shows the info toast `No matches for /<query>` (the find bar closes, so its `(no matches)` suffix is gone; upstream
-  d2c0f07's status line). Esc in the find input → `escape`.
-* `n`/`N` (or F3/Shift+F3) in Active: `next_match`/`prev_match` (wrap), reveal, focus message.
-* Rebuilds keep Active matches: `refresh` (V-076).
-* Find bar text: `/` + query + `input_status()`; status bar in Active shows `n next  N prev  <i>/<n>  Esc clear`.
-* Throughput target: ≤ 10 ms for 2,000 matches on 3k messages; first search on a 10k-message transcript ≤ 60 ms
-  including the lazy index build.
+### 9.8 Search within the conversation (search.rs, find.rs)
+The Lexical and Exact modes of the agent panel's Within tab. They replaced upstream's `/` find bar (core
+`view::ViewSearch` stays core's, unused by the GUI).
+* **Engine** (`search.rs`, gpui-free): `FindIndex` = every text the viewer can show of the open transcript (the items of
+  a build with tools in full and thinking on) with its normalized form, grouped by message (the entries of one agent
+  message `mN`; an entry that is none, such as inherited history, by itself). So the search does not depend on the
+  display toggles, reads no file, has no result or length limit, and finds what the transcript highlights. It misses
+  what the viewer never draws: labels, timestamps, generated tool summaries, a subagent's thinking.
+* **Matching** (AD7): `ViewSearchQuery::parse` (Lexical) or `::exact` (Exact, one phrase) with `match_ranges_in`: words
+  match at word starts, normalized and case-folded (`istanbul` finds `İstanbul`, `strasse` finds `Straße`; anywhere for
+  CJK queries; `ired` does not match inside `fired`), quoted and `_` literals match exactly (smart case), words joined
+  by separators on one line (`needle_token` for `needle token`) form one range. Lexical finds a message when **every**
+  word and literal matches somewhere in it (`ViewSearchQuery::mark_terms`); each range is a match and is highlighted.
+  Words in messages that lack another word of the query are not.
+* **Order**: Oldest / Newest first follow the transcript. Relevance: messages with the whole query in one match first,
+  then dialogue before tools before thinking, then matches against the message's length. All matches are sorted; nothing
+  is cut.
+* **Identity**: a match is `MatchRef { block, nth }`; blocks are the items' stable `ItemKey`s, so it survives rebuilds.
+  `search::locate` maps the matches to the installed items: `At { item, segment, range }`, `Hidden` (in the hidden lines
+  of a collapsed output) or `Absent` (the toggles hide its block).
+* **Flow** (`find.rs`): the query's change → `AgentPanelEvent::Find` → a background task builds the index once per
+  conversation (`IndexSlot`, dropped on open), searches and locates; a newer query cancels it; the old highlights stay
+  until the new ones are there → `AgentPanel::set_found` orders the rows. A rebuild carries the results
+  (`BuildJob::Rebuild::found`) and installs the matches' new places with its items.
+* **Going to a match** (F3 / Shift+F3, the buttons, Enter in the query, a click on a row; all wrap; a click and Enter on
+  a row also focus the transcript, the others leave the focus where it is): focus its message (`MessageNav::focus`),
+  `scroll_to` its item if it is not in view, then exactly (SelText reports the match's y; a few lines from the top).
+  `Hidden` → the output is expanded first (PD7). `Absent` → **this view** switches to show the content (tools at least
+  Truncated, thinking on; not remembered, as every reveal, §9.9), so no result leads nowhere.
+* **While typing** the transcript goes to the first result, in the order of the rows, whose content is shown right now
+  (expanding a collapsed output, as `/` did); it never changes the display toggles. If all are hidden it stays, the
+  counter reads `<n> matches`, and the first step shows the first one. A search that was not typed (another
+  conversation, the panel shown again) does not move the transcript either.
+* Closing the panel ends the highlights and keeps the query; Esc in the transcript clears it after leaving message
+  navigation, before leaving the viewer (V-077).
+* Targets: UI time ≤ 60 ms per search on a 10k-message transcript, the first one included (`viewer.search_ms`;
+  `viewer.search_background_ms` reports the background part).
 
 ### 9.8a List hit (hit.rs; upstream 411e227 list preview, L-109)
 * Upstream's TUI shows the selected search result in a third pane beside or below the list. The GUI's viewer already
@@ -2361,12 +2397,12 @@ row), taken from the handle LRU (§9.7).
   only without a match, 59195df): the line of
   the message sharing the most distinctive words (4+ characters, case-folded, at most 64) with the evidence (at least
   three, or all when fewer; within it the line sharing the most), else the first line matching the query
-  (`ViewSearchQuery::has_match`). The query's matches (`ViewSearchQuery::match_ranges`, the `/` search's rules) are
+  (`ViewSearchQuery::has_match`). The query's matches (`ViewSearchQuery::match_ranges`, the Within search's rules) are
   the overlay, emphasized by core `view::preview::match_ranges` (upstream 949ec4e) once per hit for the whole
   conversation (on the build worker or the re-find task, never per paint): the hit's message (the one holding the
   anchor line) has its matches of the whole query (`ViewSearchQuery::covers_all_terms`, every word and literal in
   the match) as the hit, or, when it has none, the matches on the anchor line; they are drawn with the solid
-  current-match style (`Emphasis::Hit`; fork: upstream and earlier builds used the fill of the `/` search's other
+  current-match style (`Emphasis::Hit`; fork: upstream and earlier builds used the fill of a search's other
   matches, too faint to find at a glance). Every other match is secondary, a soft accent wash
   (`Emphasis::Secondary`; upstream 6755b3b: `search_match_soft_bg`; the text keeps its color). Matches widen to the whole words
   they touch (`widen_to_words`, alphanumeric characters), so a prefix match on `tests` covers the word. Lines are
@@ -2389,7 +2425,7 @@ row), taken from the handle LRU (§9.7).
 * Deep search hits (fork): a hit row's reveal carries `RevealRequest::hit` (`RevealHit { hit: ListHit { query: the
   search's query, evidence: the row's snippet }, last_ordinal: the end of the hit's focus range }`,
   `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals the message as before
-  (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and a running `/` search) with
+  (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and covers a Within search) with
   the entries of the focus range as its scope (to the last record of the last message: `last_entry_for_agent_ordinal`) (`hit_scope`, passed to every `hit::find`: the build worker's and the
   re-find task's), finds it in the background and places it like the list's hit. Only lines of the scope may be the
   anchor, so an earlier message that matches just as well never takes it; matches elsewhere stay highlighted as
@@ -2397,8 +2433,9 @@ row), taken from the handle LRU (§9.7).
   (typed away, or ✕, which clears it the same way) emits `DeepSearchEvent::QueryCleared`; the workspace calls
   `ViewerPane::clear_reveal_hit`, which drops the highlights of a hit a reveal brought (`hit_from_reveal`) and leaves
   a list hit and the viewport alone.
-* The hit's overlay and the `/` search's are never drawn together (one overlay of disjoint matches per segment,
-  §9.4): `/` drops the hit, a new hit ends a running search.
+* The hit's overlay and the Within search's are never drawn together (one overlay of disjoint matches per segment,
+  §9.4): typing a search, stepping to a match or Ctrl+F with a query still in the Within tab drops the hit; a new hit
+  covers the search until then.
 * Hidden tool output is neither searched nor expanded (upstream renders the preview with nothing expanded); an
   unreadable file shows the viewer's `Failed to open` view (upstream's pane: `Cannot preview`).
 
@@ -2456,7 +2493,7 @@ row), taken from the handle LRU (§9.7).
   `s` or [Esc] Cancel closes (upstream's `Children` dialog).
 * Toolbar (toolbar.rs): segmented `Off | Summary | Calls | Truncated | Full` (SetTools*; built with the View menu items
   from one table, `TOOL_DISPLAY_MODES`), toggles `Thinking`, `Timing`
-  (`.selected(bool)`), spacer, find bar (when active), `Outline`, `Resume`, `Fork`, `⋯` dropdown (Export…, Copy to
+  (`.selected(bool)`), spacer, `Outline`, `Resume`, `Fork`, `⋯` dropdown (Export…, Copy to
   clipboard ▸, Copy message, Copy path, Copy session ID, Copy header session ID, Show file path, Reveal in file
   manager, Rename…, Search within conversation…, Read range…, Delete…). Single-file: no Resume/Fork/Rename/Delete;
   unknown-source targets: those items disabled with tooltip `Unknown conversation type`; items the conversation's
@@ -2913,7 +2950,8 @@ of another name that starts with a Copilot `session.start` (a raw JSONL export),
 `Ok(None)` → stem-only header and the D1 error state
 `<file> contains no conversation messages`; `Err` → header stem
 + error), target `ConversationTarget::from_parsed_file`. The agent panel asks the agent worker for
-`conversation_key_for_path` (K8) and is disabled with the D-035 text when `None`. Esc/q → `window.remove_window()`;
+`conversation_key_for_path` (K8); with `None`, Outline and Read show the D-035 text and Within searches in the
+Lexical and Exact modes. Esc/q → `window.remove_window()`;
 the app quits when no windows remain.
 
 ### 11.13 Picker mode and Ctrl+O
@@ -2924,9 +2962,9 @@ the app quits when no windows remain.
    `Nothing to print to …` and stay open.
 3. Picker Resume → §11.10 steps 2–5 (copy confirmation still required); then Unix + TTY on stdin and stdout →
    `services.exec_in_current_terminal(&spec)` after closing windows; else step 6 then quit 0. The same path serves
-   Resume (Ctrl+R) and Fork resume (Ctrl+F) in every picker mode (`--show-path`, `--show-id`, `--resume`; fix round,
+   Resume (Ctrl+R) and Fork resume (Alt+R) in every picker mode (`--show-path`, `--show-id`, `--resume`; fix round,
    A-001): upstream's picker returns after a resume, so the process quits with no stdout after a successful launch,
-   and a failed launch keeps the picker open. Under `--resume` the fork flag is the key pressed (Ctrl+R / Ctrl+F),
+   and a failed launch keeps the picker open. Under `--resume` the fork flag is the key pressed (Ctrl+R / Alt+R),
    not `--fork-session`.
 4. No picker → PD5 "Print and exit": `services.stdout_kind()`: Redirected → print; Terminal → confirmation first;
    None → toast. Text = `generate_export(Ledger, settings options)` or `plain_display(transcript, options)` with
@@ -2958,15 +2996,18 @@ the app quits when no windows remain.
    RevealRequest { path, full_ref, AgentOrdinal { ordinal: focus.start, hint: from options } } }`.
 6. Agent panel (Outline / Within / Read): every result set stores `{ target, full_ref, generation }` captured when it
    ran. The viewer's conversation ref = `conversation_key_for_path(env, config, viewer path)` (K8, on the agent
-   worker) → `key.conversation_ref().full_ref()`; `None` → panel disabled (D-035).
+   worker) → `key.conversation_ref().full_ref()`; `None` → no Outline, Read, Semantic or Hybrid (D-035).
    * Outline: `AgentOutlineArgs { conversation: full_ref, output: flags }`; re-runs automatically when the viewer
      target changes while the Outline tab is visible.
-   * Within: `AgentWithinArgs { conversation: viewer full_ref, query, top, budget/no_budget, search_mode }`.
+   * Within, Semantic and Hybrid (Enter / Search): `AgentWithinArgs { conversation: viewer full_ref, query, top,
+     budget/no_budget, search_mode }`. The Top best passages are the result, as every passage has some similarity to a
+     query; the sort order arranges those. Lexical and Exact do not use the agent (§9.8); its text output, a row's
+     anchors and its records come from an `agent within` run on demand (`AgentPanel::run_companion`).
    * Read: `AgentReadArgs { refs: parsed from the Refs field (split on whitespace/commas; default = viewer full ref),
      anchor, focus, lines | match_query + context, output }`.
    * Visibility toggles: `AgentOutputFlags` flags OR the `[agent] tools/tool_results/thinking/subagents` booleans
      (core ORs them); config-true flags render on and disabled with tooltip `Enabled by [agent] <key> in config`.
-   * On `TargetChanged`, Within/Read sets for another conversation show the stale banner; their rows still reveal in
+   * On `TargetChanged`, agent sets of Within and Read for another conversation show the stale banner; their rows still reveal in
      **their own** conversation (`AgentPanelEvent::Reveal { target: set.target, … }` → Workspace opens it first,
      §7.2). Never `viewer.reveal` on a different conversation.
 
@@ -3141,8 +3182,8 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Viewer | open failed | Empty error + [Retry] [Show debug log] | `Failed to open: <err>` | (TUI) |
 | Viewer | no visible rows | Empty + [Show thinking] [Show tools in full] | `This conversation has no visible messages` | blank viewer |
 | Viewer | truncated output | indicator row | `(N more lines…)` | `(N more lines...)` |
-| Viewer find bar | typing | label | `/<query>` + ` (no matches)` / ` (<i>/<n>)` | `ViewSearch::input_status` (verbatim) |
-| Toast I | Enter in the find bar with a query that has text and no matches (d2c0f07) | | `No matches for /<query>` | `ViewSearch::commit` (upstream status line, verbatim) |
+| Within tab | searching | label by the previous / next buttons | `<n> matches`, `<i>/<n>` once at a match, `No matches`; `<n> results` in the semantic modes | — |
+| Within tab | file outside the history roots | tooltip of the disabled Semantic and Hybrid | `Only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders` | — |
 | Toast | viewer copy/export | | `Path copied to clipboard`, `Session ID copied to clipboard`, `Message copied to clipboard`, `No text content in this message`, `Message not found`, `Copied to clipboard`, `Exported to <full path>`, `Failed to read: <e>`, `Failed to write: <e>` | core `export` constants (verbatim) |
 | Toast I | partial selection copy | | `Copied the visible part of the selection. Use Y, y or Export to copy more.` / `Nothing copied: the selection scrolled out of view.` | — |
 | Toast I | `p` | + [Copy] [Reveal] | `<full path>` | (TUI shows the path) |
@@ -3151,7 +3192,8 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Toast I | resume/fork ok | | `Opened "<title>" in <launcher>` + `<command>` | — |
 | Toast W | resume plan warnings | | core `ResumePlan::warnings` lines (e.g. `Session directory <dir> does not exist`) | core |
 | Single-file | bad path / empty | error view | `File not found: <p>` / `Not a file: <p>` / `<file> contains no conversation messages` | (TUI) / core D1 |
-| Agent panel | file outside the history roots | panel body | `Outline, Within and Read work only for conversations inside the Claude, Pi or OMP history folders.` | — |
+| Agent panel | Outline or Read, file outside the history roots | panel body | `Outline and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders.` | — |
+| Toast W | `[keys]` puts an action on the key of Search within conversation (once) | sticky | `[keys] <action> = "ctrl+f" is also the key of Search within conversation: …` | — |
 | Startup | config parse error | dialog per file | title `Couldn't read config.toml` / `Couldn't read gui.toml`; body = core `Configuration error: Failed to parse config file at '<path>': <err>` | (TUI exited with it) |
 | Startup | bad CLI args | stderr | `error: …` (core `LaunchArgsError`), exit 2; `Error: Invalid time range: …`, exit 1 | clap / upstream main |
 | Startup | `--workspace` missing dir | toast W | `Workspace not found: <DIR>` | — |
@@ -3270,7 +3312,7 @@ when no config key is set and restore_session is on) or `Default: <value>`; "App
 | Resume | Copilot command | `[resume.copilot] command` (fork, gui.toml only) | list editor | as the Claude Code command; precedence `[resume.copilot] command` > `[gui] copilot_path` > `copilot` on `PATH` | next resume |
 | Resume | Copilot default arguments | `[resume.copilot] default_args` (fork, gui.toml only) | list editor | Copilot only, before `--resume=<id>`; page note `One argument per line; passed to copilot before --resume, for example --allow-all-tools.` | next resume |
 | Agent | Scope | `[agent] scope` | global / local | | next run |
-| Agent | Mode | `[agent] mode` | lexical/semantic/exact/hybrid | | next run |
+| Agent | Mode | `[agent] mode` | lexical/semantic/exact/hybrid | Deep search and the headless `agent`; the Within tab remembers its own mode | next run |
 | Agent | Output budget (chars) | `[agent] output_chars` | NumberInput ≥ 1 | 6000 default | next run |
 | Agent | Top / Within top / Hits per conversation | `[agent] top` / `within_top` / `hits_per_conversation` | NumberInput ≥ 1 | 10 / 20 / 2 | next run |
 | Agent | Excluded projects (encoded dir names) | `[agent] exclude_projects` | list editor | e.g. `-Users-me-code-repo` | next run |
@@ -3289,13 +3331,15 @@ Path: `<home>/.local/state/claude-history-gui/state.json` (the directory of `env
   "single_file_window": { "kind": "windowed", "bounds": {"x":0,"y":0,"w":1000,"h":800} },
   "split": { "list_width_rem": 30.0, "deep_width_rem": 34.0, "agent_panel_width_rem": 22.0 },
   "list_collapsed": false,
-  "agent_panel": { "visible": false, "tab": "outline" },
+  "agent_panel": { "visible": false, "tab": "within" },
   "left_tab": "conversations",
   "deep_options_open": false,
   "workspace": "C:\\git\\proj",
   "recent_workspaces": ["C:\\git\\proj", "C:\\git\\api"],
   "search_mode": "lexical",
   "sort_order": "relevance",
+  "within_mode": "lexical",
+  "within_sort": "relevance",
   "view": { "tool_display": "summary", "show_thinking": false, "show_timing": false },
   "last_export_dir": "C:\\Users\\me\\Downloads"
 }
@@ -3304,8 +3348,9 @@ Restored values are clamped (window to current displays, widths to the ranges an
 false` → only `last_export_dir` and `recent_workspaces` are used. A version-1 file is read (its `time_filter_text` is
 ignored). `view.tool_display` is `off|summary|calls|truncated|full` (`off`: d0aca95, `calls`: a60dfe9); a value
 this build does not know reads as never remembered instead of making the file corrupt (a build before a60dfe9
-forgets a remembered `calls`). `sort_order` (fork) is `relevance|newest|oldest`, an unknown value likewise reads as
-never remembered.
+forgets a remembered `calls`). `sort_order` (fork) and `within_sort` are `relevance|newest|oldest`, `within_mode` is
+`lexical|exact|semantic|hybrid`; an unknown value likewise reads as never remembered. `key_conflict_shown` is the last
+key conflict notice shown (§8.5).
 
 ### 13.4 Data locations (core `env.rs`)
 | What | Location |
@@ -3661,7 +3706,7 @@ precondition (no O(corpus) work on the UI thread: e.g. K1/K2/K3 paths are async,
   without embeddings, indexing keeps one core busy until they are embedded, also after a switch back to lexical.
 * **Viewer** (`perf-viewer.qa`, synthetic 10k messages with 20 tool outputs of 5,000 lines, opened in Full mode):
   first content ≤ 3.5 s after open; install ≤ 50 ms UI time; page-through avg ≤ 12 ms, p95 ≤ 20 ms; idle frame ≤ 3 ms;
-  toggle `t`/`T` ≤ 60 ms UI time; first search ≤ 60 ms; working set ≤ 400 MB, and within ±10% after opening 20
+  toggle `t`/`T` ≤ 60 ms UI time; search ≤ 60 ms UI time, the first one included (it runs in the background, §9.8); working set ≤ 400 MB, and within ±10% after opening 20
   conversations in a row (old documents released). 3k messages: page-through p95 ≤ 16 ms.
 * **As built (Phase C)**: the list targets that span panes (load end, refresh end, rename apply, delete removal,
   UUID paste) and the idle check are measured by `cross-pane.qa` on 20k rows around the whole update an operation ran

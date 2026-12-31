@@ -103,6 +103,21 @@ impl ModeChoice {
         ModeChoice::Hybrid,
     ];
 
+    /// The modes of the Within tab, which has no Default: it remembers its
+    /// mode, and starts with Lexical.
+    pub const WITHIN: [ModeChoice; 4] = [
+        ModeChoice::Lexical,
+        ModeChoice::Exact,
+        ModeChoice::Semantic,
+        ModeChoice::Hybrid,
+    ];
+
+    /// Whether the mode compares meanings (it needs the embedding model and a
+    /// conversation inside the history folders).
+    pub fn is_semantic(self) -> bool {
+        matches!(self, ModeChoice::Semantic | ModeChoice::Hybrid)
+    }
+
     pub fn mode(self) -> Option<SearchMode> {
         match self {
             ModeChoice::Default => None,
@@ -331,12 +346,23 @@ impl SearchForm {
 
 /// The Within tab's form: query, mode, top and budget (the conversation is
 /// the viewer's, never a field).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WithinForm {
     pub mode: ModeChoice,
     pub top: String,
     pub budget: String,
     pub no_budget: bool,
+}
+
+impl Default for WithinForm {
+    fn default() -> Self {
+        Self {
+            mode: ModeChoice::Lexical,
+            top: String::new(),
+            budget: String::new(),
+            no_budget: false,
+        }
+    }
 }
 
 impl WithinForm {

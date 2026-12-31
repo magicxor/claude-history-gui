@@ -38,6 +38,25 @@ fn body(f: &PanelFixture, cx: &TestAppContext, tab: AgentTab) -> Body {
     cx.read(|cx| f.panel.read(cx).results_of(tab).read(cx).body().clone())
 }
 
+/// The last message the panel asked to reveal.
+fn last_reveal(
+    events: &[AgentPanelEvent],
+) -> (
+    crate::model::ConversationTarget,
+    crate::model::RevealRequest,
+) {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentPanelEvent::Reveal { target, reveal, .. } => {
+                Some((target.clone(), reveal.clone()))
+            }
+            _ => None,
+        })
+        .expect("a Reveal event")
+}
+
 /// The viewer's ref (resolved by the worker).
 fn viewer_ref(f: &PanelFixture, cx: &TestAppContext) -> String {
     f.probe(cx, "agent.ref")
@@ -86,7 +105,11 @@ fn results_belong_to_their_conversation(cx: &mut TestAppContext) {
     assert_eq!(f.probe(cx, "agent.set"), "Token refresh retry");
     let events = f.record(cx);
 
-    // Within for A.
+    // Within for A (an agent search: a live one always follows the viewer).
+    install_agent_embedder(cx);
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_mode(ModeChoice::Hybrid, cx)
+    });
     f.with(cx, |panel, window, cx| {
         panel.show_tab(AgentTab::Within, window, cx)
     });
@@ -121,9 +144,7 @@ fn results_belong_to_their_conversation(cx: &mut TestAppContext) {
     // Clicking a row reveals in A, never in the viewer's conversation.
     let results = f.results(cx, AgentTab::Within);
     results.update(cx, |results, cx| results.open_index(0, false, None, cx));
-    let Some(AgentPanelEvent::Reveal { target, reveal }) = events.borrow().last().cloned() else {
-        panic!("a Reveal event");
-    };
+    let (target, reveal) = last_reveal(&events.borrow());
     assert_eq!(target.path, corpus.retry);
     assert_eq!(reveal.path, corpus.retry);
     // The workspace opened A (the viewer follows the reveal).
@@ -140,15 +161,20 @@ fn results_belong_to_their_conversation(cx: &mut TestAppContext) {
     );
 }
 
-/// D-019: Within has no conversation field; its target line and `No hits`
-/// appear even for 0 hits; the request names the viewer's ref; a small
-/// budget cuts the text.
+/// D-019: Within has no conversation field; the target line and `No hits` of
+/// its agent searches appear even for 0 hits; the request names the viewer's
+/// ref; a small budget cuts the text.
 #[gpui_kit::test]
 fn within_searches_the_viewers_conversation(cx: &mut TestAppContext) {
     let world = TestWorld::new();
     let corpus = agent_corpus(&world);
     let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Within);
-    set_text(&f, cx, |panel| panel.within.query.clone(), "zzz");
+    install_agent_embedder(cx);
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_mode(ModeChoice::Hybrid, cx)
+    });
+    // Quoted: every passage has some similarity to a word.
+    set_text(&f, cx, |panel| panel.within.query.clone(), "\"zzz\"");
     f.with(cx, |panel, _, cx| panel.run_within(cx));
     f.wait_idle(cx);
     let Body::Search(model) = body(&f, cx, AgentTab::Within) else {
@@ -521,10 +547,10 @@ fn config_forced_flags_are_on_and_disabled(cx: &mut TestAppContext) {
     f.render(cx);
 }
 
-/// D-035: a file outside the history roots has no key: the panel says so; an
-/// in-root file works.
+/// D-035: a file outside the history roots has no key: Outline and Read say
+/// so; an in-root file works.
 #[gpui_kit::test]
-fn a_file_outside_the_roots_disables_the_panel(cx: &mut TestAppContext) {
+fn a_file_outside_the_roots_has_no_outline(cx: &mut TestAppContext) {
     let world = TestWorld::new();
     let corpus = agent_corpus(&world);
     let outside = copy_outside_roots(&world, &corpus.retry);
@@ -556,7 +582,7 @@ fn a_file_outside_the_roots_disables_the_panel(cx: &mut TestAppContext) {
     render(cx, handle);
     assert_eq!(
         OUT_OF_ROOT_TEXT,
-        "Outline, Within and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders."
+        "Outline and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders."
     );
 
     // The original file inside the roots works.
@@ -709,9 +735,7 @@ fn the_panel_has_its_own_key_context(cx: &mut TestAppContext) {
     // Enter reveals the selected message (and focuses the viewer).
     let events = f.record(cx);
     cx.simulate_keystrokes(f.handle, "enter");
-    let Some(AgentPanelEvent::Reveal { target, reveal }) = events.borrow().last().cloned() else {
-        panic!("a Reveal event");
-    };
+    let (target, reveal) = last_reveal(&events.borrow());
     assert_eq!(target.path, corpus.retry);
     assert!(matches!(
         reveal.kind,

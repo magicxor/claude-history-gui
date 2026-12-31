@@ -3,12 +3,14 @@
 //! * `models` — P: the view models built from real core responses;
 //! * `worker_t` — the agent worker (slots, cancellation, the semantic gate);
 //! * `search_g` — G: the Deep search tab in the main window;
-//! * `panel_g` — G: the agent panel (Outline / Within / Read).
+//! * `panel_g` — G: the agent panel (Outline / Within / Read);
+//! * `within_g` — G: the Within tab's searches of the transcript.
 
 mod models;
 mod panel_g;
 mod review_g;
 mod search_g;
+mod within_g;
 mod worker_t;
 
 use std::cell::RefCell;
@@ -240,9 +242,12 @@ impl PanelFixture {
                 matches!(
                     panel.key_state(),
                     crate::deep_search::panel::KeyState::Pending(_)
-                ) || [AgentTab::Outline, AgentTab::Within, AgentTab::Read]
-                    .into_iter()
-                    .any(|tab| panel.results_of(tab).read(cx).is_running())
+                ) || panel.is_busy()
+                    || self.ws.read(cx).viewer().read(cx).is_finding()
+                    || self.ws.read(cx).viewer().read(cx).is_loading()
+                    || AgentTab::ALL
+                        .into_iter()
+                        .any(|tab| panel.results_of(tab).read(cx).is_running())
             });
             if !busy {
                 return;

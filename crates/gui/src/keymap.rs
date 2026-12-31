@@ -12,11 +12,12 @@
 //!    clipboard/editing keys, §8.5) keeps the default and is reported in the
 //!    debug log, like every warning.
 //!
-//! Two static rows are conditional on the user bindings and re-evaluated by
+//! One static row is conditional on the user bindings and re-evaluated by
 //! [`install_user_bindings`]: `ctrl-t` ToggleSearchMode (not registered when an
-//! action is bound to Ctrl+T, C-029) and the list search's `ctrl-f` MoveRight
-//! (only while Fork is not on Ctrl+F). Static rows such as `f5 → Refresh` are
-//! never removed by a rebinding (C-034). User strings reach `KeyBinding::new`
+//! action is bound to Ctrl+T, C-029). Static rows such as `f5 → Refresh` are
+//! never removed by a rebinding (C-034). A user binding on `secondary-f` wins
+//! over the Within search in the list and the transcript and is reported
+//! ([`within_key_conflict`]). User strings reach `KeyBinding::new`
 //! (it panics on text it cannot parse) only through [`binding`], which parses
 //! them first; `KeyChord::gpui_keystroke` produces GPUI syntax.
 //!
@@ -55,14 +56,13 @@ pub const CTX_LIST_KEYS: &str = "ConversationList && !ListToolbar";
 pub const CTX_LIST_TOOLBAR: &str = "ListToolbar";
 /// The list's search input (beats the Input's own bindings).
 pub const CTX_LIST_INPUT: &str = "ConversationList > Input";
-/// Viewer keys that must not fire while typing in the find input.
+/// The transcript's own keys.
 pub const CTX_VIEWER_KEYS: &str = "Viewer && !Input";
-/// The viewer's find input.
-pub const CTX_VIEWER_INPUT: &str = "Viewer > Input";
 pub const CTX_VIEWER: &str = "Viewer";
 pub const CTX_WORKSPACE: &str = "Workspace";
 pub const CTX_WORKSPACE_INPUT: &str = "Workspace > Input";
 pub const CTX_SINGLE_FILE: &str = "SingleFileWindow";
+pub const CTX_SINGLE_FILE_INPUT: &str = "SingleFileWindow > Input";
 pub const CTX_DEEP: &str = "DeepSearch";
 pub const CTX_DEEP_KEYS: &str = "DeepSearch && !Input";
 pub const CTX_DEEP_INPUT: &str = "DeepSearch > Input";
@@ -200,7 +200,7 @@ fn rows<A: Action + Clone>(out: &mut Vec<KeyBinding>, keys: &[&str], action: A, 
 }
 
 /// The static table (§8.3) followed by the input-editing table (§8.4),
-/// platform-filtered, without the two conditional rows (see [`conditional_bindings`]).
+/// platform-filtered, without the conditional row (see [`conditional_bindings`]).
 pub fn static_bindings() -> Vec<KeyBinding> {
     let mut b = Vec::with_capacity(200);
     let ws_sf = [CTX_WORKSPACE, CTX_SINGLE_FILE];
@@ -274,12 +274,25 @@ pub fn static_bindings() -> Vec<KeyBinding> {
     rows(&mut b, &["ctrl-o"], SelectAndExit, &[CTX_LIST_KEYS]);
     rows(&mut b, &["ctrl-s"], ShowSemanticDetails, &[CTX_WORKSPACE]);
     rows(&mut b, &["secondary-shift-r"], RevealInFileManager, &ws_sf);
+    // Ctrl+F is registered last, so the menus show it. Inputs bind it
+    // themselves (`Search`, which does nothing in a single line), so it has
+    // rows of its own there.
     rows(
         &mut b,
-        &["secondary-shift-i"],
+        &["secondary-shift-i", "secondary-f"],
         SearchWithinConversation,
-        &[CTX_WORKSPACE],
+        &ws_sf,
     );
+    rows(
+        &mut b,
+        &["secondary-f"],
+        SearchWithinConversation,
+        &[CTX_WORKSPACE_INPUT, CTX_SINGLE_FILE_INPUT],
+    );
+    // The steps through the Within results work wherever the focus is.
+    let (next, prev) = (NEXT_MATCH_KEY, PREV_MATCH_KEY);
+    rows(&mut b, &[next], NextMatch, &ws_sf);
+    rows(&mut b, &[prev], PrevMatch, &ws_sf);
     rows(&mut b, &["secondary-shift-m"], ReadRange, &[CTX_WORKSPACE]);
     rows(&mut b, &["secondary-shift-l"], ShowDebugLog, &ws_sf);
 
@@ -331,18 +344,6 @@ pub fn static_bindings() -> Vec<KeyBinding> {
     rows(&mut b, &["pageup"], ScrollPageUp, &vk);
     rows(&mut b, &["g", "home"], ScrollTop, &vk);
     rows(&mut b, &["shift-g", "end"], ScrollBottom, &vk);
-    rows(&mut b, &["/"], StartSearch, &vk);
-    rows(&mut b, &["n"], NextMatch, &vk);
-    rows(&mut b, &["shift-n"], PrevMatch, &vk);
-    if MAC {
-        rows(&mut b, &["cmd-g"], NextMatch, &[CTX_VIEWER]);
-        rows(&mut b, &["cmd-shift-g"], PrevMatch, &[CTX_VIEWER]);
-    } else {
-        rows(&mut b, &["f3"], NextMatch, &[CTX_VIEWER]);
-        rows(&mut b, &["shift-f3"], PrevMatch, &[CTX_VIEWER]);
-    }
-    rows(&mut b, &["enter"], CommitSearch, &[CTX_VIEWER_INPUT]);
-    rows(&mut b, &["escape"], CancelSearch, &[CTX_VIEWER_INPUT]);
     rows(&mut b, &["t"], CycleToolDisplay, &vk);
     rows(&mut b, &["shift-t"], ToggleThinking, &vk);
     rows(&mut b, &["i"], ToggleTiming, &vk);
@@ -425,7 +426,8 @@ pub fn input_editing_bindings() -> Vec<KeyBinding> {
         // Ctrl+W deletes a word in every input; it never closes a window (PD6).
         rows(&mut b, &["ctrl-w"], DeleteToPreviousWordStart, &[CTX_INPUT]);
     }
-    // List search: TUI emacs keys (ctrl-f MoveRight is conditional).
+    // List search: TUI emacs keys, without Ctrl+F (cursor right), which
+    // searches within the conversation.
     rows(&mut b, &["ctrl-e"], MoveEnd, &[CTX_LIST_INPUT]);
     rows(&mut b, &["ctrl-b"], MoveLeft, &[CTX_LIST_INPUT]);
     rows(&mut b, &["alt-b"], MoveToPreviousWord, &[CTX_LIST_INPUT]);
@@ -443,34 +445,23 @@ pub fn input_editing_bindings() -> Vec<KeyBinding> {
         DeleteToPreviousWordStart,
         &[CTX_LIST_INPUT],
     );
-    // Viewer find input.
-    rows(&mut b, &["ctrl-u"], FindClearQuery, &[CTX_VIEWER_INPUT]);
     // Rename input (ctrl-u RenameClear is in the static table).
     rows(&mut b, &["ctrl-e"], MoveEnd, &[CTX_RENAME_INPUT]);
     b
 }
 
-/// The static rows that depend on the user bindings: `ctrl-t` ToggleSearchMode
-/// unless an action is bound to Ctrl+T, and the list search's `ctrl-f`
-/// MoveRight while Fork is not on Ctrl+F.
+/// The static row that depends on the user bindings: `ctrl-t` ToggleSearchMode
+/// unless an action is bound to Ctrl+T.
 pub fn conditional_bindings(keys: &KeyBindings) -> Vec<KeyBinding> {
     let mut b = Vec::new();
     if !keys.conflicts_with_ctrl_t() {
         rows(&mut b, &["ctrl-t"], ToggleSearchMode, &[CTX_LIST_KEYS]);
     }
-    if keys.fork != KeyChord::ctrl('f') {
-        rows(&mut b, &["ctrl-f"], MoveRight, &[CTX_LIST_INPUT]);
-    }
     b
 }
 
 fn is_conditional_static(binding: &KeyBinding) -> bool {
-    let action = binding.action().as_any();
-    action.is::<ToggleSearchMode>()
-        || (action.is::<MoveRight>()
-            && binding
-                .predicate()
-                .is_some_and(|p| p.to_string().replace(' ', "") == CTX_LIST_INPUT.replace(' ', "")))
+    binding.action().as_any().is::<ToggleSearchMode>()
 }
 
 /// One user binding of `action` per context of [`USER_BINDING_CONTEXTS`].
@@ -814,8 +805,8 @@ const D: &str = "Workspace DeepSearch";
 const DI: &str = "Workspace DeepSearch Input";
 const DR: &str = "Workspace DeepSearch DeepResults";
 const G: &str = "Workspace";
-const NEXT_MATCH_ALIAS: &str = if MAC { "cmd-g" } else { "f3" };
-const PREV_MATCH_ALIAS: &str = if MAC { "cmd-shift-g" } else { "shift-f3" };
+const NEXT_MATCH_KEY: &str = if MAC { "cmd-g" } else { "f3" };
+const PREV_MATCH_KEY: &str = if MAC { "cmd-shift-g" } else { "shift-f3" };
 
 static HELP_ROWS: &[HelpRow] = &[
     // Conversation list (TUI order, then GUI rows).
@@ -1033,14 +1024,6 @@ static HELP_ROWS: &[HelpRow] = &[
         "Jump to bottom",
         "G / End"
     ),
-    help!(Viewer, [key!(StartSearch, "/")], V, "Search", "/"),
-    help!(
-        Viewer,
-        [key!(NextMatch, "n"), key!(PrevMatch, "shift-n")],
-        V,
-        "Next / prev match",
-        "n / N"
-    ),
     help!(
         Viewer,
         [key!(CycleToolDisplay, "t")],
@@ -1141,16 +1124,6 @@ static HELP_ROWS: &[HelpRow] = &[
     ),
     help!(
         Viewer,
-        [
-            key!(NextMatch, NEXT_MATCH_ALIAS),
-            key!(PrevMatch, PREV_MATCH_ALIAS)
-        ],
-        V,
-        "Next / prev match",
-        "F3 / Shift+F3"
-    ),
-    help!(
-        Viewer,
         [key!(ToggleOutputs, "x")],
         V,
         "Expand/collapse tool output",
@@ -1215,7 +1188,7 @@ static HELP_ROWS: &[HelpRow] = &[
         AgentPanel,
         [key!(RunDeepSearch, "enter")],
         AI,
-        "Run",
+        "Run / next match",
         "Enter"
     ),
     help!(
@@ -1396,13 +1369,25 @@ static HELP_ROWS: &[HelpRow] = &[
     ),
     help!(
         Global,
-        [key!(SearchWithinConversation, "secondary-shift-i")],
-        G,
+        [
+            key!(SearchWithinConversation, "secondary-f"),
+            key!(SearchWithinConversation, "secondary-shift-i")
+        ],
+        // Looked up in the transcript, where a user binding can take a key
+        // over.
+        V,
         "Search within conversation",
-        "Ctrl+Shift+I",
-        HelpWhen::Always,
-        HelpWindows::MainOnly,
-        None
+        "Ctrl+F / Ctrl+Shift+I"
+    ),
+    help!(
+        Global,
+        [
+            key!(NextMatch, NEXT_MATCH_KEY),
+            key!(PrevMatch, PREV_MATCH_KEY)
+        ],
+        V,
+        "Next / prev match",
+        "F3 / Shift+F3"
     ),
     help!(
         Global,
@@ -1690,6 +1675,29 @@ pub fn validate_bindings(keys: &KeyBindings) -> KeyValidation {
     validation
 }
 
+/// The notice of a `[keys]` action on the key of the Within search: the
+/// user's binding wins where user bindings apply, so the search key does not
+/// work there. `None` without such a conflict.
+pub fn within_key_conflict(keys: &KeyBindings) -> Option<String> {
+    let search = parse_keystroke("secondary-f").ok()?.unparse(HOST_OS);
+    // The binding registered last wins (§8.5).
+    let action = KeyAction::ALL
+        .into_iter()
+        .filter(|action| {
+            parse_keystroke(&chord_of(keys, *action).gpui_keystroke())
+                .is_ok_and(|key| key.unparse(HOST_OS) == search)
+        })
+        .min_by_key(|action| action.priority())?;
+    let chord = chord_of(keys, action).config_string();
+    Some(format!(
+        "[keys] {} = \"{chord}\" is also the key of Search within conversation: in the conversation \
+         list and the transcript it runs {}. Change it in Settings \u{2192} Keys to search with it \
+         there too.",
+        action.config_key(),
+        action.label()
+    ))
+}
+
 /// The chord bound to `action` in `keys`.
 pub fn chord_of(keys: &KeyBindings, action: KeyAction) -> KeyChord {
     match action {
@@ -1723,16 +1731,35 @@ mod tests {
     fn conditional_rows_follow_the_user_keys() {
         let defaults = KeyBindings::default();
         let rows = conditional_bindings(&defaults);
-        // Fork is on Ctrl+F by default: no MoveRight; ToggleSearchMode is there.
         assert_eq!(rows.len(), 1);
         assert!(rows[0].action().as_any().is::<ToggleSearchMode>());
 
         let mut keys = defaults;
         keys.fork = parse_key_binding("alt+f").unwrap();
         keys.refresh = parse_key_binding("ctrl+t").unwrap();
-        let rows = conditional_bindings(&keys);
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].action().as_any().is::<MoveRight>());
+        assert!(conditional_bindings(&keys).is_empty());
+    }
+
+    /// Fork (or any action) on the key of the Within search is reported.
+    #[test]
+    fn a_user_key_on_the_within_search_is_reported() {
+        let key = if MAC { "f2" } else { "ctrl+f" };
+        let mut keys = KeyBindings::default();
+        assert_eq!(within_key_conflict(&keys), None);
+        keys.fork = parse_key_binding(key).unwrap();
+        // A config chord has no Cmd, so macOS has no such conflict.
+        let notice = within_key_conflict(&keys);
+        assert_eq!(notice.is_some(), !MAC);
+        if !MAC {
+            assert!(notice.unwrap().contains("fork = \"ctrl+f\""));
+            assert!(
+                validate_bindings(&keys)
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("Search within conversation")),
+                "Settings -> Keys says so too"
+            );
+        }
     }
 
     #[test]

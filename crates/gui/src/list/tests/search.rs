@@ -2,14 +2,12 @@
 //! pointer (L-031…L-036, L-046, L-051…L-060, L-062, L-064…L-067, L-080,
 //! S-004…S-009, S-020, X-010, A-049, C-003).
 
-use claude_history_core::config::{KeyBindings, parse_key_binding};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::input::Position;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Focusable as _, ScrollDelta, TestAppContext, point, px};
 
 use crate::exit;
-use crate::keymap;
 use crate::list::ListPaneEvent;
 use crate::test_support::fixtures_list::{
     ListFixture, SessionSpec, listed_corpus, workspace_corpus,
@@ -428,7 +426,7 @@ fn loading_gates_the_modifying_actions(cx: &mut TestAppContext) {
     recording(cx).set_stdout_kind(crate::model::StdoutKind::Terminal);
     f.press(cx, "ctrl-x");
     f.press(cx, "ctrl-r");
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.press(cx, "ctrl-o");
     f.press(cx, "f2");
     cx.run_until_parked();
@@ -590,23 +588,43 @@ fn emacs_editing_keys_work_in_the_search_input(cx: &mut TestAppContext) {
     assert_eq!(cursor(&f, cx), 10);
 }
 
-/// L-060: with Fork rebound, Ctrl+F moves the caret right by one.
+/// Ctrl+F in the list search opens Within for the selected conversation, not
+/// a cursor move or a fork; with nothing selected, for the one the viewer
+/// shows.
 #[gpui_kit::test]
-fn ctrl_f_moves_right_when_fork_is_rebound(cx: &mut TestAppContext) {
+fn ctrl_f_in_the_list_searches_within_the_conversation(cx: &mut TestAppContext) {
     let world = corpus(4);
     let f = ListFixture::open_loaded(cx, &world, &[]);
-    cx.update(|cx| {
-        let keys = KeyBindings {
-            fork: parse_key_binding("alt+f").unwrap(),
-            ..KeyBindings::default()
-        };
-        keymap::install_user_bindings(cx, &keys).unwrap();
-    });
-    cx.run_until_parked();
-    f.type_text(cx, "foo bar baz");
-    put_caret(&f, cx, 2);
-    f.press(cx, "ctrl-f");
-    assert_eq!(cursor(&f, cx), 3);
+    let viewer = cx.read(|cx| f.ws.read(cx).viewer().clone());
+    let panel = cx.read(|cx| viewer.read(cx).agent_panel().clone());
+    let within = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(f.handle, |_, window, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.is_visible()
+                    && panel.tab() == crate::model::AgentTab::Within
+                    && panel.contains_focus(window, cx),
+                viewer.read(cx).target().map(|target| target.path.clone()),
+            )
+        })
+        .unwrap()
+    };
+    let selected = f
+        .read(cx, |list, _| list.selected_target())
+        .expect("a selected row")
+        .path;
+    f.press(cx, "secondary-f");
+    assert_eq!(within(cx), (true, Some(selected.clone())));
+
+    // No row matches: the open conversation.
+    panel.update(cx, |panel, cx| panel.hide(cx));
+    f.press(cx, "secondary-1");
+    f.type_text(cx, "zzz-no-such-text");
+    f.wait_idle(cx);
+    assert!(f.read(cx, |list, _| list.selected_target()).is_none());
+    f.press(cx, "secondary-f");
+    assert_eq!(within(cx), (true, Some(selected)));
 }
 
 /// L-031, L-046, C-003, L-044: `-L` starts with the workspace scope showing

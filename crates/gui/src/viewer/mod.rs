@@ -21,15 +21,17 @@
 //!   cancel; it propagates) focuses the transcript (§8.3).
 //!
 //! State machines are core's: `view::MessageNav` (J/K, focus mark),
-//! `view::ViewSearch<SegMatch>` (find bar, n/N), `view::escape` (Esc order),
 //! `capture_anchor_entry` / `find_entry_or_prev` (anchored rebuilds).
+//!
+//! The Within tab's Lexical and Exact searches run here, over the transcript
+//! shown ([`find`], [`search`], §9.8): highlights, F3 / Shift+F3, reveals.
 //!
 //! The list's search hit (upstream 411e227 list preview, [`hit`], §9.8a): a
 //! conversation opened from the list while it has a query is shown at the
 //! hit (its message focused, the query's matches highlighted); a new hit
 //! for the conversation shown re-anchors it without a rebuild. The hit's
-//! overlay and the `/` search's are never drawn together: the newer one
-//! replaces the other.
+//! overlay and the Within search's are never drawn together: a new hit
+//! covers the search until the user searches or steps on.
 //!
 //! Related conversations (upstream 3c2ffeb, [`family`]): the header's family
 //! line names the conversation's parent and counts its subagents and forks;
@@ -42,6 +44,7 @@
 
 pub mod code;
 pub mod family;
+mod find;
 pub mod header;
 pub mod hit;
 pub mod items;
@@ -69,13 +72,11 @@ use claude_history_core::browser::ListHit;
 use claude_history_core::export::ExportOptions;
 use claude_history_core::theme::ThemeKind;
 use claude_history_core::view::{
-    ConversationDocument, MessageNav, ToolDisplayMode, ToolOutputId, ViewEscape, ViewPrefs,
-    ViewSearch, ViewSearchMode, ViewerModel, capture_anchor_entry, escape as view_escape,
+    MessageNav, ToolDisplayMode, ToolOutputId, ViewPrefs, ViewerModel, capture_anchor_entry,
     find_entry_or_prev,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
@@ -104,10 +105,11 @@ use crate::services::services;
 use crate::theme_tokens;
 use crate::workspace::routing;
 
+use self::find::FindState;
 use self::hit::{HitAnchor, HitFound};
 use self::items::{BuildInfo, ItemId, ViewerItem};
 use self::lru::{HandleCache, TokenCache};
-use self::search::{MatchesByItem, SearchIndex, SegMatch};
+use self::search::{IndexSlot, MatchesByItem};
 use self::seltext::LinkHandler;
 use self::worker::{BuildJob, BuildResult, ParseCount, Recounter, ViewerWorker};
 use gpui_kit::AnyWindowHandle;
@@ -161,7 +163,6 @@ enum LoadStatus {
 /// An installed build.
 struct Loaded {
     model: ViewerModel,
-    doc: Arc<ConversationDocument>,
     items: Arc<Vec<ViewerItem>>,
     info: Arc<BuildInfo>,
     cols: usize,
@@ -182,8 +183,11 @@ struct Anchor {
 #[derive(Clone, Debug)]
 enum AfterRebuild {
     Nothing,
-    /// A hidden match was expanded: recompute and reveal the current match.
-    RevealCurrentMatch,
+    /// The current match's content was shown for it: reveal it (`rebuilds`
+    /// were made for that so far).
+    RevealFound {
+        rebuilds: usize,
+    },
     /// Reveal an entry (agent reveal with a visibility hint); with
     /// `place_hit`, then show the search hit found in it (§9.8a).
     RevealEntry {
@@ -215,7 +219,7 @@ struct RevealTarget {
 /// What was found for the list's search hit in the installed items.
 struct HitView {
     anchor: Option<HitAnchor>,
-    matches: Rc<MatchesByItem>,
+    matches: Arc<MatchesByItem>,
 }
 
 /// The list hit's placement in progress (upstream `ListPreview::
@@ -256,7 +260,10 @@ struct PerfProbe {
     build_ms: f64,
     open_to_content_ms: f64,
     toggle_ui_ms: f64,
+    /// UI time of the last search (request and results).
     last_search_ms: f64,
+    /// Background time of the last search.
+    search_background_ms: f64,
 }
 
 impl PerfProbe {
@@ -334,13 +341,10 @@ pub struct ViewerPane {
     /// messages with J/K; a click, a search hit or any other scroll keeps the
     /// focus (for `y` and the next step) but hides the bar.
     nav_marker: bool,
-    search: ViewSearch<SegMatch>,
-    search_index: Option<SearchIndex>,
-    matches_by_item: Rc<MatchesByItem>,
-    find_input: Entity<InputState>,
-    find_open: bool,
-    /// The next find-input change came from code (not typing).
-    find_programmatic: bool,
+    /// The Within tab's search of this conversation (§9.8).
+    find: Option<FindState>,
+    /// The search index of the conversation, built by its first search.
+    find_index: Arc<IndexSlot>,
     cols: usize,
     /// Content width in mono cells as last measured, and the whole pane's.
     measured_cols: usize,
@@ -361,7 +365,7 @@ pub struct ViewerPane {
     hit_scope: Option<RangeInclusive<usize>>,
     /// The list's search hit the conversation is shown at (upstream 411e227
     /// list preview, L-109): kept until another conversation opens without
-    /// one, the list's query is cleared or a `/` search starts.
+    /// one, the list's query is cleared or the user searches within it.
     list_hit: Option<ListHit>,
     /// What was found for `list_hit` in the installed items.
     hit_view: Option<HitView>,
@@ -424,8 +428,6 @@ impl ViewerPane {
         let viewer_focus = cx.focus_handle().tab_stop(true);
         let agent_panel = cx.new(|cx| AgentPanel::new(window, cx));
         let prefs = app_state(cx).view_defaults;
-        let find_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Find in conversation…"));
         let worker = ViewerWorker::new();
         let rem = window.rem_size();
         let list = ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW_PX))
@@ -443,7 +445,15 @@ impl ViewerPane {
             cx.on_focus_in(&viewer_focus, window, |_, window, cx| {
                 ActivePane::set(cx, window.window_handle(), PaneFocus::Viewer);
             }),
-            cx.subscribe_in(&find_input, window, Self::on_find_event),
+            cx.subscribe_in(&agent_panel, window, Self::on_panel_event),
+            // The focused element disappeared (the panel was closed): the
+            // main window's root restores the focus itself; a single-file
+            // window has only this pane.
+            cx.on_focus_lost(window, |this, window, cx| {
+                if this.mode == ViewerMode::SingleFile && !window.has_active_dialog(cx) {
+                    this.focus(window, cx);
+                }
+            }),
         ];
         Self {
             mode,
@@ -460,12 +470,8 @@ impl ViewerPane {
             list,
             nav: MessageNav::new(0),
             nav_marker: false,
-            search: ViewSearch::new(),
-            search_index: None,
-            matches_by_item: Rc::new(MatchesByItem::new()),
-            find_input,
-            find_open: false,
-            find_programmatic: false,
+            find: None,
+            find_index: Arc::default(),
             cols: DEFAULT_COLS,
             measured_cols: 0,
             pane_cells: 0,
@@ -537,7 +543,10 @@ impl ViewerPane {
             });
             cx.emit(ViewerPaneEvent::TargetChanged(Some(req.target)));
         } else {
-            if req.list_hit.is_some() && req.list_hit == self.list_hit {
+            if req.agent_tab == Some(AgentTab::Within) && self.find.is_some() {
+                // Back to the search within it (Ctrl+F in the list): its
+                // place stays.
+            } else if req.list_hit.is_some() && req.list_hit == self.list_hit {
                 // An explicit open of the hit already shown (Enter, a
                 // double-click): bring it back into view.
                 self.replace_hit(cx);
@@ -562,6 +571,7 @@ impl ViewerPane {
         self._build_task = Task::ready(());
         self.cancel_recount();
         self.pending = None;
+        self.conversation_changed();
         self.reset_view_state();
         self.loaded = None;
         self.list.reset(0);
@@ -803,11 +813,31 @@ impl ViewerPane {
         &self.agent_panel
     }
 
-    /// Show the agent panel on `tab` and focus it.
+    /// Show the agent panel on `tab` and focus it. A search the Within tab
+    /// still has replaces the list's hit (§9.8a).
     pub fn open_agent_panel(&mut self, tab: AgentTab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab == AgentTab::Within && self.agent_panel.read(cx).has_live_query(cx) {
+            self.forget_list_hit();
+        }
         self.agent_panel
             .update(cx, |panel, cx| panel.show_tab(tab, window, cx));
         cx.notify();
+    }
+
+    /// `o`: close the panel when it shows the outline, else show the outline
+    /// (V-097).
+    fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_outline(cx) {
+            self.agent_panel.update(cx, |panel, cx| panel.hide(cx));
+            self.focus(window, cx);
+        } else {
+            self.open_agent_panel(AgentTab::Outline, window, cx);
+        }
+    }
+
+    fn shows_outline(&self, cx: &App) -> bool {
+        let panel = self.agent_panel.read(cx);
+        panel.is_visible() && panel.tab() == AgentTab::Outline
     }
 
     /// Reveal a message of the open conversation; `false` when `reveal` is
@@ -936,14 +966,10 @@ impl ViewerPane {
                 .map(|p| (p + 1).to_string())
                 .unwrap_or_default(),
             "viewer.indicator" => self.indicator(),
-            "viewer.search.count" => self.search.count().to_string(),
-            "viewer.search.current" => {
-                if self.search.count() == 0 {
-                    "0".to_string()
-                } else {
-                    (self.search.current_index() + 1).to_string()
-                }
-            }
+            "viewer.search.count" => self.found().map_or(0, |found| found.total).to_string(),
+            "viewer.search.running" => self.is_finding().to_string(),
+            // The text the current match highlights (empty: none is shown).
+            "viewer.search.current_text" => self.current_match_text().unwrap_or_default(),
             "viewer.tool_display" => self.prefs.tool_display.status_label().to_string(),
             "viewer.thinking" => self.prefs.show_thinking.to_string(),
             "viewer.timing" => self.prefs.show_timing.to_string(),
@@ -974,6 +1000,9 @@ impl ViewerPane {
             }
             "viewer.toggle_ms" => format!("{:.2}", self.perf.toggle_ui_ms),
             "viewer.search_ms" => format!("{:.2}", self.perf.last_search_ms),
+            "viewer.search_background_ms" => {
+                format!("{:.2}", self.perf.search_background_ms)
+            }
             "viewer.loading" => self.is_loading().to_string(),
             "viewer.expanded" => self
                 .loaded
@@ -982,7 +1011,6 @@ impl ViewerPane {
                 .unwrap_or(0)
                 .to_string(),
             "viewer.nav_active" => self.nav.is_active().to_string(),
-            "viewer.search.mode" => format!("{:?}", self.search.mode()).to_lowercase(),
             // The list's search hit (L-109): its query, and the line it is
             // at (empty when there is none or it was not found).
             "viewer.hit" => self
@@ -993,7 +1021,6 @@ impl ViewerPane {
                 .unwrap_or_default(),
             "viewer.hit_line" => self.hit_line_text().unwrap_or_default(),
             "viewer.agent_panel" => self.agent_panel.read(cx).is_visible().to_string(),
-            "viewer.find" => self.find_bar_text(),
             "viewer.status" => match &self.status {
                 LoadStatus::Empty => "empty".to_string(),
                 LoadStatus::Loading => "loading".to_string(),
@@ -1040,13 +1067,18 @@ impl ViewerPane {
         self.nav_marker && self.nav.highlighted().is_some()
     }
 
-    pub fn view_search(&self) -> &ViewSearch<SegMatch> {
-        &self.search
-    }
-
-    /// Whether the lazy search texts exist (V-102).
-    pub fn has_search_index(&self) -> bool {
-        self.search_index.is_some()
+    /// The text the current match of the Within search highlights.
+    #[cfg(any(test, feature = "qa"))]
+    pub fn current_match_text(&self) -> Option<String> {
+        let (item, segment, range) = self.current_match()?;
+        let segment = self
+            .loaded
+            .as_ref()?
+            .items
+            .get(item)?
+            .segments
+            .get(segment)?;
+        segment.text.get(range).map(str::to_string)
     }
 
     /// Builds the worker completed (V-101).
@@ -1077,16 +1109,6 @@ impl ViewerPane {
         self.hovered.as_ref()
     }
 
-    /// The find bar text: `/` + query + input status (V-012).
-    pub fn find_bar_text(&self) -> String {
-        format!("/{}{}", self.search.query(), self.search.input_status())
-    }
-
-    /// Whether the find input is shown.
-    pub fn find_open(&self) -> bool {
-        self.find_open
-    }
-
     /// The `[i/N]` indicator (V-009).
     pub fn indicator(&self) -> String {
         match &self.loaded {
@@ -1114,14 +1136,26 @@ impl ViewerPane {
     }
 
     /// The status hints shown with focus in the transcript (V-011).
-    pub fn status_hint_texts(&self, window: &Window) -> Vec<String> {
-        if let Some(counter) = self.search.match_counter() {
-            return vec![status::search_strip(&counter, window)];
+    pub fn status_hint_texts(&self, window: &Window, cx: &App) -> Vec<String> {
+        if let Some(counter) = self.match_counter(cx) {
+            return vec![status::search_strip(
+                &counter,
+                self.mode,
+                self.hint_cells(),
+                window,
+            )];
         }
         status::trim(status::hints(self.mode, window), self.hint_cells())
             .iter()
             .map(status::Hint::text)
             .collect()
+    }
+
+    /// The Within search's position and count while it has matches (`3/57`).
+    fn match_counter(&self, cx: &App) -> Option<String> {
+        self.found()
+            .filter(|found| found.total > 0)
+            .map(|_| self.agent_panel.read(cx).match_counter())
     }
 
     /// The error state of a single-file window (`File not found: …`, D1).
@@ -1235,10 +1269,9 @@ impl ViewerPane {
     fn reset_view_state(&mut self) {
         self.nav = MessageNav::new(0);
         self.nav_marker = false;
-        self.search = ViewSearch::new();
-        self.search_index = None;
-        self.matches_by_item = Rc::new(MatchesByItem::new());
-        self.find_open = false;
+        if let Some(find) = self.find.as_mut() {
+            find.forget_found();
+        }
         self.hovered = None;
         self.hovered_link = None;
         self.reveal = None;
@@ -1250,6 +1283,16 @@ impl ViewerPane {
         self.select_all = false;
         self.handles.borrow_mut().clear();
         self.tokens.borrow_mut().clear();
+    }
+
+    /// The transcript goes away (another conversation opens, or none): its
+    /// search index too, and what is searched in the next one does not move
+    /// it.
+    fn conversation_changed(&mut self) {
+        self.drop_find_index();
+        if let Some(find) = self.find.as_mut() {
+            find.conversation_changed();
+        }
     }
 
     /// Post a build to the background executor (latest request wins).
@@ -1277,6 +1320,7 @@ impl ViewerPane {
         };
         // The open counts the file's malformed lines itself.
         self.cancel_recount();
+        self.conversation_changed();
         self.reset_view_state();
         self.status = LoadStatus::Loading;
         let generation = self.submit(
@@ -1339,6 +1383,7 @@ impl ViewerPane {
                         model: built.model,
                         hit: self.list_hit.clone(),
                         hit_scope: self.hit_scope.clone(),
+                        found: None,
                     };
                     let generation = self.submit(job, cx);
                     self.pending = Some(PendingBuild {
@@ -1362,7 +1407,6 @@ impl ViewerPane {
                         self.nav = MessageNav::new(built.info.nav_count);
                         self.loaded = Some(Loaded {
                             model: built.model,
-                            doc: built.doc,
                             items: built.items,
                             info: built.info,
                             cols: built.cols,
@@ -1375,9 +1419,12 @@ impl ViewerPane {
                         if let Some(reveal) = reveal {
                             self.apply_reveal(reveal, window, cx);
                         }
+                        self.run_find(cx);
                     }
                     PendingKind::Rebuild { anchor, then } => {
+                        let located = built.located.take();
                         self.install_rebuild(built, anchor, rem, cx);
+                        self.find_rebuilt(located, cx);
                         // The anchored rebuild keeps the viewport: only the
                         // hit's highlights follow the new items.
                         self.apply_found(found, false, cx);
@@ -1482,14 +1529,11 @@ impl ViewerPane {
         let count = built.info.nav_count;
         self.loaded = Some(Loaded {
             model: built.model,
-            doc: built.doc,
             items: built.items,
             info: built.info,
             cols: built.cols,
         });
         self.nav.refocus(resolved_position.filter(|p| *p < count));
-        // Search texts belong to the old items.
-        self.search_index = None;
         self.hovered = None;
         self.reveal = None;
         self.hit_scroll = None;
@@ -1498,37 +1542,13 @@ impl ViewerPane {
 
     fn after_rebuild(&mut self, then: AfterRebuild, window: &mut Window, cx: &mut Context<Self>) {
         match then {
-            AfterRebuild::Nothing => {
-                if self.search.mode() == ViewSearchMode::Active {
-                    self.refresh_search(cx);
-                } else if self.search.mode() == ViewSearchMode::Typing {
-                    let query = self.search.query().to_string();
-                    self.ensure_search_index();
-                    self.run_find(&query, false, window, cx);
-                }
-            }
-            AfterRebuild::RevealCurrentMatch => {
-                match self.search.mode() {
-                    ViewSearchMode::Active => self.refresh_search(cx),
-                    ViewSearchMode::Typing => {
-                        let query = self.search.query().to_string();
-                        self.ensure_search_index();
-                        self.run_find(&query, false, window, cx);
-                    }
-                    ViewSearchMode::Off => {}
-                }
-                if let Some(current) = self.search.current().cloned()
-                    && current.hidden.is_none()
-                {
-                    self.reveal_match(&current, true, window, cx);
-                }
-            }
+            AfterRebuild::Nothing => {}
+            AfterRebuild::RevealFound { rebuilds } => self.reveal_current(rebuilds, cx),
             AfterRebuild::RevealEntry {
                 entry,
                 not_found,
                 place_hit,
             } => {
-                self.refresh_search(cx);
                 self.reveal_entry(entry, &not_found, window, cx);
                 // The rebuild found the hit in the new items (`apply_found`).
                 if place_hit && self.hit_anchor().is_some() {
@@ -1572,11 +1592,13 @@ impl ViewerPane {
         let model = loaded.model.clone();
         let hit = self.list_hit.clone();
         let hit_scope = self.hit_scope.clone();
+        let found = self.found().cloned();
         let generation = self.submit(
             BuildJob::Rebuild {
                 model,
                 hit,
                 hit_scope,
+                found,
             },
             cx,
         );
@@ -1797,19 +1819,14 @@ impl ViewerPane {
     }
 
     /// Make `hit` the viewer's search hit (a reveal that carries one): it
-    /// replaces the list's hit and a running `/` search; its highlights
-    /// appear once it is found.
+    /// replaces the list's hit and covers the matches of a Within search; its
+    /// highlights appear once it is found.
     fn take_reveal_hit(&mut self, hit: ListHit, scope: Option<RangeInclusive<usize>>) {
         self.list_hit = Some(hit);
         self.hit_from_reveal = true;
         self.hit_scope = scope;
         self.hit_view = None;
         self._hit_task = Task::ready(());
-        if self.search.mode() != ViewSearchMode::Off {
-            self.search = ViewSearch::new();
-            self.find_open = false;
-            self.update_match_map();
-        }
     }
 
     /// Drop the highlights of a hit a reveal brought (the Deep search query
@@ -1876,8 +1893,8 @@ impl ViewerPane {
     /// Show the open conversation at `hit`, the list's new search hit in it
     /// (its query changed while the list kept the row selected), or drop
     /// the hit's highlights (`None`: the query was cleared). A new hit
-    /// replaces a `/` search; the viewport moves only when the hit's line
-    /// does.
+    /// covers the matches of a Within search; the viewport moves only when
+    /// the hit's line does.
     pub fn set_list_hit(&mut self, hit: Option<ListHit>, cx: &mut Context<Self>) {
         if hit == self.list_hit {
             return;
@@ -1890,11 +1907,6 @@ impl ViewerPane {
         self.list_hit = hit;
         self.hit_from_reveal = false;
         self.hit_scope = None;
-        if self.search.mode() != ViewSearchMode::Off {
-            self.search = ViewSearch::new();
-            self.find_open = false;
-            self.update_match_map();
-        }
         // A build in flight carries the old hit; its install finds this one.
         if self.pending.is_none() {
             self.refind_hit(cx);
@@ -1914,12 +1926,16 @@ impl ViewerPane {
         }
     }
 
-    /// The matches drawn: the `/` search's while it runs, else the list
-    /// hit's (never both, §9.8a).
-    fn shown_matches(&self) -> Rc<MatchesByItem> {
-        match &self.hit_view {
-            Some(view) if self.search.mode() == ViewSearchMode::Off => view.matches.clone(),
-            _ => self.matches_by_item.clone(),
+    /// The matches drawn: the list hit's while there is one, else the Within
+    /// search's (never both, §9.8a; searching or stepping drops the hit).
+    fn shown_matches(&self) -> Arc<MatchesByItem> {
+        match (&self.hit_view, &self.find) {
+            (Some(view), _) => view.matches.clone(),
+            (None, Some(find)) if self.list_hit.is_none() => find
+                .located()
+                .map(|located| located.matches.clone())
+                .unwrap_or_default(),
+            _ => Arc::default(),
         }
     }
 
@@ -1939,7 +1955,7 @@ impl ViewerPane {
             Some((hit, found)) if hit == current => {
                 self.hit_view = Some(HitView {
                     anchor: found.anchor,
-                    matches: Rc::new(found.matches),
+                    matches: Arc::new(found.matches),
                 });
                 if place {
                     self.place_hit(cx);
@@ -1981,7 +1997,7 @@ impl ViewerPane {
                     != previous.as_ref().map(|a| (a.item, a.segment, &a.line));
                 this.hit_view = Some(HitView {
                     anchor: found.anchor,
-                    matches: Rc::new(found.matches),
+                    matches: Arc::new(found.matches),
                 });
                 if moved {
                     this.place_hit(cx);
@@ -2042,7 +2058,7 @@ impl ViewerPane {
 
     /// The list hit's highlights per item: `(segment, range, emphasis)`
     /// (tests).
-    pub fn hit_matches(&self) -> Option<Rc<MatchesByItem>> {
+    pub fn hit_matches(&self) -> Option<Arc<MatchesByItem>> {
         self.hit_view.as_ref().map(|view| view.matches.clone())
     }
 
@@ -2065,197 +2081,25 @@ impl ViewerPane {
         segment.text.get(anchor.line.clone()).map(str::to_string)
     }
 
-    // ----- search ------------------------------------------------------------------
-
-    fn ensure_search_index(&mut self) {
-        if self.search_index.is_none()
-            && let Some(loaded) = &self.loaded
-        {
-            self.search_index = Some(SearchIndex::build(&loaded.items));
-        }
-    }
-
-    fn find_matches(&mut self, query: &str) -> Vec<SegMatch> {
-        self.ensure_search_index();
-        let (Some(loaded), Some(index)) = (&self.loaded, self.search_index.as_mut()) else {
-            return Vec::new();
-        };
-        index.find(&loaded.items, &loaded.doc, query)
-    }
-
-    fn update_match_map(&mut self) {
-        let current = (self.search.count() > 0).then(|| self.search.current_index());
-        self.matches_by_item = Rc::new(search::by_item(self.search.matches(), current));
-    }
-
-    /// Recompute an active search after a rebuild (`ViewSearch::refresh`, V-076).
-    fn refresh_search(&mut self, cx: &mut Context<Self>) {
-        if self.search.mode() != ViewSearchMode::Active {
-            return;
-        }
-        let query = self.search.query().to_string();
-        let matches = self.find_matches(&query);
-        self.search.refresh(|_| matches);
-        self.update_match_map();
-        cx.notify();
-    }
-
-    /// A query change while typing: matches, then the first one revealed
-    /// and its message focused (V-073).
-    fn run_find(&mut self, query: &str, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let started = Instant::now();
-        let matches = self.find_matches(query);
-        let first = self.search.set_query(query, |_| matches);
-        self.update_match_map();
-        self.perf.last_search_ms = started.elapsed().as_secs_f64() * 1000.0;
-        if reveal && let Some(first) = first {
-            self.reveal_match(&first, false, window, cx);
-        }
-        cx.notify();
-    }
-
-    /// Reveal a match: expand its output when hidden (rebuild, then again),
-    /// focus its message, scroll it into view exactly (two frames).
-    fn reveal_match(
-        &mut self,
-        m: &SegMatch,
-        always_scroll: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(id) = &m.hidden {
-            if let Some(loaded) = self.loaded.as_mut() {
-                loaded.model.expanded.insert(id.clone());
-            }
-            self.rebuild(AfterRebuild::RevealCurrentMatch, cx);
-            return;
-        }
-        let Some(loaded) = &self.loaded else {
-            return;
-        };
-        if let Some(position) = nav::position_at(&loaded.items, &loaded.info, m.item_ix) {
-            self.nav.focus(position);
-            self.nav_marker = false;
-        }
-        let visible = self.list.item_is_above_viewport(m.item_ix) == Some(false)
-            && self.list.item_is_below_viewport(m.item_ix) == Some(false);
-        if always_scroll || !visible {
-            self.list.scroll_to(ListOffset {
-                item_ix: m.item_ix,
-                offset_in_item: px(0.),
-            });
-        }
-        // A position reported for an earlier target must not move this one.
-        self.reveal_y.set(None);
-        self.reveal = Some(RevealTarget {
-            item: m.item_ix,
-            segment: m.segment_ix,
-            byte: m.range.start,
-        });
-        cx.notify();
-    }
-
-    fn on_find_event(
-        &mut self,
-        state: &Entity<InputState>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let InputEvent::Change = event {
-            if std::mem::take(&mut self.find_programmatic) {
-                return;
-            }
-            if self.search.mode() != ViewSearchMode::Typing {
-                return;
-            }
-            let query = state.read(cx).value().to_string();
-            self.run_find(&query, true, window, cx);
-        }
-    }
-
-    fn set_find_value(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.find_input.read(cx).value().to_string();
-        if current != value {
-            self.find_programmatic = true;
-            self.find_input.update(cx, |input, cx| {
-                input.set_value(value.to_string(), window, cx)
-            });
-            // `set_value` does not emit Change (gpui-kit 0.13.0).
-            self.find_programmatic = false;
-        }
-    }
-
-    fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loaded.is_none() {
-            return;
-        }
-        // The `/` search replaces the list hit's overlay (§9.8a).
-        self.forget_list_hit();
-        self.search.start();
-        self.update_match_map();
-        self.find_open = true;
-        self.set_find_value("", window, cx);
-        let focus = self.find_input.read(cx).focus_handle(cx);
-        focus.focus(window, cx);
-        cx.notify();
-    }
-
-    /// Enter in the find bar: the find bar closes, so a query with no matches
-    /// says so in a toast (`No matches for /<query>`, upstream's status line).
-    fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let no_matches = self.search.commit();
-        self.find_open = false;
-        self.update_match_map();
-        self.focus(window, cx);
-        if let Some(message) = no_matches {
-            Toast::info(message).show(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn clear_find_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_find_value("", window, cx);
-        self.search.clear_query(|_| Vec::new());
-        self.update_match_map();
-        cx.notify();
-    }
-
-    fn step_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let next = if forward {
-            self.search.next_match()
-        } else {
-            self.search.prev_match()
-        };
-        self.update_match_map();
-        if let Some(m) = next {
-            self.reveal_match(&m, false, window, cx);
-        }
-        cx.notify();
-    }
-
-    /// Esc in the viewer (PD2): typing search → navigation → committed
-    /// search → leave (V-077).
+    /// Esc in the viewer (PD2): navigation, then the Within search, then
+    /// leave (V-077; the order of upstream's viewer).
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
         if self.select_all {
             self.select_all = false;
-            cx.notify();
             return;
         }
-        match view_escape(&mut self.nav, &mut self.search) {
-            ViewEscape::ClearedSearch => {
-                self.find_open = false;
-                self.update_match_map();
-                self.focus(window, cx);
-            }
-            ViewEscape::ExitedNav => {}
-            ViewEscape::Leave => {
-                if !self.go_back(cx) {
-                    cx.emit(ViewerPaneEvent::LeaveRequested);
-                }
-            }
+        if self.nav.deactivate() {
+            return;
         }
-        cx.notify();
+        if self.find.is_some() {
+            self.agent_panel
+                .update(cx, |panel, cx| panel.clear_within_query(window, cx));
+            return;
+        }
+        if !self.go_back(cx) {
+            cx.emit(ViewerPaneEvent::LeaveRequested);
+        }
     }
 
     // ----- scrolling and navigation ------------------------------------------------
@@ -2646,29 +2490,15 @@ impl ViewerPane {
         } else if a.is::<ToggleOutputs>() {
             self.toggle_outputs(cx);
         } else if a.is::<ToggleOutline>() {
-            let visible = self.agent_panel.read(cx).is_visible();
-            if visible {
-                self.agent_panel.update(cx, |panel, cx| panel.hide(cx));
-                self.focus(window, cx);
-            } else {
-                self.open_agent_panel(AgentTab::Outline, window, cx);
-            }
+            self.toggle_outline(window, cx);
         } else if a.is::<SearchWithinConversation>() {
             self.open_agent_panel(AgentTab::Within, window, cx);
         } else if a.is::<ReadRange>() {
             self.open_agent_panel(AgentTab::Read, window, cx);
-        } else if a.is::<StartSearch>() {
-            self.start_search(window, cx);
         } else if a.is::<NextMatch>() {
             self.step_match(true, window, cx);
         } else if a.is::<PrevMatch>() {
             self.step_match(false, window, cx);
-        } else if a.is::<CommitSearch>() {
-            self.commit_search(window, cx);
-        } else if a.is::<CancelSearch>() {
-            self.escape(window, cx);
-        } else if a.is::<FindClearQuery>() {
-            self.clear_find_query(window, cx);
         } else if a.is::<ScrollLineDown>()
             || a.is::<ScrollLineUp>()
             || a.is::<ScrollHalfPageDown>()
@@ -3011,12 +2841,17 @@ impl ViewerPane {
                     .child(url.clone())
                     .into_any_element(),
             )
-        } else if let Some(counter) = self.search.match_counter() {
+        } else if let Some(counter) = self.match_counter(cx) {
             Some(
                 div()
                     .font_family(mono.clone())
                     .text_color(roles.muted_foreground)
-                    .child(SharedString::from(status::search_strip(&counter, window)))
+                    .child(SharedString::from(status::search_strip(
+                        &counter,
+                        self.mode,
+                        self.hint_cells(),
+                        window,
+                    )))
                     .into_any_element(),
             )
         } else if focused && self.target.is_some() {
@@ -3321,6 +3156,11 @@ impl ViewerPane {
             focused_message: self.nav_marker.then(|| self.nav.highlighted()).flatten(),
             hovered: self.hovered.clone(),
             matches: self.shown_matches(),
+            current_match: self
+                .find
+                .as_ref()
+                .filter(|_| self.list_hit.is_none())
+                .and_then(FindState::current_place),
             handles: self.handles.clone(),
             tokens: self.tokens.clone(),
             reveal: self.reveal.map(|r| (r.item, r.segment, r.byte)),
@@ -3498,12 +3338,6 @@ impl Render for ViewerPane {
         let background = theme.background;
         let panel_visible = self.agent_panel.read(cx).is_visible();
         let header = self.render_header(cx);
-        let find = (self.find_open && self.search.mode() == ViewSearchMode::Typing).then(|| {
-            (
-                self.find_input.clone(),
-                SharedString::from(self.search.input_status()),
-            )
-        });
         let toolbar = toolbar::render_toolbar(
             toolbar::ToolbarModel {
                 prefs: self.prefs,
@@ -3511,8 +3345,7 @@ impl Render for ViewerPane {
                 has_target: self.target.is_some(),
                 refusals: toolbar::Refusals::of(self.target.as_ref()),
                 header_id_differs: self.target.as_ref().is_some_and(|t| t.header_id_differs()),
-                find,
-                outline_open: panel_visible,
+                outline_open: self.shows_outline(cx),
             },
             &self.viewer_focus,
             window,
@@ -3588,12 +3421,8 @@ impl Render for ViewerPane {
                 ToggleThinking,
                 ToggleTiming,
                 ToggleOutputs,
-                StartSearch,
                 NextMatch,
                 PrevMatch,
-                CommitSearch,
-                CancelSearch,
-                FindClearQuery,
                 ScrollLineDown,
                 ScrollLineUp,
                 NextMessage,
@@ -3661,17 +3490,18 @@ impl Render for ViewerPane {
             .on_action(cx.listener(|this, _: &AgentPanelEscape, window, cx| {
                 this.focus(window, cx);
             }))
+            // Ctrl+F in the agent panel searches the conversation shown, not
+            // the one of the panel's selected row (§8.1).
+            .on_action(
+                cx.listener(|this, action: &SearchWithinConversation, window, cx| {
+                    this.on_viewer_action(action, window, cx);
+                }),
+            )
             // `o` in the agent panel (`AgentPanel && !Input`): the panel's
             // Outline tab toggles closed (focus back to the transcript),
             // any other tab switches to Outline (V-097, §8.3).
             .on_action(cx.listener(|this, _: &ToggleOutline, window, cx| {
-                let panel = this.agent_panel.read(cx);
-                if panel.is_visible() && panel.tab() == AgentTab::Outline {
-                    this.agent_panel.update(cx, |panel, cx| panel.hide(cx));
-                    this.focus(window, cx);
-                } else {
-                    this.open_agent_panel(AgentTab::Outline, window, cx);
-                }
+                this.toggle_outline(window, cx);
                 this.log_action("history::ToggleOutline");
                 cx.notify();
             }))

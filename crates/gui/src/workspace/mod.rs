@@ -802,8 +802,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let AgentPanelEvent::Reveal { target, reveal } = event;
-        let req = OpenRequest::new(target.clone(), true).with_reveal(reveal.clone());
+        // The viewer itself handles the panel's searches.
+        let AgentPanelEvent::Reveal {
+            target,
+            reveal,
+            focus,
+        } = event
+        else {
+            return;
+        };
+        let req = OpenRequest::new(target.clone(), *focus).with_reveal(reveal.clone());
         self.open_request(req, true, window, cx);
     }
 

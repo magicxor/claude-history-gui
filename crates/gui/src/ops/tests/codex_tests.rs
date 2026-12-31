@@ -83,7 +83,7 @@ fn codex_threads_resume_fork_and_delete_but_do_not_rename(cx: &mut TestAppContex
     f.press(cx, "ctrl-r");
     f.settle(cx);
     f.select(cx, &path);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     let commands = f.terminal_commands();
     assert_eq!(commands.len(), 2, "{commands:?}");

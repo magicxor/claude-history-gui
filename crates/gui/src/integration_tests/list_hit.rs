@@ -1,7 +1,7 @@
 //! The list's search hit in the previewed conversation (upstream 411e227
 //! list preview; L-109, DESIGN §9.8a): the debounced preview of a search
 //! result opens at its hit, a refined query re-anchors it without a new
-//! build, a cleared query or a `/` search drops the hit's highlights.
+//! build, a cleared query or a search within it drops the hit's highlights.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -286,10 +286,10 @@ fn l109_typing_more_re_anchors_without_a_rebuild(cx: &mut TestAppContext) {
     });
 }
 
-/// L-109: a `/` search replaces the hit's highlights; clearing the list's
+/// L-109: a search within the conversation replaces the hit's highlights; clearing the list's
 /// query drops them and leaves the conversation where it is.
 #[gpui_kit::test]
-fn l109_a_find_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
+fn l109_a_search_within_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
     let (world, path) = dialogue_world(30);
     let f = ListFixture::open_loaded(cx, &world, &[]);
     f.type_text(cx, "token");
@@ -313,7 +313,7 @@ fn l109_a_find_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
         );
     });
 
-    // Again at the hit, then `/` in the viewer.
+    // Again at the hit, then a search within the conversation.
     f.type_text(cx, "token");
     let viewer = preview(cx, &f);
     assert!(cx.read(|cx| viewer.read(cx).hit_matches().is_some()));
@@ -322,14 +322,29 @@ fn l109_a_find_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
     })
     .unwrap();
     render(cx, f.handle);
-    f.press(cx, "/");
+    f.press(cx, "secondary-f");
     cx.simulate_input(f.handle, "tunnel");
     render(cx, f.handle);
     cx.read(|cx| {
         let viewer = viewer.read(cx);
-        assert!(viewer.list_hit().is_none(), "the find replaced the hit");
+        assert!(viewer.list_hit().is_none(), "the search replaced the hit");
         assert!(viewer.hit_matches().is_none());
-        assert_eq!(viewer.view_search().count(), 2);
+        assert_eq!(viewer.found().map(|found| found.total), Some(2));
+    });
+
+    // The list's hit covers the search; Ctrl+F in the list goes back to it.
+    f.press(cx, "secondary-1");
+    f.press(cx, "escape");
+    f.type_text(cx, "token");
+    let viewer = preview(cx, &f);
+    assert!(cx.read(|cx| viewer.read(cx).hit_matches().is_some()));
+    f.press(cx, "secondary-f");
+    f.wait_idle(cx);
+    render(cx, f.handle);
+    cx.read(|cx| {
+        let viewer = viewer.read(cx);
+        assert!(viewer.list_hit().is_none(), "the search is shown again");
+        assert_eq!(viewer.found().map(|found| found.total), Some(2));
     });
 }
 

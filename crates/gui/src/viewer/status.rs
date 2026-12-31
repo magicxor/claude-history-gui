@@ -4,21 +4,21 @@
 //! Left: the scroll indicator `[i/N]` (mono) and the toggle indicators
 //! `tools·off|sum|cal|trn|all  think·on|off  info·on|off` (key letter accent, rest
 //! muted, each clickable). Right: key hints for the focused viewer only, in
-//! priority order — `/ search`, `e export`, `y yank`, Resume `resume`, Fork
+//! priority order — `Ctrl+F search`, `e export`, `y yank`, Resume `resume`, Fork
 //! `fork`, Delete `del`, `q back` (single-file: `q close`, no Resume, Fork or
 //! Delete; V-011 quirk 9 fixed), `F1 help` — trimmed from the lowest
-//! priority when they do not fit; `F1 help` always stays. With an active
-//! search that has matches the hints are `n next  N prev  <i>/<n>  Esc
-//! clear` (TUI text).
+//! priority when they do not fit; `F1 help` always stays. While the Within
+//! search has matches the hints are `F3 next  Shift+F3 prev  <i>/<n>  Esc
+//! clear`.
 
 use claude_history_core::view::{ToolDisplayMode, ViewPrefs};
 use gpui_kit::{Action, AsKeystroke as _, KeyContext, Keystroke, Window};
 
 use crate::actions::{
-    Delete, ExportConversation, Fork, NextMatch, PrevMatch, Resume, ShowShortcuts, StartSearch,
-    ViewerBack, ViewerEscape, YankOrCopyMessage,
+    Delete, ExportConversation, Fork, NextMatch, PrevMatch, Resume, SearchWithinConversation,
+    ShowShortcuts, ViewerBack, ViewerEscape, YankOrCopyMessage,
 };
-use crate::keymap::{CTX_VIEWER, CTX_WORKSPACE};
+use crate::keymap::{CTX_SINGLE_FILE, CTX_VIEWER, CTX_WORKSPACE};
 use crate::model::ViewerMode;
 
 /// The toggle indicators (`tools·sum`, `think·off`, `info·off`).
@@ -72,19 +72,22 @@ pub fn binding_text(action: &dyn Action, context: &str, window: &Window) -> Opti
     Some(key_label(keystroke.as_keystroke()))
 }
 
-/// The primary (first-registered) key text of `action` in `context`: the
-/// default `n` rather than its `F3` alias (`None` when unbound).
-pub fn primary_binding_text(action: &dyn Action, context: &str, window: &Window) -> Option<String> {
-    let context = KeyContext::parse(context).ok()?;
-    let bindings = window.bindings_for_action_in_context(action, context);
-    let keystroke = bindings.first()?.keystrokes().first()?.clone();
-    Some(key_label(keystroke.as_keystroke()))
+/// The context of the window a viewer of `mode` is in (its window-wide keys).
+fn window_context(mode: ViewerMode) -> &'static str {
+    match mode {
+        ViewerMode::Main => CTX_WORKSPACE,
+        ViewerMode::SingleFile => CTX_SINGLE_FILE,
+    }
 }
 
 /// The hint specs in priority order for `mode`.
 fn specs(mode: ViewerMode) -> Vec<(Box<dyn Action>, &'static str, &'static str)> {
     let mut specs: Vec<(Box<dyn Action>, &'static str, &'static str)> = vec![
-        (Box::new(StartSearch), CTX_VIEWER, "search"),
+        (
+            Box::new(SearchWithinConversation),
+            window_context(mode),
+            "search",
+        ),
         (Box::new(ExportConversation), CTX_VIEWER, "export"),
         (Box::new(YankOrCopyMessage), CTX_VIEWER, "yank"),
     ];
@@ -117,11 +120,7 @@ pub fn hints(mode: ViewerMode, window: &Window) -> Vec<Hint> {
             })
         })
         .collect();
-    let help_context = match mode {
-        ViewerMode::Main => CTX_WORKSPACE,
-        ViewerMode::SingleFile => crate::keymap::CTX_SINGLE_FILE,
-    };
-    if let Some(key) = binding_text(&ShowShortcuts, help_context, window) {
+    if let Some(key) = binding_text(&ShowShortcuts, window_context(mode), window) {
         out.push(Hint {
             key,
             label: "help",
@@ -131,15 +130,22 @@ pub fn hints(mode: ViewerMode, window: &Window) -> Vec<Hint> {
     out
 }
 
-/// The search-active strip (`n next  N prev  <i>/<n>  Esc clear`) from the
-/// live bindings (V-011); an unbound action's hint is left out.
-pub fn search_strip(counter: &str, window: &Window) -> String {
-    search_strip_with(
-        counter,
-        primary_binding_text(&NextMatch, CTX_VIEWER, window),
-        primary_binding_text(&PrevMatch, CTX_VIEWER, window),
-        primary_binding_text(&ViewerEscape, CTX_VIEWER, window),
-    )
+/// The search-active strip (`F3 next  Shift+F3 prev  <i>/<n>  Esc clear`)
+/// from the live bindings (V-011); an unbound action's hint is left out. In
+/// a pane with less than its width in `available` cells the previous key
+/// goes first, then the clear key.
+pub fn search_strip(counter: &str, mode: ViewerMode, available: usize, window: &Window) -> String {
+    let next = binding_text(&NextMatch, window_context(mode), window);
+    let prev = binding_text(&PrevMatch, window_context(mode), window);
+    let clear = binding_text(&ViewerEscape, CTX_VIEWER, window);
+    let fits = |strip: &String| strip.chars().count() <= available;
+    [
+        search_strip_with(counter, next.clone(), prev, clear.clone()),
+        search_strip_with(counter, next.clone(), None, clear),
+    ]
+    .into_iter()
+    .find(fits)
+    .unwrap_or_else(|| search_strip_with(counter, next, None, None))
 }
 
 /// The strip for the given key texts.

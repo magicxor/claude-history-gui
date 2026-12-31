@@ -178,8 +178,8 @@ impl SingleFileWindow {
         &self.viewer
     }
 
-    /// QA probes of a single-file window (§15.3): the `viewer.*` keys of its
-    /// viewer and `focus` (`viewer` | `agent` | `dialog` | `none`), like the
+    /// QA probes of a single-file window (§15.3): the `viewer.*` and `agent.*`
+    /// keys of its viewer and `focus` (`viewer` | `agent` | `dialog` | `none`), like the
     /// main window's `Workspace::qa_probe`.
     #[cfg(any(test, feature = "qa"))]
     pub fn qa_probe(&self, key: &str, window: &mut Window, cx: &mut App) -> Option<String> {
@@ -203,6 +203,10 @@ impl SingleFileWindow {
             }
             "window.kind" => Some("single-file".to_string()),
             key if key.starts_with("viewer.") => self.viewer.read(cx).qa_probe(key, cx),
+            key if key.starts_with("agent.") => {
+                let panel = self.viewer.read(cx).agent_panel().clone();
+                panel.read(cx).qa_probe(key, cx)
+            }
             _ => None,
         }
     }
@@ -323,7 +327,6 @@ impl Render for SingleFileWindow {
                 SetToolsFull,
                 ToggleThinking,
                 ToggleTiming,
-                StartSearch,
                 NextMatch,
                 PrevMatch,
                 ExportConversation,

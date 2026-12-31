@@ -142,12 +142,29 @@ fn the_viewer_section_lists_the_tui_labels_with_live_keys(cx: &mut TestAppContex
         ("Half page up", pair("u", "ctrl-u")),
         ("Jump to top", pair("g", "home")),
         ("Jump to bottom", pair("shift-g", "end")),
-        ("Next / prev match", pair("n", "shift-n")),
         ("Back", pair("q", "escape")),
     ] {
         assert_eq!(row(&rows, viewer, text).keys.as_ref(), keys, "{text}");
     }
-    assert_eq!(row(&rows, viewer, "Search").keys.as_ref(), label("/"));
+    let (next, prev) = if cfg!(target_os = "macos") {
+        ("cmd-g", "cmd-shift-g")
+    } else {
+        ("f3", "shift-f3")
+    };
+    let global = HelpSection::Global;
+    for (text, keys) in [
+        (
+            "Search within conversation",
+            pair("secondary-f", "secondary-shift-i"),
+        ),
+        ("Next / prev match", pair(next, prev)),
+    ] {
+        assert_eq!(row(&rows, global, text).keys.as_ref(), keys, "{text}");
+    }
+    assert_eq!(
+        row(&rows, viewer, "Fork resume").keys.as_ref(),
+        label("alt-r")
+    );
     assert_eq!(
         row(&rows, viewer, "Export to file").keys.as_ref(),
         label("e")

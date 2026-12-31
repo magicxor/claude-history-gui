@@ -135,15 +135,6 @@ pub enum ItemKind {
     SubagentResult,
 }
 
-/// Where an item's block lives in the document (hidden-text search).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlockRef {
-    pub message: usize,
-    pub block: usize,
-    /// The item index inside an expanded summary group.
-    pub detail: Option<usize>,
-}
-
 /// The surface a transcript row is drawn on (DESIGN §9.4): the text of your
 /// own messages (`You`, skill expansions included) sits on a slightly raised
 /// band, everything else (assistant, tools, subagents, notes) on the
@@ -201,7 +192,6 @@ pub struct ViewerItem {
     pub more: Option<usize>,
     /// An expanded summary group this item collapses (first detail item).
     pub group_toggle: Option<ToolOutputId>,
-    pub block: BlockRef,
     /// The item's text depends on the content width (collapsed tool output).
     pub cols_dependent: bool,
 }
@@ -315,7 +305,6 @@ struct Pending {
     expanded: bool,
     more: Option<usize>,
     group_toggle: Option<ToolOutputId>,
-    block: BlockRef,
     cols_dependent: bool,
 }
 
@@ -329,14 +318,6 @@ impl MessageCtx<'_> {
             return None;
         }
         block.timing.stamp().map(str::to_string)
-    }
-
-    fn block_ref(&self, block: usize, detail: Option<usize>) -> BlockRef {
-        BlockRef {
-            message: self.message_index,
-            block,
-            detail,
-        }
     }
 
     fn push_block(&mut self, block: &DocBlock, block_index: usize) {
@@ -372,7 +353,6 @@ impl MessageCtx<'_> {
                     expanded: false,
                     more: None,
                     group_toggle: None,
-                    block: self.block_ref(block_index, None),
                     cols_dependent: false,
                 });
             }
@@ -404,7 +384,6 @@ impl MessageCtx<'_> {
                     expanded: false,
                     more: None,
                     group_toggle: None,
-                    block: self.block_ref(block_index, None),
                     cols_dependent: false,
                 });
             }
@@ -439,7 +418,6 @@ impl MessageCtx<'_> {
                     expanded: false,
                     more: None,
                     group_toggle: None,
-                    block: self.block_ref(block_index, None),
                     cols_dependent,
                 });
             }
@@ -509,7 +487,6 @@ impl MessageCtx<'_> {
                     expanded: false,
                     more: None,
                     group_toggle: None,
-                    block: self.block_ref(block_index, None),
                     cols_dependent,
                 });
             }
@@ -528,13 +505,13 @@ impl MessageCtx<'_> {
                         Lanes::empty(LaneRole::AccentDim, true)
                     };
                     let group = first.then(|| id.clone());
-                    self.push_tool(item, block_index, Some(detail), Some(lanes), group);
+                    self.push_tool(item, Some(lanes), group);
                 }
             }
             DocBlockKind::ToolCall(_)
             | DocBlockKind::ToolResult(_)
             | DocBlockKind::SubagentToolResult(_) => {
-                self.push_tool(block, block_index, None, None, None);
+                self.push_tool(block, None, None);
             }
         }
     }
@@ -543,12 +520,9 @@ impl MessageCtx<'_> {
     fn push_tool(
         &mut self,
         block: &DocBlock,
-        block_index: usize,
-        detail: Option<usize>,
         lanes: Option<Lanes>,
         group_toggle: Option<ToolOutputId>,
     ) {
-        let block_ref = self.block_ref(block_index, detail);
         let pending = match &block.kind {
             DocBlockKind::ToolCall(call) => {
                 let lanes = lanes.unwrap_or_else(|| Lanes {
@@ -558,7 +532,7 @@ impl MessageCtx<'_> {
                     bold: false,
                     dimmed: self.message.dimmed,
                 });
-                tool_call_pending(call, lanes, self.cols, block_ref)
+                tool_call_pending(call, lanes, self.cols)
             }
             DocBlockKind::ToolResult(result) => {
                 let lanes = lanes.unwrap_or_else(|| Lanes {
@@ -568,7 +542,7 @@ impl MessageCtx<'_> {
                     bold: false,
                     dimmed: false,
                 });
-                tool_result_pending(result, lanes, self.cols, block_ref)
+                tool_result_pending(result, lanes, self.cols)
             }
             DocBlockKind::SubagentToolResult(result) => {
                 let lanes = lanes.unwrap_or_else(|| Lanes {
@@ -578,7 +552,7 @@ impl MessageCtx<'_> {
                     bold: false,
                     dimmed: true,
                 });
-                subagent_pending(result, lanes, self.cols, block_ref)
+                subagent_pending(result, lanes, self.cols)
             }
             _ => return,
         };
@@ -631,7 +605,6 @@ impl MessageCtx<'_> {
                 } else {
                     None
                 },
-                block: pending.block,
                 cols_dependent: pending.cols_dependent,
             });
         }
@@ -657,7 +630,7 @@ fn is_collapsed(fold: Fold) -> bool {
     matches!(fold, Fold::Collapsed { .. })
 }
 
-fn tool_call_pending(call: &DocToolCall, lanes: Lanes, cols: usize, block: BlockRef) -> Pending {
+fn tool_call_pending(call: &DocToolCall, lanes: Lanes, cols: usize) -> Pending {
     let mut header_style = Style::TOOL;
     if call.dimmed {
         header_style |= Style::DIMMED;
@@ -708,17 +681,11 @@ fn tool_call_pending(call: &DocToolCall, lanes: Lanes, cols: usize, block: Block
         expanded: call.expanded(),
         more,
         group_toggle: None,
-        block,
         cols_dependent: collapsed,
     }
 }
 
-fn tool_result_pending(
-    result: &DocToolResult,
-    lanes: Lanes,
-    cols: usize,
-    block: BlockRef,
-) -> Pending {
+fn tool_result_pending(result: &DocToolResult, lanes: Lanes, cols: usize) -> Pending {
     let collapsed = is_collapsed(result.fold);
     let fenced = result.is_fenced();
     let (chunks, more) = if collapsed {
@@ -745,17 +712,11 @@ fn tool_result_pending(
         expanded: result.expanded(),
         more,
         group_toggle: None,
-        block,
         cols_dependent: collapsed,
     }
 }
 
-fn subagent_pending(
-    result: &DocSubagentToolResult,
-    lanes: Lanes,
-    cols: usize,
-    block: BlockRef,
-) -> Pending {
+fn subagent_pending(result: &DocSubagentToolResult, lanes: Lanes, cols: usize) -> Pending {
     let header = segments::styled_line(SUBAGENT_RESULT_HEADER, Style::DIMMED);
     let collapsed = is_collapsed(result.fold);
     let mut chunks = Vec::new();
@@ -792,7 +753,6 @@ fn subagent_pending(
             None
         },
         group_toggle: None,
-        block,
         cols_dependent: collapsed,
     }
 }
@@ -821,40 +781,6 @@ fn item_version(item: &ViewerItem) -> u64 {
     item.more.hash(&mut hasher);
     item.group_toggle.hash(&mut hasher);
     hasher.finish()
-}
-
-/// The full text of a collapsed output (search over hidden lines, PD7):
-/// the call header and every body line, the whole result, the whole
-/// subagent result.
-pub fn hidden_full_text(doc: &ConversationDocument, block: BlockRef) -> Option<String> {
-    let message = doc.messages.get(block.message)?;
-    let mut doc_block = message.blocks.get(block.block)?;
-    if let (Some(detail), DocBlockKind::ToolSummaryDetails { items, .. }) =
-        (block.detail, &doc_block.kind)
-    {
-        doc_block = items.get(detail)?;
-    }
-    match &doc_block.kind {
-        DocBlockKind::ToolCall(call) => {
-            let mut text = call.header.clone();
-            if let Some(body) = &call.body {
-                for line in &body.lines {
-                    text.push('\n');
-                    text.push_str(&line.text);
-                }
-            }
-            Some(text)
-        }
-        DocBlockKind::ToolResult(result) => Some(if result.is_fenced() {
-            result.text.clone()
-        } else {
-            claude_history_core::view::markdown_plain_text(&result.markdown)
-        }),
-        DocBlockKind::SubagentToolResult(result) => {
-            Some(format!("{SUBAGENT_RESULT_HEADER}\n{}", result.text))
-        }
-        _ => None,
-    }
 }
 
 /// Text segments of an item for copy/search (header and body).

@@ -637,7 +637,9 @@ impl Default for KeyBindings {
     fn default() -> Self {
         Self {
             resume: KeyChord::ctrl('r'),
-            fork: KeyChord::ctrl('f'),
+            // Fork: upstream binds Ctrl+F, which searches within the open
+            // conversation in the GUI (DESIGN §8.5).
+            fork: KeyChord::alt('r'),
             rename: KeyChord::plain(Key::F(2)),
             delete: KeyChord::ctrl('x'),
             refresh: KeyChord::ctrl('l'),
@@ -2085,7 +2087,7 @@ subagents = true
     fn default_bindings_and_ctrl_t_conflict() {
         let defaults = KeyBindings::default();
         assert_eq!(defaults.resume, KeyChord::ctrl('r'));
-        assert_eq!(defaults.fork, KeyChord::ctrl('f'));
+        assert_eq!(defaults.fork, KeyChord::alt('r'));
         assert_eq!(defaults.rename, KeyChord::plain(Key::F(2)));
         assert_eq!(defaults.delete, KeyChord::ctrl('x'));
         assert_eq!(defaults.refresh, KeyChord::ctrl('l'));

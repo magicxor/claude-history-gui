@@ -264,7 +264,7 @@ fn the_first_cards_resume_and_fork_but_wait_to_edit(cx: &mut TestAppContext) {
         commands[0]
     );
 
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     settle(cx);
     let commands = terminal_command_lines(&recording(cx));
     assert_eq!(commands.len(), 2, "{commands:?}");

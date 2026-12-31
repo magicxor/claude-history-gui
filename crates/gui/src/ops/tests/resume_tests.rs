@@ -91,7 +91,7 @@ fn fork_in_the_same_project_adds_fork_session(cx: &mut TestAppContext) {
     let path = claude_session(&world, "proj", 1, "Fix login bug");
     let f = OpsFixture::open(cx, &world, &[]);
     f.select(cx, &path);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     let command = only_command(&f);
     assert!(
@@ -121,7 +121,7 @@ fn resume_and_fork_from_the_viewer_use_the_viewers_conversation(cx: &mut TestApp
     assert!(command.contains(&stem(&shown)), "{command}");
     assert!(!command.contains(&stem(&other)), "{command}");
     f.recording.clear_calls();
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     let command = only_command(&f);
     assert!(
@@ -206,7 +206,7 @@ fn cross_project_fork_copies_after_confirmation(cx: &mut TestAppContext) {
         &["--workspace", &workspace.display().to_string()],
     );
     f.select(cx, &path);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()));
     assert!(f.terminal_commands().is_empty());
@@ -269,7 +269,7 @@ fn copy_dialog_with_overwrites_ignores_enter_and_confirms_with_y(cx: &mut TestAp
         &["--workspace", &workspace.display().to_string()],
     );
     f.select(cx, &path);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()));
     let target = f.target(cx, &path);
@@ -367,7 +367,7 @@ fn fork_into_the_sessions_own_project_never_copies(cx: &mut TestAppContext) {
         &["--workspace", &workspace.display().to_string()],
     );
     f.select(cx, &path);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     assert!(!has_dialog(cx, f.handle()), "no copy dialog");
     let command = only_command(&f);
@@ -389,7 +389,7 @@ fn copy_confirmation_acts_on_the_captured_conversation(cx: &mut TestAppContext) 
         &["--workspace", &workspace.display().to_string()],
     );
     f.select(cx, &first);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()));
     assert!(
@@ -472,7 +472,7 @@ fn pi_and_omp_resume_and_fork_use_their_native_commands(cx: &mut TestAppContext)
     assert!(!command.contains("--model"), "A-008: {command}");
 
     f.recording.clear_calls();
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     let command = only_command(&f);
     assert!(
@@ -493,7 +493,7 @@ fn pi_and_omp_resume_and_fork_use_their_native_commands(cx: &mut TestAppContext)
     assert!(!command.contains("--model"), "A-008: {command}");
 
     f.recording.clear_calls();
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     let command = only_command(&f);
     assert!(
@@ -539,7 +539,7 @@ fn missing_workspace_toasts_core_text(cx: &mut TestAppContext) {
             .any(|call| matches!(call, crate::services::ServiceCall::PromptOpen(_))),
         "Choose workspace… asks for a folder"
     );
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     assert_eq!(toast(cx), "Choose a workspace folder to fork this session");
     assert!(f.terminal_commands().is_empty());
@@ -651,7 +651,7 @@ fn a_missing_configured_command_is_reported_before_the_copy(cx: &mut TestAppCont
         &["--workspace", &workspace.display().to_string()],
     );
     f.select(cx, &path);
-    f.press(cx, "ctrl-f");
+    f.press(cx, "alt-r");
     f.settle(cx);
     assert!(!has_dialog(cx, f.handle()), "no copy confirmation");
     assert!(f.terminal_commands().is_empty());

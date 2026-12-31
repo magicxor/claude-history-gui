@@ -86,7 +86,7 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
   tool calls into a sentence such as "Ran 5 shell commands"; Calls lists each call on one line, such as
   `Bash: cargo test`, without its result; a click on a summary row expands that group into its calls and results,
   a click on a calls row just that call and its result), thinking and subagent blocks, timestamps, tool outputs.
-* In-conversation search (`/`, `n`/`N`), message navigation, outline, per-message copy, focus-viewer mode.
+* Search within the conversation (Ctrl+F, F3 / Shift+F3; see the agent panel), message navigation, outline, per-message copy, focus-viewer mode.
 * Subagents and forks: the header of a session names its subagents and `/btw` forks (`s` or a click picks one to
   open), and the header of a subagent or fork names the session it came from (Shift+P or a click opens it), for
   Codex subagent threads too. Esc and `q` walk back through the conversations opened this way before they
@@ -96,8 +96,10 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
 **Deep search and the agent protocol**
 * A **Deep search** tab runs every `agent search` option (lexical, semantic, exact, hybrid; flat or grouped
   results) with evidence cards, open-at-hit and cancel.
-* A viewer **agent panel** with **Outline**, **Within** (search inside one conversation) and **Read** (message
-  ranges). Every result can show the exact text the CLI would print.
+* A viewer **agent panel** with **Within** (Ctrl+F: search inside the open conversation), **Outline** and **Read**
+  (message ranges). Within searches while you type in the Lexical (all your words in one message) and Exact modes,
+  finds and highlights every match and steps through them with F3 / Shift+F3; Semantic and Hybrid run on Enter.
+  Every result can show the exact text the CLI would print.
 * The same protocol runs headless as `claude-history-gui agent ...`.
 
 **Session actions**
@@ -331,7 +333,8 @@ command palette.
 | Ctrl/Cmd+A | Select all transcript text (viewer) |
 | Ctrl+S | Semantic result details |
 | Ctrl/Cmd+Shift+R | Reveal in file manager |
-| Ctrl/Cmd+Shift+I | Search within conversation (agent panel) |
+| Ctrl/Cmd+F, Ctrl/Cmd+Shift+I | Search within conversation (agent panel) |
+| F3 / Shift+F3 (Cmd+G / Cmd+Shift+G on macOS) | Next / previous match within the conversation |
 | Ctrl/Cmd+Shift+M | Read range (agent panel) |
 | Ctrl/Cmd+Shift+L | Debug log |
 
@@ -348,10 +351,10 @@ command palette.
 | Tab | Toggle scope All / Workspace (needs a workspace) |
 | Ctrl+T | Toggle Lexical / Semantic |
 | Shift+F10, Menu | Row context menu |
-| Ctrl+R / Ctrl+F / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable) |
+| Ctrl+R / Alt+R / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable) |
 | Ctrl+G | Show / hide automated and subagent conversations (rebindable) |
 | Alt+U | Search only your own messages, or everything again (rebindable; lexical search) |
-| Ctrl+E, Ctrl+B, Ctrl+F, Alt+B, Alt+F, Ctrl+K, Ctrl+U, Ctrl+W | Emacs-style editing in the search field (Ctrl+F moves right unless Fork is on Ctrl+F) |
+| Ctrl+E, Ctrl+B, Alt+B, Alt+F, Ctrl+K, Ctrl+U, Ctrl+W | Emacs-style editing in the search field |
 
 **Viewer**
 
@@ -362,8 +365,6 @@ command palette.
 | PageDown / PageUp | Page down / up |
 | g / Home, Shift+G / End | Top / bottom |
 | Shift+J or `]`, Shift+K or `[` | Next / previous message |
-| `/` | Find in conversation (words match like the list search); Enter commits, Esc cancels, Ctrl+U clears |
-| n / Shift+N, F3 / Shift+F3 (Cmd+G / Cmd+Shift+G on macOS) | Next / previous match |
 | t | Cycle tool display (Off, Summary, Calls, Truncated, Full) |
 | Shift+T | Toggle thinking and subagents |
 | i | Toggle timestamps |
@@ -375,9 +376,9 @@ command palette.
 | o | Outline |
 | s | Subagents and forks of the session (pick one to open; main window) |
 | Shift+P | Open the parent conversation of a subagent or fork (main window) |
-| Esc | Unwind: clear search, leave message navigation, then back to the conversation this one was opened from (`s`, Shift+P), else to the list |
+| Esc | Unwind: leave message navigation, clear the search within the conversation, then back to the conversation this one was opened from (`s`, Shift+P), else to the list |
 | q | Back to the conversation this one was opened from, else to the list |
-| Ctrl+R / Ctrl+F / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable; not in single-file windows) |
+| Ctrl+R / Alt+R / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable; not in single-file windows) |
 
 **Deep search, agent panel and dialogs**
 
@@ -387,6 +388,7 @@ command palette.
 | Down / Up | Next / previous hit (results) |
 | Enter, Ctrl/Cmd+Enter | Open the hit (Ctrl/Cmd+Enter also focuses the viewer) |
 | Esc | Cancel a running search, clear the query, then return to Conversations |
+| Enter | Within: next match (Lexical, Exact) or run the search (Semantic, Hybrid) |
 | Down or j / Up or k, Enter | Agent panel rows: move, reveal |
 | Esc | Agent panel: clear input, cancel, focus transcript |
 | y / n | Confirm / cancel in destructive confirmations (Enter does not confirm) |
@@ -397,6 +399,8 @@ command palette.
 The seven rebindable keys come from `[keys]` in `gui.toml` or `config.toml` (`resume`, `fork`, `rename`,
 `delete`, `refresh`, `all_kinds`, `user_only`; syntax such as `ctrl+r`, `f2`). Ctrl+C, Ctrl+V, Ctrl+A, Ctrl+Z, Ctrl+Y and Ctrl+W are rejected as reserved for
 clipboard and editing, so the CLI's default `user_only = "ctrl+v"` is not used here: the GUI's default is Alt+U.
+Fork is Alt+R, not the CLI's Ctrl+F, which searches within the conversation; a configuration that puts Fork (or
+another action) on Ctrl+F still wins in the list and the transcript, and the app says so once.
 Ctrl+W deletes a word in text fields and never closes a window.
 
 ## Configuration and data
@@ -405,7 +409,7 @@ Ctrl+W deletes a word in text fields and never closes a window.
 |---|---|
 | `~/.config/claude-history/config.toml` | the original CLI's settings; **read only** here, shared with the CLI |
 | `~/.config/claude-history/gui.toml` | the GUI's settings: a `[gui]` table plus overrides of `[display]`, `[resume]`, `[keys]`, `[tui]`, `[search]`, `[agent]`; written only by the Settings dialog (changed keys only, comments kept) |
-| `~/.local/state/claude-history-gui/state.json` | window bounds, pane widths, last workspace and recent folders, view defaults |
+| `~/.local/state/claude-history-gui/state.json` | window bounds, pane widths, last workspace and recent folders, view defaults, search modes and sort orders |
 | `~/.local/state/claude-history-gui/debug.log` | debug log |
 | `~/.cache/claude-history-gui/` | the list's index (`v3/roots-<hash>/`: the cards and search index the list reads), and the semantic cache and embedding model (the conversation caches of v0.1.1 and earlier are removed after the first index update) |
 

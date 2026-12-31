@@ -24,7 +24,9 @@ use crate::search::literal::{Literal, match_literal_ranges};
 use crate::search::normalize_for_search;
 use crate::search::query::ParsedQuery;
 use crate::semantic::types::SemanticRationaleKind;
-use crate::text_match::{NormalizedForm, NormalizedText, is_word_separator};
+use crate::text_match::{
+    NormalizedForm, NormalizedText, contains_cjk, is_word_separator, word_match_ranges,
+};
 use chrono::{DateTime, Local};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -930,9 +932,42 @@ impl ViewSearchQuery {
         Self(HighlightQuery::parse(query))
     }
 
+    /// The query as one exact phrase, as the agent search's exact mode reads
+    /// it: a query of quoted literals only keeps them, any other becomes one
+    /// literal without its quotes (fork; the GUI's Within tab).
+    pub fn exact(query: &str) -> Self {
+        if ParsedQuery::parse(query).is_quoted_only() {
+            return Self::parse(query);
+        }
+        let phrase = query.replace('"', "");
+        Self::parse(&format!("\"{}\"", phrase.trim()))
+    }
+
     /// Whether the query has no words or literals (finds nothing).
     pub fn is_empty(&self) -> bool {
         self.0.unquoted.is_empty() && self.0.literals.is_empty()
+    }
+
+    /// Number of terms: the words, then the quoted and `_` literals (fork).
+    pub fn term_count(&self) -> usize {
+        self.0.unquoted.split_whitespace().count() + self.0.literals.len()
+    }
+
+    /// Set `found[i]` for every term `i` (in the order of
+    /// [`Self::term_count`]) that matches `text`, whose [`NormalizedForm`] is
+    /// `form`: a message made of several texts holds the whole query when
+    /// every term matches one of them (fork). A term matches here exactly
+    /// where [`Self::match_ranges_in`] has a range for it.
+    pub fn mark_terms(&self, text: &str, form: &NormalizedForm, found: &mut [bool]) {
+        let anywhere = contains_cjk(&self.0.unquoted);
+        let words = self.0.unquoted.split_whitespace();
+        let mut terms = found.iter_mut();
+        for (word, found) in words.zip(&mut terms) {
+            *found = *found || !word_match_ranges(form.normalized(), word, anywhere).is_empty();
+        }
+        for (literal, found) in self.0.literals.iter().zip(terms) {
+            *found = *found || literal.matches(text);
+        }
     }
 
     /// Whether `text` has a match.

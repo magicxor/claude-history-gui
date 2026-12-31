@@ -1,0 +1,372 @@
+//! G tests of the Within tab: the live searches of the transcript (Lexical,
+//! Exact), their rows, positions and agent text, the remembered mode and
+//! order, and files outside the history folders (DESIGN §5.4, §9.8).
+
+use claude_history_core::browser::ListSortOrder;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext};
+
+use super::PanelFixture;
+use crate::deep_search::form::ModeChoice;
+use crate::deep_search::panel::{AgentPanel, KeyState};
+use crate::deep_search::results::{Body, HitAction, MatchModel};
+use crate::globals::app_state;
+use crate::model::AgentTab;
+use crate::persist::{RememberedSortOrder, RememberedWithinMode};
+use crate::test_support::fixtures_agent::{
+    agent_corpus, copy_outside_roots, install_agent_embedder,
+};
+use crate::test_support::fixtures_viewer::{single_file_viewer, wait_viewer_ready};
+use crate::test_support::{TestWorld, open_single_file, recording};
+use crate::viewer::ViewerPane;
+
+fn viewer<'a>(f: &PanelFixture, cx: &'a App) -> &'a ViewerPane {
+    f.ws.read(cx).viewer().read(cx)
+}
+
+/// Ctrl+F, then `query` typed.
+fn search(f: &PanelFixture, cx: &mut TestAppContext, query: &str) {
+    cx.simulate_keystrokes(f.handle, "secondary-f");
+    cx.simulate_input(f.handle, query);
+    f.wait_idle(cx);
+    f.render(cx);
+}
+
+fn matches(cx: &TestAppContext, panel: &Entity<AgentPanel>) -> MatchModel {
+    cx.read(
+        |cx| match panel.read(cx).results_of(AgentTab::Within).read(cx).body() {
+            Body::Matches(model) => (**model).clone(),
+            other => panic!("a live result, not {other:?}"),
+        },
+    )
+}
+
+fn focus(f: &PanelFixture, cx: &mut TestAppContext) -> String {
+    cx.update_window(f.handle, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| ws.qa_probe("focus", window, cx))
+    })
+    .unwrap()
+    .unwrap()
+}
+
+/// First launch: Lexical by relevance, searching while typing; the tabs are
+/// Within, Outline, Read. A click on a row shows its first match and moves
+/// the focus to the transcript; j / k move the position with the row.
+#[gpui_kit::test]
+fn within_searches_while_typing(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Outline);
+    assert_eq!(
+        AgentTab::ALL.map(AgentTab::label),
+        ["Within", "Outline", "Read"]
+    );
+    search(&f, cx, "retry");
+    assert_eq!(f.probe(cx, "agent.tab"), "within");
+    assert_eq!(f.probe(cx, "agent.within_mode"), "lexical");
+    assert_eq!(f.probe(cx, "agent.within_sort"), "relevance");
+    let model = matches(cx, &f.panel);
+    let total = model.found.total;
+    assert!(model.rows() >= 2 && total > model.rows(), "{model:?}");
+    assert_eq!(f.probe(cx, "agent.counter"), format!("1/{total}"));
+    assert_eq!(focus(&f, cx), "agent", "typing goes on");
+
+    // The rows of the list.
+    let results = f.results(cx, AgentTab::Within);
+    cx.update_window(f.handle, |_, window, cx| {
+        results.update(cx, |results, cx| results.focus_rows(window, cx))
+    })
+    .unwrap();
+    f.render(cx);
+    cx.simulate_keystrokes(f.handle, "j");
+    f.wait_idle(cx);
+    assert_eq!(f.probe(cx, "agent.selected"), "1");
+    assert_eq!(
+        f.probe(cx, "agent.counter"),
+        format!("{total} matches"),
+        "the row is selected, not shown yet"
+    );
+    let row = model.row(0).matches.len();
+    cx.simulate_keystrokes(f.handle, "enter");
+    f.wait_idle(cx);
+    assert_eq!(
+        f.probe(cx, "agent.counter"),
+        format!("{}/{total}", row + 1),
+        "the first match of the second row"
+    );
+    assert_eq!(focus(&f, cx), "viewer");
+
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click("agent-within-match-0", cx)
+    })
+    .unwrap();
+    f.wait_idle(cx);
+    assert_eq!(f.probe(cx, "agent.counter"), format!("1/{total}"));
+    let text = cx.read(|cx| viewer(&f, cx).current_match_text());
+    assert_eq!(text.map(|t| t.to_lowercase()).as_deref(), Some("retry"));
+}
+
+/// The agent text, anchors, records and commands of a live result come from
+/// core's `agent within`, on demand.
+#[gpui_kit::test]
+fn live_results_have_agent_text_on_demand(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Within);
+    search(&f, cx, "retry");
+    let full_ref = f.probe(cx, "agent.ref");
+    let ordinal = matches(cx, &f.panel).row(0).ordinal.unwrap();
+    let results = f.results(cx, AgentTab::Within);
+    let act = |cx: &mut TestAppContext, action: HitAction| {
+        cx.update_window(f.handle, |_, window, cx| {
+            results.update(cx, |results, cx| {
+                results.match_action(0, action, window, cx)
+            })
+        })
+        .unwrap();
+        f.wait_idle(cx);
+        recording(cx).clipboard().unwrap_or_default()
+    };
+    assert_eq!(act(cx, HitAction::CopyRef), full_ref);
+    assert!(
+        act(cx, HitAction::CopyReadCommand)
+            .starts_with(&format!("claude-history agent read {full_ref}:m"))
+    );
+    let anchors = act(cx, HitAction::CopyAnchors);
+    assert!(anchors.starts_with("ma_"), "{anchors}");
+    let records = act(cx, HitAction::CopyAgentRecords);
+    assert!(
+        records.starts_with("hit ") && records.contains(&format!("focus=m{ordinal}..m{ordinal}")),
+        "{records}"
+    );
+
+    cx.update_window(f.handle, |_, window, cx| {
+        results.update(cx, |results, cx| results.set_text_shown(true, window, cx))
+    })
+    .unwrap();
+    f.wait_idle(cx);
+    f.render(cx);
+    let text = f.probe(cx, "agent.text");
+    assert!(text.contains("agent-within"), "{text}");
+    assert!(text.contains(&anchors), "{text}");
+    // Top and Budget apply to it.
+    f.with(cx, |panel, window, cx| {
+        panel.toggle_within_options(cx);
+        let budget = panel.within.budget.clone();
+        budget.update(cx, |budget, cx| budget.set_value("200", window, cx));
+        panel.refresh_agent_text(cx);
+    });
+    f.wait_idle(cx);
+    f.render(cx);
+    let text = f.probe(cx, "agent.text");
+    assert!(text.contains("cut="), "{text}");
+    // Another query shows its rows again.
+    search(&f, cx, "token");
+    assert_eq!(f.probe(cx, "agent.text_shown"), "false");
+}
+
+/// The mode and the order are remembered for the next panel; an agent result
+/// follows the order too.
+#[gpui_kit::test]
+fn the_mode_and_the_order_are_remembered(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Within);
+    install_agent_embedder(cx);
+    search(&f, cx, "retry");
+    let current = |cx: &TestAppContext| {
+        let model = matches(cx, &f.panel);
+        let row: usize = f.probe(cx, "agent.selected").parse().unwrap();
+        model.row(row).ordinal
+    };
+    let ordinals = |cx: &TestAppContext| -> Vec<usize> {
+        let model = matches(cx, &f.panel);
+        (0..model.rows())
+            .map(|row| model.row(row).ordinal.unwrap())
+            .collect()
+    };
+    let before = current(cx);
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_sort(ListSortOrder::Newest, cx)
+    });
+    let newest = ordinals(cx);
+    assert!(
+        newest.windows(2).all(|pair| pair[0] > pair[1]),
+        "{newest:?}"
+    );
+    assert_eq!(current(cx), before, "the current match stays current");
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_sort(ListSortOrder::Oldest, cx)
+    });
+    let oldest = ordinals(cx);
+    assert!(
+        oldest.windows(2).all(|pair| pair[0] < pair[1]),
+        "{oldest:?}"
+    );
+
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_mode(ModeChoice::Hybrid, cx)
+    });
+    f.wait_idle(cx);
+    assert!(cx.read(|cx| viewer(&f, cx).found().is_none()));
+    assert_eq!(f.probe(cx, "agent.rows"), "0", "waits for Enter");
+    cx.simulate_keystrokes(f.handle, "enter");
+    f.wait_idle(cx);
+    let hits = |cx: &TestAppContext| -> Vec<usize> {
+        cx.read(|cx| {
+            match f
+                .panel
+                .read(cx)
+                .results_of(AgentTab::Within)
+                .read(cx)
+                .body()
+            {
+                Body::Search(model) => (0..model.hits)
+                    .map(|ix| model.hit(ix).unwrap().focus.0)
+                    .collect(),
+                other => panic!("{other:?}"),
+            }
+        })
+    };
+    let rows = hits(cx);
+    assert!(rows.len() >= 2 && rows.is_sorted(), "{rows:?}");
+    // F3 steps through agent results too, without moving the focus.
+    let next = if cfg!(target_os = "macos") {
+        "cmd-g"
+    } else {
+        "f3"
+    };
+    cx.simulate_keystrokes(f.handle, next);
+    f.wait_idle(cx);
+    assert_eq!(f.probe(cx, "agent.selected"), "0");
+    cx.simulate_keystrokes(f.handle, next);
+    f.wait_idle(cx);
+    assert_eq!(f.probe(cx, "agent.selected"), "1");
+    assert_eq!(focus(&f, cx), "agent");
+
+    cx.read(|cx| {
+        let ui = &app_state(cx).ui;
+        assert_eq!(ui.within_mode, Some(RememberedWithinMode::Hybrid));
+        assert_eq!(ui.within_sort, Some(RememberedSortOrder::Oldest));
+    });
+    let again = open_single_file(cx, &world, &corpus.retry);
+    let panel = single_panel(cx, again);
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(panel.within_mode(), ModeChoice::Hybrid);
+        assert_eq!(panel.within.sort, ListSortOrder::Oldest);
+    });
+}
+
+fn single_panel(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Entity<AgentPanel> {
+    let viewer = single_file_viewer(cx, handle);
+    cx.read(|cx| viewer.read(cx).agent_panel().clone())
+}
+
+/// A file outside the history folders, in its own window: Ctrl+F searches it;
+/// the modes that need the agent fall back to Lexical and Outline says why it
+/// is empty.
+#[gpui_kit::test]
+fn within_works_outside_the_history_folders(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let outside = copy_outside_roots(&world, &corpus.retry);
+    let handle = open_single_file(cx, &world, &outside);
+    let viewer = single_file_viewer(cx, handle);
+    wait_viewer_ready(cx, handle, &viewer);
+    cx.update(|cx| {
+        crate::globals::update_app_state(cx, |state, _| {
+            state.ui.within_mode = Some(RememberedWithinMode::Semantic)
+        })
+    });
+    let handle = {
+        // A window opened with Semantic remembered.
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
+        open_single_file(cx, &world, &outside)
+    };
+    let viewer = single_file_viewer(cx, handle);
+    wait_viewer_ready(cx, handle, &viewer);
+    let panel = cx.read(|cx| viewer.read(cx).agent_panel().clone());
+    cx.simulate_keystrokes(handle, "secondary-f");
+    let deadline = std::time::Instant::now() + super::WAIT;
+    while !cx.read(|cx| matches!(panel.read(cx).key_state(), KeyState::Unavailable(_))) {
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        assert!(std::time::Instant::now() < deadline, "no key lookup");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).within_mode()),
+        ModeChoice::Lexical
+    );
+    cx.simulate_input(handle, "retry");
+    wait_viewer_ready(cx, handle, &viewer);
+    let model = matches(cx, &panel);
+    assert!(model.found.total > 1);
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).match_counter()),
+        format!("1/{}", model.found.total)
+    );
+    assert!(cx.read(|cx| viewer.read(cx).current_match().is_some()));
+    // The choice itself is kept.
+    assert_eq!(
+        cx.read(|cx| app_state(cx).ui.within_mode),
+        Some(RememberedWithinMode::Semantic)
+    );
+    // No agent text and no refs without an agent key.
+    let results = cx.read(|cx| panel.read(cx).results_of(AgentTab::Within).clone());
+    cx.update_window(handle, |_, window, cx| {
+        results.update(cx, |results, cx| results.set_text_shown(true, window, cx))
+    })
+    .unwrap();
+    assert!(!cx.read(|cx| results.read(cx).text_view().is_shown()));
+}
+
+/// Enter in a single-file window's Outline shows the message there (the
+/// window has no workspace to open it).
+#[gpui_kit::test]
+fn a_single_file_window_reveals_its_own_rows(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let handle = open_single_file(cx, &world, &corpus.outline12);
+    let viewer = single_file_viewer(cx, handle);
+    wait_viewer_ready(cx, handle, &viewer);
+    let panel = cx.read(|cx| viewer.read(cx).agent_panel().clone());
+    cx.simulate_keystrokes(handle, "o");
+    let deadline = std::time::Instant::now() + super::WAIT;
+    while cx.read(|cx| panel.read(cx).qa_probe("agent.rows", cx)) == Some("0".into()) {
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        assert!(std::time::Instant::now() < deadline, "no outline");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    cx.simulate_keystrokes(handle, "j j enter");
+    wait_viewer_ready(cx, handle, &viewer);
+    assert_eq!(cx.read(|cx| viewer.read(cx).nav().focused()), Some(2));
+}
+
+/// Ctrl+F in Deep search with no hit selected, and in the panel's other
+/// tabs, searches the conversation the viewer shows.
+#[gpui_kit::test]
+fn ctrl_f_works_from_every_region(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Read);
+    let shown = |cx: &mut TestAppContext| {
+        f.wait_idle(cx);
+        f.render(cx);
+        assert_eq!(focus(&f, cx), "agent");
+        assert_eq!(f.probe(cx, "agent.tab"), "within");
+        cx.read(|cx| viewer(&f, cx).target().map(|target| target.path.clone()))
+    };
+    f.render(cx);
+    cx.simulate_keystrokes(f.handle, "secondary-f");
+    assert_eq!(shown(cx), Some(corpus.retry.clone()));
+    f.with(cx, |panel, _, cx| panel.hide(cx));
+    cx.simulate_keystrokes(f.handle, "secondary-2");
+    f.render(cx);
+    assert_eq!(focus(&f, cx), "deep");
+    cx.simulate_keystrokes(f.handle, "secondary-f");
+    assert_eq!(shown(cx), Some(corpus.retry.clone()));
+}

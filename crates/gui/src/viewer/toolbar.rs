@@ -1,5 +1,5 @@
 //! The viewer toolbar (DESIGN §9.10): Off|Summary|Calls|Truncated|Full,
-//! Thinking, Timing, find bar, Outline, Resume, Fork, ⋯ menu. WP2.
+//! Thinking, Timing, Outline, Resume, Fork, ⋯ menu. WP2.
 //!
 //! Every control dispatches the same action as its key (V-096) from the
 //! transcript's focus, so the viewer's own handlers (and the menus' enabled
@@ -11,13 +11,12 @@
 
 use claude_history_core::view::{ToolDisplayMode, ViewPrefs};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Action, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, Window, div, rems,
+    Action, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use super::ViewerPane;
@@ -90,8 +89,6 @@ pub struct ToolbarModel {
     pub refusals: Refusals,
     /// The header session ID differs from the file stem.
     pub header_id_differs: bool,
-    /// The find input while a search is typed.
-    pub find: Option<(Entity<InputState>, SharedString)>,
     pub outline_open: bool,
 }
 
@@ -176,17 +173,6 @@ pub fn render_toolbar(
             model.prefs.show_timing,
             Box::new(ToggleTiming),
         ))
-        .when_some(model.find, |this, (input, status)| {
-            this.child(
-                div().w(rems(16.)).child(
-                    Input::new(&input)
-                        .small()
-                        .cleanable(false)
-                        .prefix(div().text_xs().child("/"))
-                        .suffix(div().text_xs().child(status)),
-                ),
-            )
-        })
         .child(div().flex_1())
         .child(
             segmented::mark(
