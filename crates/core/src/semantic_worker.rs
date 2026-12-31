@@ -440,11 +440,11 @@ impl CacheSaver {
         saved
     }
 
-    /// The last write of an indexing run.
+    /// The last write of an indexing run, made when the worker goes idle and
+    /// when it ends: a failed one is tried again.
     fn finish(&mut self, cache: &EmbeddingCache) {
         if self.unsaved {
             self.save(cache, Self::LAST_WAIT);
-            self.unsaved = false;
         }
     }
 }
@@ -769,7 +769,6 @@ fn index_slice(
         // A command is waiting; the next slice continues after it.
         Err(AppError::SemanticSearchCancelled) => return false,
         Err(error) => {
-            saver.finish(&state.cache);
             outbox.post(SemanticSearchMessage::IndexingFailed {
                 error: error.to_string(),
             });
@@ -813,7 +812,6 @@ fn index_slice(
         return false;
     }
 
-    saver.finish(&state.cache);
     if let Some(response) = rank_current(
         worker,
         state,
@@ -2073,6 +2071,26 @@ mod tests {
             refreshed.last().unwrap().progress,
             SemanticProgress::Complete
         );
+    }
+
+    /// Fork: what a failed write did not save is written by the next one.
+    #[test]
+    fn a_failed_last_write_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let cache = cache_of(root.path());
+        let mut saver = CacheSaver {
+            path: Some(blocked.join("embeddings.bin")),
+            unsaved: true,
+        };
+        saver.finish(&cache);
+        assert!(saver.unsaved, "nothing was written");
+
+        let path = root.path().join("cache").join("embeddings.bin");
+        saver.path = Some(path.clone());
+        saver.finish(&cache);
+        assert!(!saver.unsaved && path.exists());
     }
 
     /// Fork: a cache from before the limit, or from a version that protected
