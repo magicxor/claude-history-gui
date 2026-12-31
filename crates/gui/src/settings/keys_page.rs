@@ -2,7 +2,7 @@
 //! (`keymap::validate_keys`, DESIGN §8.5). WP6. Pure logic: the dialog feeds
 //! it the text of each key field and shows its result.
 
-use claude_history_core::config::ConfigFile;
+use claude_history_core::config::{ConfigFile, DeleteKey};
 
 use super::draft::{Field, SettingsDraft, Value, effective_keys, parse_key_text};
 use crate::keymap;
@@ -12,7 +12,7 @@ use crate::model::KeyAction;
 /// not parse, or that the keymap rejects (reserved keys), is an error and the
 /// draft keeps its previous value. The error is the message shown under the
 /// field (`Unknown modifier: hyper`, `ctrl+c is reserved for clipboard and
-/// editing`, …).
+/// editing`, …). `none` leaves Delete, and only Delete, without a key.
 pub fn apply_key_text(
     draft: &mut SettingsDraft,
     cli: &ConfigFile,
@@ -22,6 +22,13 @@ pub fn apply_key_text(
     let field = Field::Key(action);
     if text.trim().is_empty() {
         draft.reset(field);
+        return Ok(());
+    }
+    if DeleteKey::is_none_text(text) {
+        if action != KeyAction::Delete {
+            return Err("Only Delete can have no key".to_string());
+        }
+        draft.set(field, Value::NoKey);
         return Ok(());
     }
     let chord = parse_key_text(text)?;
@@ -49,10 +56,10 @@ pub fn warnings(draft: &SettingsDraft, cli: &ConfigFile) -> Vec<String> {
         .iter()
         .map(|(action, error)| {
             format!(
-                "{} = {} was not applied: {error}; {} stays in effect",
+                "{} = {} was not applied: {error}; using {}",
                 action.config_key(),
-                keymap::chord_of(&configured, *action).config_string(),
-                keymap::chord_of(&installed, *action).config_string()
+                keymap::key_text(keymap::chord_of(&configured, *action)),
+                keymap::key_text(keymap::chord_of(&installed, *action))
             )
         })
         .collect();
@@ -65,6 +72,7 @@ pub fn warnings(draft: &SettingsDraft, cli: &ConfigFile) -> Vec<String> {
 pub fn initial_text(draft: &SettingsDraft, action: KeyAction) -> String {
     match draft.value(Field::Key(action)) {
         Value::Key(chord) => chord.config_string(),
+        Value::NoKey => DeleteKey::NONE_TEXT.to_string(),
         _ => String::new(),
     }
 }

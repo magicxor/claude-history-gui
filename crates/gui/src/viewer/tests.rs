@@ -4360,6 +4360,7 @@ mod gui {
     fn v090_s033_single_file_window_restrictions(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let (handle, viewer, _) = open_viewer(cx, &world, &long_conversation(3), &[]);
+        crate::test_support::fixtures_ops::bind_delete_key(cx);
         recording(cx).clear_calls();
         keys(cx, handle, &viewer, "ctrl-x");
         keys(cx, handle, &viewer, "ctrl-r");

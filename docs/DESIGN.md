@@ -774,10 +774,10 @@ selection (A1). Right-click also selects and previews the row (the list keeps fo
 │ Search within convers… Ctrl+F│
 │ Outline                      │
 │ ──────────────────────────── │
-│ Delete…              Ctrl+X  │
+│ Delete…                      │
 └──────────────────────────────┘
 ```
-Shortcut labels come from the live keymap. Items that need a known source (Resume, Fork, Rename, Delete) are
+Shortcut labels come from the live keymap (Delete has no key by default, §8.5). Items that need a known source (Resume, Fork, Rename, Delete) are
 disabled for targets with an unknown source, and each one the conversation's capabilities refuse (core
 `history::actions::capabilities_of`, eea6d37: Rename of a Codex thread, all four for an orphaned thread; fork: Fork,
 Rename and Delete of every Copilot session) is disabled too. While loading, Rename and Delete are disabled, and Resume and Fork until the rows are listed newest
@@ -2002,10 +2002,16 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 Seven actions — **Resume, Fork, Rename, Delete, Refresh**, **ToggleAllKinds** (Show automated and subagent
 conversations, upstream cb990e6) and **ToggleUserOnly** (Search only your own messages, upstream ae7ae39) — take
 their keystroke from the effective `KeyBindings` (`gui.toml [keys]` > `config.toml [keys]` > defaults ctrl+r,
-alt+r, f2, ctrl+x, ctrl+l, ctrl+g, alt+u; core `settings::EffectiveSettings::keys`). **[dev]** Fork defaults to
+alt+r, f2, no key for Delete, ctrl+l, ctrl+g, alt+u; core `settings::EffectiveSettings::keys`). **[dev]** Fork defaults to
 `alt+r`, next to Resume: upstream's `ctrl+f` searches within the conversation. **[dev]** `user_only` defaults
 to `alt+u`: upstream's `ctrl+v` is paste in the search field and reserved below (a `config.toml` that sets `ctrl+v`
-keeps Alt+U, with the usual debug-log line). Registration order rename, user only, all kinds, refresh, fork, resume,
+keeps Alt+U, with the usual debug-log line). **[dev]** Delete has no key by default: upstream's `ctrl+x` is cut
+everywhere else, and a deletion is final. It stays in the row menu, the Session menu, the viewer's `⋯` menu and the
+palette; without a key it has no hint (§8.7) and no row in the Shortcuts dialog, and Ctrl+X only cuts in text fields.
+`KeyBindings::delete` is an `Option`; `[keys] delete` is a `DeleteKey`: a key, or `"none"` = no key, so gui.toml can
+turn a config.toml key off (absent = config.toml's key, else none; Reset removes the line). `"none"` is
+gui.toml only: the CLI cannot parse it, so `load_config_from` rejects it in config.toml, like `[resume.copilot]`.
+The other six always have a key. Registration order rename, user only, all kinds, refresh, fork, resume,
 delete (later wins): the TUI check order delete > resume > fork > refresh > all kinds > user only > rename (C-028).
 ToggleAllKinds and ToggleUserOnly are list actions (the viewer's binding is forwarded to the list; not persisted, as
 upstream). Each is registered in `ConversationList && !ListToolbar`, `ConversationList >
@@ -2052,7 +2058,7 @@ pub fn binding_labels(action: &dyn Action, context: &str, cx: &App) -> Vec<Share
 pub fn help_rows() -> &'static [HelpRow];                          // §8.7
 // (as built) a row lists key *pairs* of possibly different actions, a condition and the windows it applies to:
 pub struct HelpKey { pub action: fn() -> Box<dyn Action>, pub keystroke: Option<&'static str> } // None = every live binding
-pub enum HelpWhen { Always, Bound(fn() -> Box<dyn Action>) }      // Ctrl+T / Ctrl+S rows only while ToggleSearchMode is bound
+pub enum HelpWhen { Always, Bound(fn() -> Box<dyn Action>) }      // Ctrl+T / Ctrl+S rows only while ToggleSearchMode is bound, Delete only with a key
 pub enum HelpWindows { All, MainOnly, SingleFileOnly }
 pub struct HelpRow { pub section: HelpSection, pub keys: &'static [HelpKey], pub context: &'static str,
                      pub label: &'static str, pub single_file_label: Option<&'static str>,
@@ -2081,7 +2087,7 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
   are shown only for the region that has focus, after state (counts, activity), in priority order; chips that do
   not fit the measured width are dropped from the lowest priority up; `F1 help`, `Ctrl+G all kinds` and `Alt+U you
   only` always stay.
-  * List footer (priority order): `⏎ open`, Resume `resume`, Fork `fork`, Rename `rename`, Delete `delete`
+  * List footer (priority order): `⏎ open`, Resume `resume`, Fork `fork`, Rename `rename`, Delete `delete` (only with a key set)
     (open/resume/fork dimmed until the rows are listed (`ListPane::list_ready`), rename/delete while loading),
     `Tab All|Prj` (only with a workspace; active value accent/bold), `Ctrl+G all kinds` (only while automated and
     subagent conversations are listed; accent/bold, upstream's `^G·all kinds`; never dropped, like `F1 help`), `Alt+U
@@ -2090,7 +2096,7 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     (only when ToggleSearchMode is bound; active value accent/bold), `F1 help`; picker mode puts `Esc cancel` first.
     Semantic activity or the refresh indicator replaces the hints (TUI parity).
   * Viewer status (priority order, search inactive): `Ctrl+F search`, `e export`, `y yank`, Resume `resume`, Fork `fork`,
-    Delete `del`, `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. A Within
+    Delete `del` (only with a key set), `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. A Within
     search with matches: `F3 next`, `Shift+F3 prev`, `<i>/<n>` (`<n> matches` before the first step), `Esc clear`; in a narrow
     pane first the previous, then the clear hint goes.
 * The Shortcuts dialog lists `help_rows()` grouped by section; keys = `binding_labels(...)` joined with ` / `,
@@ -2100,14 +2106,14 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     `Ctrl+D` Half page down; `Ctrl+U` Kill to start of line; `Ctrl+K` Kill to end of line; `PgUp / PgDn` Jump by page;
     `Home / End` Jump to first/last; `Tab` Toggle scope (All/Project); `Ctrl+T` Toggle semantic search (only if
     bound); `Ctrl+S` Semantic details (only if Ctrl+T bound); `Enter` Open viewer; `Ctrl+O` Select and exit;
-    `Ctrl+W` Delete word; Resume; Fork resume; Rename; Delete; Refresh conversations; Show automated and subagent
+    `Ctrl+W` Delete word; Resume; Fork resume; Rename; Delete (only with a key set); Refresh conversations; Show automated and subagent
     conversations (cb990e6); Search only your own messages (ae7ae39; upstream's help adds `(lexical)`); `Esc` Clear
     search (TUI: Quit —
     PD6); plus GUI rows `Ctrl+E` End of line, `Alt+B / Alt+F` Word left/right, `Shift+F10` Row menu.
   * **Viewer** (TUI order): `j / ↓` Scroll down; `k / ↑` Scroll up; `J / ]` Next message; `K / [` Previous message;
     `d / Ctrl+D` Half page down; `u / Ctrl+U` Half page up; `g / Home` Jump to top; `G / End` Jump to bottom; `t` Cycle tools: off/sum/calls/trunc/full (TUI text, d0aca95, a60dfe9); `T`
     Toggle thinking; `i` Toggle timing; `e` Export to file; `y` Copy to clipboard / message; `p` Show file path; `Y` Copy path; `I` Copy
-    session ID; Subagents and forks (`s`); Open parent conversation (`P`); Resume; Fork resume; Delete; `q / Esc` Back (upstream 3c2ffeb; single-file: `Close`); plus GUI rows `x`
+    session ID; Subagents and forks (`s`); Open parent conversation (`P`); Resume; Fork resume; Delete (only with a key set); `q / Esc` Back (upstream 3c2ffeb; single-file: `Close`); plus GUI rows `x`
     Expand/collapse tool output, `o` Outline, `Ctrl+C` Copy selection.
   * **Agent panel**, **Deep search**, **Global** (Quit, Command palette, Settings, Keyboard shortcuts, Open JSONL
     file, Choose workspace, Focus conversations / deep search / viewer, Next/previous region (F6), Focus viewer mode,
@@ -2118,7 +2124,7 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
 
 | Conflict | Resolution |
 |---|---|
-| `ctrl-x` Delete vs Input Cut (consumed even with no selection) | `ConversationList > Input` duplicate (verified GK-INFRA §8.4). In the agent panel's inputs, Cut wins. |
+| `[keys] delete = "ctrl+x"` (no key by default) vs Input Cut (consumed even with no selection) | Without it Cut works in every input. Set: `ConversationList > Input` duplicate (verified GK-INFRA §8.4) wins in the list search; in the agent panel's inputs, Cut wins. |
 | `secondary-f` Search within vs Input Search | `Workspace > Input` / `SingleFileWindow > Input` duplicates registered after gpui-kit → win. The agent text view (a searchable `Textarea`) gives the key up too; dialogs are outside the window contexts, so their text views keep their own search. |
 | `ctrl-f` in `[keys]` | The user binding wins in the list and the transcript; reported (§8.5). |
 | `home`/`end` rows vs Input caret | `ConversationList > Input` duplicates; caret via `ctrl-home/end`. |
@@ -2878,7 +2884,7 @@ the worker (§9.6); Active search `refresh`ed. Clicking an expandable control al
    refused up front, step 1); dialog stays open, input kept). `NoTarget` (the conversation left the list meanwhile) → inline `This conversation
    is no longer in the list`.
 
-### 11.9 Delete (Ctrl+X, menus, palette, row menu; list or viewer; K4)
+### 11.9 Delete (menus, palette, row menu, `[keys] delete` if set; list or viewer; K4)
 1. Capture `target`; while loading, unknown source or single-file → no-op; refused by its capabilities (an orphaned
    Codex thread, eea6d37; any Copilot session, fork: `Deleting CP sessions is not supported`, the CLI has no delete
    command) → warning toast with core's refusal (§11.8 step 1), checked again with the live corpus
@@ -3350,7 +3356,7 @@ when no config key is set and restore_session is on) or `Default: <value>`; "App
 | Search | Index in the background | `[gui] background_indexing` | Switch | default on; off also stops the automatic model download (§7.6) | immediately |
 | Search | Excluded projects | `[tui] exclude_projects` | list editor | exact names; `repo` also hides `repo/<worktree>`; also hides from Deep search | immediately (Deep search: next run) |
 | Search | Excluded working directories | `[tui] exclude_paths` (982aea9) | list editor | literal prefixes of the first recorded cwd (case-insensitive on Windows; e.g. `/tmp/`, `C:\Users\me\AppData\Local\Temp\`); also Deep search | immediately; Deep search next run |
-| Keys | Resume, Fork, Rename, Delete, Refresh, Show automated and subagent conversations, Search only your own messages | `[keys] …` (`all_kinds`, `user_only`: default `alt+u`, **[dev]** upstream `ctrl+v`, ae7ae39) | text inputs (`ctrl+r` syntax) + live warnings | §8.5 | immediately |
+| Keys | Resume, Fork, Rename, Delete, Refresh, Show automated and subagent conversations, Search only your own messages | `[keys] …` (`all_kinds`, `user_only`: default `alt+u`, **[dev]** upstream `ctrl+v`, ae7ae39; `delete`: default none) | text inputs (`ctrl+r` syntax; Delete also takes `none` = no key, as a note under it says; other actions refuse it with `Only Delete can have no key`; empty = Reset) + live warnings | §8.5 | immediately |
 | Resume | Claude Code command | `[resume] command` (8a99ccc) | list editor, one word per line | the program (name on PATH or path; `~/`, relative to the launch folder) then its leading arguments; one word is saved as a string, more as an array, none removes the key; shows the same probe as the program row (`runs <command> · resolved: <path>`); a page note explains the words, `~/`, relative paths and that aliases need a script; default `claude` | next resume |
 | Resume | Default arguments | `[resume] default_args` | list editor | Claude only, after the command's arguments | next resume |
 | Resume | Pi / OMP / Codex command | `[resume.pi]` / `[resume.omp]` / `[resume.codex] command` (8a99ccc) | list editor | as the Claude Code command; Codex's also runs `codex delete` | next resume |

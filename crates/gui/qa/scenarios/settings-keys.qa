@@ -51,7 +51,10 @@ wait-for list.loading == false 15s
 
 # Cancel discards.
 key secondary-,
+wait-for dialog == settings 5s
+wait 300ms
 click settings:page:Keys
+wait 300ms
 click settings:input:keys.fork
 key secondary-a
 type "ctrl+g"

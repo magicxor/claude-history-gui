@@ -11,6 +11,7 @@ use crate::actions::{CommandPalette, OpenSettings, Rename, ShowShortcuts};
 use crate::help::shortcuts::{self, ShortcutRow};
 use crate::keymap;
 use crate::model::HelpSection;
+use crate::test_support::fixtures_ops::bind_delete_key;
 use crate::test_support::{TestWorld, open_main, open_single_file};
 
 fn render(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -170,7 +171,17 @@ fn the_viewer_section_lists_the_tui_labels_with_live_keys(cx: &mut TestAppContex
         label("e")
     );
     assert_eq!(row(&rows, viewer, "Resume").keys.as_ref(), label("ctrl-r"));
-    assert_eq!(row(&rows, viewer, "Delete").keys.as_ref(), label("ctrl-x"));
+    // Delete has no key by default: no row, until one is set.
+    let delete_rows = |cx: &mut TestAppContext| {
+        cx.read(|cx| shortcuts::shortcut_rows(false, cx))
+            .iter()
+            .filter(|row| row.label.as_ref() == "Delete")
+            .map(|row| row.keys.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(delete_rows(cx).is_empty());
+    bind_delete_key(cx);
+    assert_eq!(delete_rows(cx), [label("ctrl-x"), label("ctrl-x")]);
 }
 
 /// C-053: the rows carry live keys: after rebinding Rename to F3 the Rename

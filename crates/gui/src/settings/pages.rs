@@ -57,7 +57,7 @@ pub fn placeholder(field: Field, config: &LayeredConfig) -> SharedString {
         Field::DefaultWorkspace => "none".into(),
         Field::Key(action) => {
             let effective = draft::effective_keys(&config.cli, &Default::default());
-            keymap::chord_of(&effective, action).config_string().into()
+            keymap::key_text(keymap::chord_of(&effective, action)).into()
         }
         Field::AgentOutputChars | Field::AgentTop | Field::AgentWithinTop | Field::AgentHits => {
             let cli = draft::cli_value(field, &config.cli);
@@ -641,7 +641,9 @@ impl SettingsDialog {
             .map(|action| {
                 let field = Field::Key(action);
                 let control = self.text_input(field);
-                self.row(field, control, None, cx)
+                let note = (action == KeyAction::Delete)
+                    .then(|| self.note("none = no key, whatever config.toml sets.", cx));
+                self.row(field, control, note, cx)
             })
             .collect();
         let warnings = self.key_warnings();

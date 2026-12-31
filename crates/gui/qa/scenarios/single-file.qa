@@ -23,7 +23,7 @@ key ctrl-r
 expect dialog == none
 key alt-r
 expect dialog == none
-key ctrl-x
+action history::Delete
 expect dialog == none
 key f2
 expect dialog == none

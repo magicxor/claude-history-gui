@@ -170,7 +170,7 @@ clear-toasts
 shot cross-pane-renamed-light
 
 # ----- X-038: delete removal, three times (from the transcript) ---------------------------------
-key ctrl-x
+action history::Delete
 wait-for dialog == delete 10s
 key y
 wait-for dialog == none 10s
@@ -183,7 +183,7 @@ key escape
 key down
 key enter
 wait-for viewer.status == ready 10s
-key ctrl-x
+action history::Delete
 wait-for dialog == delete 10s
 key y
 wait-for busy.delete_removal_runs == 2 10s
@@ -191,7 +191,7 @@ key escape
 key down
 key enter
 wait-for viewer.status == ready 10s
-key ctrl-x
+action history::Delete
 wait-for dialog == delete 10s
 key y
 wait-for busy.delete_removal_runs == 3 10s

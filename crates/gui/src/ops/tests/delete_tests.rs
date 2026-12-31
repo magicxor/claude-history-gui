@@ -6,16 +6,18 @@ use std::path::{Path, PathBuf};
 
 use claude_history_core::history::model::SourceKind;
 use claude_history_core::maintenance::{execute_session_delete, plan_session_delete};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use super::{dialog_id, has_dialog, render, toast};
+use crate::actions::Delete;
 use crate::ops::delete::{self, DIALOG_ID};
 use crate::test_support::fault;
 use crate::test_support::fixtures_list::{Gate, ListFixture, SessionSpec, install_fake_embedder};
 use crate::test_support::fixtures_ops::{
-    OpsFixture, claude_session, omp_session, pi_session, project_dir, two_copies,
+    OpsFixture, bind_delete_key, claude_session, omp_session, pi_session, project_dir, two_copies,
 };
-use crate::test_support::{TestWorld, synth};
+use crate::test_support::{TestWorld, kbd, synth};
 
 /// Every file below the world's data folders (Claude, Pi, OMP).
 fn snapshot(world: &TestWorld) -> BTreeSet<PathBuf> {
@@ -41,6 +43,7 @@ fn snapshot(world: &TestWorld) -> BTreeSet<PathBuf> {
 
 fn open_delete(cx: &mut TestAppContext, f: &OpsFixture, path: &Path) {
     f.select(cx, path);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()), "Ctrl+X opens the confirmation");
@@ -48,7 +51,118 @@ fn open_delete(cx: &mut TestAppContext, f: &OpsFixture, path: &Path) {
     render(cx, f.handle());
 }
 
-/// L-037, A-025: Ctrl+X opens `Delete "<title>"?`; Enter leaves the file and
+/// Whether the list footer and the viewer's status bar have a Delete hint,
+/// and the palette's shortcut text of Delete.
+fn delete_hints(cx: &mut TestAppContext, f: &OpsFixture) -> (bool, bool, Vec<String>) {
+    f.focus_list(cx);
+    let list = f.list_pane().clone();
+    cx.update_window(f.handle(), |_, window, cx| {
+        window.render_frame(cx);
+        let footer = list.read(cx).footer_model_for_width(80.0, window, cx);
+        let chip = footer
+            .chips
+            .iter()
+            .any(|chip| chip.kind == crate::list::footer::ChipKind::Delete);
+        let hint = crate::viewer::status::hints(crate::model::ViewerMode::Main, window)
+            .iter()
+            .any(|hint| hint.label == "del");
+        let focus = window.focused(cx);
+        let palette = crate::palette::palette_groups_for(focus.as_ref(), window, cx)
+            .iter()
+            .flat_map(|group| &group.entries)
+            .filter(|entry| entry.action.partial_eq(&Delete))
+            .map(|entry| entry.shortcut_label().unwrap_or_default())
+            .collect();
+        (chip, hint, palette)
+    })
+    .unwrap()
+}
+
+/// Delete has no key by default: Ctrl+X opens nothing in the list or the
+/// viewer and still cuts text in the search field; no hint names a key. The
+/// action itself (menus, palette) works from both.
+#[gpui_kit::test]
+fn delete_has_no_default_key(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let path = claude_session(&world, "proj", 1, "Fix login bug");
+    let f = OpsFixture::open(cx, &world, &[]);
+    assert_eq!(delete_hints(cx, &f), (false, false, vec![String::new()]));
+
+    f.select(cx, &path);
+    f.press(cx, "ctrl-x");
+    f.settle(cx);
+    assert!(!has_dialog(cx, f.handle()), "the list");
+    f.list.type_text(cx, "login");
+    f.recording.clear_calls();
+    f.press(cx, "secondary-a");
+    f.press(cx, "secondary-x");
+    f.settle(cx);
+    assert!(!has_dialog(cx, f.handle()), "the search field");
+    assert_eq!(f.clipboard_writes(), ["login"], "it cuts");
+    assert_eq!(f.list.read(cx, |list, cx| list.query(cx)).as_ref(), "");
+
+    f.open_in_viewer(cx, &path);
+    f.press(cx, "ctrl-x");
+    f.settle(cx);
+    assert!(!has_dialog(cx, f.handle()), "the viewer");
+    assert!(path.is_file());
+
+    for in_viewer in [true, false] {
+        if !in_viewer {
+            f.select(cx, &path);
+        }
+        cx.dispatch_action(f.handle(), Delete);
+        f.settle(cx);
+        assert_eq!(dialog_id(cx), DIALOG_ID);
+        assert!(has_dialog(cx, f.handle()), "in the viewer: {in_viewer}");
+        f.press(cx, "n");
+        f.settle(cx);
+    }
+}
+
+/// `[keys] delete` in config.toml works in the list and the viewer and is
+/// shown.
+#[gpui_kit::test]
+fn a_configured_delete_key_works_and_is_shown(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let path = claude_session(&world, "proj", 1, "Fix login bug");
+    world.write_config(Some("[keys]\ndelete = \"ctrl+x\"\n"), None);
+    let f = OpsFixture::open(cx, &world, &[]);
+    assert_eq!(delete_hints(cx, &f), (true, true, vec![kbd("ctrl-x")]));
+    for in_viewer in [false, true] {
+        if in_viewer {
+            f.open_in_viewer(cx, &path);
+        } else {
+            f.select(cx, &path);
+        }
+        f.press(cx, "ctrl-x");
+        f.settle(cx);
+        assert!(has_dialog(cx, f.handle()), "in the viewer: {in_viewer}");
+        f.press(cx, "n");
+        f.settle(cx);
+    }
+}
+
+/// `delete = "none"` in gui.toml beats a key in config.toml.
+#[gpui_kit::test]
+fn gui_toml_turns_a_configured_delete_key_off(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let path = claude_session(&world, "proj", 1, "Fix login bug");
+    world.write_config(
+        Some("[keys]\ndelete = \"ctrl+x\"\n"),
+        Some("[keys]\ndelete = \"none\"\n"),
+    );
+    let f = OpsFixture::open(cx, &world, &[]);
+    assert_eq!(delete_hints(cx, &f), (false, false, vec![String::new()]));
+    f.select(cx, &path);
+    f.press(cx, "ctrl-x");
+    f.open_in_viewer(cx, &path);
+    f.press(cx, "ctrl-x");
+    f.settle(cx);
+    assert!(!has_dialog(cx, f.handle()));
+}
+
+/// L-037, A-025: Ctrl+X, once set, opens `Delete "<title>"?`; Enter leaves the file and
 /// the dialog; Shift+Y deletes; `n`, Shift+N and Esc cancel.
 #[gpui_kit::test]
 fn delete_confirmation_keys(cx: &mut TestAppContext) {
@@ -243,6 +357,7 @@ fn delete_from_the_viewer_clears_it_and_keeps_the_position(cx: &mut TestAppConte
     let third = order[2].clone();
     f.select(cx, &third);
     let viewer = f.open_in_viewer(cx, &third);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()), "Ctrl+X in the viewer opens it");
@@ -313,6 +428,7 @@ fn delete_during_a_lexical_search(cx: &mut TestAppContext) {
     let f = OpsFixture::open(cx, &world, &[]);
     f.list.type_text(cx, "synthetic");
     let victim = f.list.selected_path(cx).expect("a selected row");
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()));
@@ -338,6 +454,7 @@ fn delete_during_a_semantic_search(cx: &mut TestAppContext) {
     f.press(cx, "ctrl-t");
     f.list.type_text(cx, "synthetic");
     let victim = f.list.selected_path(cx).expect("a selected row");
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()));
@@ -471,6 +588,7 @@ fn delete_from_the_viewer_titles_the_renamed_conversation(cx: &mut TestAppContex
     cx.simulate_input(f.handle(), "New title");
     f.press(cx, "enter");
     f.settle(cx);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     render(cx, f.handle());
@@ -488,6 +606,7 @@ fn delete_from_the_viewer_ignores_a_moved_selection(cx: &mut TestAppContext) {
     let other = claude_session(&world, "proj", 2, "Other");
     let f = OpsFixture::open(cx, &world, &[]);
     f.open_in_viewer(cx, &shown);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()));

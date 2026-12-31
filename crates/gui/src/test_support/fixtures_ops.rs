@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use claude_history_core::config::{KeyBindings, KeyChord};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use crate::list::ListPane;
@@ -30,6 +31,16 @@ use crate::workspace::Workspace;
 use super::fixtures_list::{ListFixture, SessionSpec};
 use super::fixtures_viewer::wait_viewer_ready;
 use super::{TestWorld, recording, synth};
+
+/// Give Delete, which has no key by default, `Ctrl+X` (the other actions keep
+/// their default keys), as `[keys] delete = "ctrl+x"` does.
+pub fn bind_delete_key(cx: &mut TestAppContext) {
+    let keys = KeyBindings {
+        delete: Some(KeyChord::ctrl('x')),
+        ..KeyBindings::default()
+    };
+    cx.update(|cx| crate::keymap::install_user_bindings(cx, &keys).expect("a valid key"));
+}
 
 /// A fake program the resume can resolve: `<home>/bin/fake-<name>.cmd`
 /// (Windows) or an executable `fake-<name>` script (Unix). Never run: tests

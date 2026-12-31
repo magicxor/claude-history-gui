@@ -8,7 +8,7 @@ use super::{has_dialog, render, settle, wait_for};
 use crate::globals::{BusySpan, UiBusy, debug_buffer};
 use crate::model::DebugLogTab;
 use crate::ops::rename::LastRename;
-use crate::test_support::fixtures_ops::{OpsFixture, claude_session};
+use crate::test_support::fixtures_ops::{OpsFixture, bind_delete_key, claude_session};
 use crate::test_support::{TestWorld, global_lock};
 
 fn record(cx: &TestAppContext, span: BusySpan) -> Option<crate::globals::BusyRecord> {
@@ -67,6 +67,7 @@ fn x038_the_ui_spans_are_measured_end_to_end(cx: &mut TestAppContext) {
 
     // Delete removal.
     f.select(cx, &doomed);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     for _ in 0..100 {
         settle(cx);

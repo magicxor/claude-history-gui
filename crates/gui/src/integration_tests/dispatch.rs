@@ -8,7 +8,9 @@ use gpui_kit::{Action, AnyWindowHandle, AppContext as _, MenuItem, TestAppContex
 use super::{click_row, has_dialog, probe, render, settle, shown_path, viewer_of, wait_for};
 use crate::globals::OpenTargets;
 use crate::ops::export::LastExportMenu;
-use crate::test_support::fixtures_ops::{OpsFixture, claude_session, write_gui_config};
+use crate::test_support::fixtures_ops::{
+    OpsFixture, bind_delete_key, claude_session, write_gui_config,
+};
 use crate::test_support::fixtures_viewer::{draw, wait_viewer_ready};
 use crate::test_support::{TestWorld, recording};
 
@@ -266,6 +268,7 @@ fn x002_a_pi_conversation_from_a_hit_deletes_with_the_pi_plan(cx: &mut TestAppCo
     assert_eq!(shown_path(cx, &ws), Some(pi.clone()));
     assert_eq!(probe(cx, handle, &ws, "focus"), "viewer");
 
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     wait_dialog(cx, handle);
     let held = held(cx);

@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, KeyContext, TestAppContext,
 };
 
-use crate::actions::{OpenSettings, Refresh, Resume, SetThemeDark, SetThemeLight};
+use crate::actions::{Delete, OpenSettings, Refresh, Resume, SetThemeDark, SetThemeLight};
 use crate::globals::{app_state, last_toast};
 use crate::keymap;
 use crate::model::{KeyAction, OpenPathsOptions, SettingsPage};
@@ -336,6 +336,62 @@ fn saved_key_bindings_apply_live(cx: &mut TestAppContext) {
             parse_key_binding("alt+r").unwrap()
         );
     });
+}
+
+/// Settings → Keys shows a Delete without a key as `none`, takes a key and
+/// `none`, applies both live, and Reset returns to config.toml's key, which
+/// Settings never writes.
+#[gpui_kit::test]
+fn the_delete_key_can_be_set_turned_off_and_reset(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let (handle, _ws) = open_main(cx, &world, &[]);
+    let field = Field::Key(KeyAction::Delete);
+    let placeholder = |cx: &mut TestAppContext| {
+        cx.read(|cx| settings::pages::placeholder(field, &app_state(cx).config).to_string())
+    };
+    let labels = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            keymap::binding_labels(&Delete, "Workspace Viewer", cx)
+                .iter()
+                .map(|label| label.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let dialog = open_dialog(cx, handle);
+    assert_eq!(placeholder(cx), "none");
+    assert_eq!(
+        dialog.read_with(cx, |d, cx| d.source_line(field, cx)),
+        "Default: none"
+    );
+    set_text(cx, handle, &dialog, field, "alt+d");
+    save(cx, handle, &dialog);
+    assert_eq!(read_gui(&world).trim(), "[keys]\ndelete = \"alt+d\"");
+    assert_eq!(labels(cx), [kbd("alt-d")]);
+
+    // The same user now has a key in config.toml.
+    let cli = "[keys]\ndelete = \"ctrl+x\"\n";
+    world.write_config(Some(cli), None);
+    cx.update(settings::reload_config);
+    cx.run_until_parked();
+    assert_eq!(placeholder(cx), "ctrl+x");
+    let dialog = open_dialog(cx, handle);
+    set_text(cx, handle, &dialog, field, "none");
+    assert!(dialog.read_with(cx, |d, _| d.field_error(field).is_none() && d.can_save()));
+    save(cx, handle, &dialog);
+    assert_eq!(read_gui(&world).trim(), "[keys]\ndelete = \"none\"");
+    assert!(labels(cx).is_empty());
+    assert_eq!(cx.read(|cx| app_state(cx).settings.keys.delete), None);
+
+    let dialog = open_dialog(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        dialog.update(cx, |dialog, cx| dialog.reset(field, window, cx))
+    })
+    .unwrap();
+    save(cx, handle, &dialog);
+    assert!(!read_gui(&world).contains("delete"));
+    assert_eq!(labels(cx), [kbd("ctrl-x")]);
+    let config = world.env.config_file().unwrap();
+    assert_eq!(std::fs::read_to_string(config).unwrap(), cli);
 }
 
 /// C-027: Settings shows `Unknown modifier: hyper` for `hyper+x`, Save is

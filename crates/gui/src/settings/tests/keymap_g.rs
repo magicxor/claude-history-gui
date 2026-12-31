@@ -416,7 +416,7 @@ fn chords_with_all_kinds(
         user_only: KeyBindings::default().user_only,
         fork: parse_key_binding(fork).unwrap(),
         resume: parse_key_binding(resume).unwrap(),
-        delete: parse_key_binding(delete).unwrap(),
+        delete: parse_key_binding(delete).ok(),
     }
 }
 
@@ -745,7 +745,7 @@ fn reserved_keys_are_never_bound(cx: &mut TestAppContext) {
     let (_handle, _ws) = open_main(cx, &world, &[]);
     for reserved in ["ctrl+c", "ctrl+v", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+w"] {
         let keys = KeyBindings {
-            delete: parse_key_binding(reserved).unwrap(),
+            delete: parse_key_binding(reserved).ok(),
             ..KeyBindings::default()
         };
         let result = cx.update(|cx| keymap::install_user_bindings(cx, &keys));
@@ -757,9 +757,39 @@ fn reserved_keys_are_never_bound(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     cx.update(|cx| {
-        let got = winner(cx, "ctrl-x", LIST);
-        assert!(got.is_some_and(|a| a.partial_eq(&Delete)));
+        let got = winner(cx, "ctrl-w", LIST_INPUT);
+        assert!(got.is_some_and(|a| a.partial_eq(&DeleteToPreviousWordStart)));
+        assert!(keymap::binding_labels(&Delete, "", cx).is_empty());
     });
+}
+
+/// Delete has no key by default: Ctrl+X does nothing in the list and the
+/// transcript and cuts in the search field. Taking a set key away live
+/// brings that back.
+#[gpui_kit::test]
+fn ctrl_x_reaches_delete_only_when_it_is_set(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let (_handle, _ws) = open_main(cx, &world, &[]);
+    let unbound = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            for declaration in [LIST, VIEWER] {
+                let got = winner(cx, "ctrl-x", declaration);
+                assert_eq!(name_of(&got), "nothing", "{declaration}");
+            }
+            let got = winner(cx, "secondary-x", LIST_INPUT);
+            assert_eq!(name_of(&got), "input::Cut");
+        });
+    };
+    unbound(cx);
+    rebind(cx, chords("f2", "ctrl+l", "alt+r", "ctrl+r", "ctrl+x"));
+    cx.update(|cx| {
+        for declaration in [LIST, LIST_INPUT, VIEWER] {
+            let got = winner(cx, "ctrl-x", declaration);
+            assert_eq!(name_of(&got), Delete.name(), "{declaration}");
+        }
+    });
+    rebind(cx, KeyBindings::default());
+    unbound(cx);
 }
 
 /// C-053: a static key a user binding took over is not listed as live.

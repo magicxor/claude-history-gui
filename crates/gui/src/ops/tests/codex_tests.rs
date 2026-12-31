@@ -16,7 +16,9 @@ use crate::actions::{Delete, Fork, Rename, Resume};
 use crate::list::context_menu;
 use crate::ops::delete::{self, DIALOG_ID};
 use crate::test_support::TestWorld;
-use crate::test_support::fixtures_ops::{OpsFixture, fake_program, toml_path, write_gui_config};
+use crate::test_support::fixtures_ops::{
+    OpsFixture, bind_delete_key, fake_program, toml_path, write_gui_config,
+};
 use crate::workspace::routing::{self, SessionRoute};
 
 const THREAD: &str = "01a00000-0000-7000-8000-000000000002";
@@ -110,6 +112,7 @@ fn codex_threads_resume_fork_and_delete_but_do_not_rename(cx: &mut TestAppContex
     );
     f.recording.clear_calls();
     f.select(cx, &path);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert!(has_dialog(cx, f.handle()), "Ctrl+X opens the confirmation");
@@ -169,6 +172,7 @@ fn a_configured_codex_command_resumes_and_deletes(cx: &mut TestAppContext) {
 
     f.recording.clear_calls();
     f.select(cx, &path);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     assert_eq!(dialog_id(cx), DIALOG_ID);
@@ -200,6 +204,7 @@ fn a_failed_codex_delete_keeps_the_thread(cx: &mut TestAppContext) {
             stderr: "thread is busy\n".to_string(),
         }));
     f.select(cx, &path);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.settle(cx);
     render(cx, f.handle());

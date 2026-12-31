@@ -11,7 +11,9 @@ use gpui_kit::TestAppContext;
 use super::{has_dialog, toast};
 use crate::list::context_menu;
 use crate::test_support::TestWorld;
-use crate::test_support::fixtures_ops::{OpsFixture, fake_program, toml_path, write_gui_config};
+use crate::test_support::fixtures_ops::{
+    OpsFixture, bind_delete_key, fake_program, toml_path, write_gui_config,
+};
 use crate::viewer::toolbar::Refusals;
 
 const SESSION: &str = "0c0a0000-0000-4000-8000-000000000001";
@@ -153,6 +155,7 @@ fn fork_rename_and_delete_are_refused(cx: &mut TestAppContext) {
         Some("Deleting CP sessions is not supported")
     );
 
+    bind_delete_key(cx);
     f.recording.clear_calls();
     for (keys, expected) in [
         ("alt-r", "Forking CP sessions is not supported"),

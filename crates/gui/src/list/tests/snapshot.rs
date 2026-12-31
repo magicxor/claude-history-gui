@@ -31,7 +31,7 @@ use crate::list::footer::ChipKind;
 use crate::list::states::{StateAction, StateKind};
 use crate::notify::ToastKind;
 use crate::test_support::fixtures_list::{ListFixture, SessionSpec, listed_corpus};
-use crate::test_support::fixtures_ops::{project_dir, write_gui_config};
+use crate::test_support::fixtures_ops::{bind_delete_key, project_dir, write_gui_config};
 use crate::test_support::fixtures_viewer::{draw, wait_viewer_ready};
 use crate::test_support::{TestWorld, recording, synth, terminal_command_lines};
 
@@ -164,6 +164,7 @@ fn the_first_frame_lists_the_cards_of_the_generation(cx: &mut TestAppContext) {
         Some("g000001".to_string())
     );
 
+    bind_delete_key(cx);
     let footer = cx
         .update_window(f.handle, |_, window, cx| {
             f.list.read(cx).footer_model_for_width(60.0, window, cx)
@@ -247,6 +248,7 @@ fn the_first_cards_resume_and_fork_but_wait_to_edit(cx: &mut TestAppContext) {
     let stem = newest.file_stem().unwrap().to_string_lossy().into_owned();
 
     f.press(cx, "f2");
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     cx.run_until_parked();
     assert!(
@@ -308,6 +310,7 @@ fn the_viewer_of_a_card_waits_to_rename_and_delete(cx: &mut TestAppContext) {
     );
     assert!(f.read(cx, |list, _| list.is_loading()), "still loading");
 
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     settle(cx);
     assert!(!has_dialog(&f, cx), "delete waits for the install");
@@ -319,6 +322,7 @@ fn the_viewer_of_a_card_waits_to_rename_and_delete(cx: &mut TestAppContext) {
     f.resume(cx);
     f.wait_loaded(cx);
     f.list.update(cx, |list, _| list.finish_snapshot_write());
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     let mut opened = false;
     for _ in 0..200 {

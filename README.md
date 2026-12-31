@@ -134,7 +134,7 @@ log, show the projects directory, delete a conversation by session ID, check for
 * Themes: follow the system, Light or Dark (View > Theme, Settings, palette).
 * A Settings dialog (General, Display, Search, Keys, Resume, Agent) that edits `gui.toml` only; every field shows
   where its value comes from. Resume, Fork, Rename, Delete, Refresh, Show automated and subagent
-  conversations and Search only your own messages keys are rebindable.
+  conversations and Search only your own messages keys are rebindable; Delete has none until you set one.
 * Window layout, workspace and view defaults are remembered between runs.
 
 The full parity checklist with one row per upstream behavior is in [`docs/FEATURES.md`](docs/FEATURES.md).
@@ -361,7 +361,8 @@ command palette.
 | Tab | Toggle scope All / Workspace (needs a workspace) |
 | Ctrl+T | Toggle Lexical / Semantic |
 | Shift+F10, Menu | Row context menu |
-| Ctrl+R / Alt+R / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable) |
+| Ctrl+R / Alt+R / F2 / Ctrl+L | Resume / Fork / Rename / Refresh (rebindable) |
+| (no key) | Delete: context menu, Session menu or command palette; a key can be set (below) |
 | Ctrl+G | Show / hide automated and subagent conversations (rebindable) |
 | Alt+U | Search only your own messages, or everything again (rebindable; lexical search) |
 | Ctrl+E, Ctrl+B, Alt+B, Alt+F, Ctrl+K, Ctrl+U, Ctrl+W | Emacs-style editing in the search field |
@@ -388,7 +389,8 @@ command palette.
 | Shift+P | Open the parent conversation of a subagent or fork (main window) |
 | Esc | Unwind: leave message navigation, clear the search within the conversation, then back to the conversation this one was opened from (`s`, Shift+P), else to the list |
 | q | Back to the conversation this one was opened from, else to the list |
-| Ctrl+R / Alt+R / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable; not in single-file windows) |
+| Ctrl+R / Alt+R / F2 / Ctrl+L | Resume / Fork / Rename / Refresh (rebindable; not in single-file windows) |
+| (no key) | Delete: `⋯` menu, Session menu or command palette; a key can be set (below; not in single-file windows) |
 
 **Deep search, agent panel and dialogs**
 
@@ -411,6 +413,10 @@ The seven rebindable keys come from `[keys]` in `gui.toml` or `config.toml` (`re
 clipboard and editing, so the CLI's default `user_only = "ctrl+v"` is not used here: the GUI's default is Alt+U.
 Fork is Alt+R, not the CLI's Ctrl+F, which searches within the conversation; a configuration that puts Fork (or
 another action) on Ctrl+F still wins in the list and the transcript, and the app says so once.
+Delete has no key by default, not the CLI's Ctrl+X, which only cuts text here. Set one in Settings > Keys or with
+`delete = "ctrl+x"`; a `delete` key in `config.toml` works too. `delete = "none"` in `gui.toml` (type `none` in
+Settings > Keys) turns the key of `config.toml` off for the GUI. Only `gui.toml` may say `none`: the CLI cannot read
+it, so it is rejected in `config.toml`.
 Ctrl+W deletes a word in text fields and never closes a window.
 
 ## Configuration and data

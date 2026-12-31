@@ -5,7 +5,8 @@
 //! `tools·off|sum|cal|trn|all  think·on|off  info·on|off` (key letter accent, rest
 //! muted, each clickable). Right: key hints for the focused viewer only, in
 //! priority order — `Ctrl+F search`, `e export`, `y yank`, Resume `resume`, Fork
-//! `fork`, Delete `del`, `q back` (single-file: `q close`, no Resume, Fork or
+//! `fork`, Delete `del` (only when it has a key; none by default), `q back`
+//! (single-file: `q close`, no Resume, Fork or
 //! Delete; V-011 quirk 9 fixed), `F1 help` — trimmed from the lowest
 //! priority when they do not fit; `F1 help` always stays. While the Within
 //! search has matches the hints are `F3 next  Shift+F3 prev  <i>/<n>  Esc

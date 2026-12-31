@@ -12,6 +12,7 @@ use crate::list::ListPaneEvent;
 use crate::test_support::fixtures_list::{
     ListFixture, SessionSpec, listed_corpus, workspace_corpus,
 };
+use crate::test_support::fixtures_ops::bind_delete_key;
 use crate::test_support::{TestWorld, recording, synth};
 
 fn corpus(n: usize) -> TestWorld {
@@ -424,6 +425,7 @@ fn loading_gates_the_modifying_actions(cx: &mut TestAppContext) {
     // (see `ctrl_o_opens_the_print_dialog_once_loaded`), so the dialog check
     // below detects a missing SelectAndExit gate.
     recording(cx).set_stdout_kind(crate::model::StdoutKind::Terminal);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     f.press(cx, "ctrl-r");
     f.press(cx, "alt-r");
