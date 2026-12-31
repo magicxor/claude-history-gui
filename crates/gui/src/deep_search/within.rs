@@ -6,7 +6,11 @@
 //!   [`AgentPanel::set_found`]): every match, whatever its length, and files
 //!   outside the history folders too.
 //! * Semantic and Hybrid run on Enter / Search through core's `agent within`
-//!   (Top, default 20, `[agent] within_top`). Their target is the viewer's
+//!   (Top, default 20, `[agent] within_top`). What the conversation has not
+//!   embedded yet is embedded as part of the search: the rows show what is
+//!   found so far and are updated until everything is. Cancel, another
+//!   search, another conversation and closing the panel stop that; the last
+//!   two only until the panel shows the conversation again. Their target is the viewer's
 //!   conversation at the moment of the run and the result set keeps it
 //!   (`SetInfo`), so a later viewer change shows the stale banner while the
 //!   rows still reveal in their own conversation.
@@ -18,6 +22,7 @@
 //! The agent text of a Lexical or Exact result comes from core's `agent
 //! within` as well, on demand (a *companion* run with Top and Budget).
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -42,7 +47,7 @@ use crate::deep_search::outline::FormTab;
 use crate::deep_search::panel::{AgentPanel, AgentPanelEvent, KeyState, TabRun, key_failed_text};
 use crate::deep_search::results::{AgentNeed, Body, MatchModel};
 use crate::deep_search::worker::{AgentJob, AgentJobKind};
-use crate::globals::{app_state, update_app_state};
+use crate::globals::{app_state, same_path, update_app_state};
 use crate::keymap::CTX_WORKSPACE;
 use crate::model::AgentTab;
 use crate::notify;
@@ -129,6 +134,11 @@ pub struct WithinTab {
     /// goes on from it instead of showing it.
     pub(super) placed: bool,
     companion: Option<Companion>,
+    /// The running semantic search has shown rows.
+    pub(super) answered: bool,
+    /// The conversation and query of a semantic search that closing the panel
+    /// or leaving the conversation stopped.
+    interrupted: Option<(PathBuf, String)>,
 }
 
 impl WithinTab {
@@ -161,6 +171,8 @@ impl WithinTab {
             cursor: (0, 0),
             placed: false,
             companion: None,
+            answered: false,
+            interrupted: None,
         }
     }
 }
@@ -222,8 +234,86 @@ impl AgentPanel {
         if let InputEvent::Change = event
             && (self.live_mode().is_some() || self.within_text(cx).is_empty())
         {
+            self.stop_semantic_without_query(cx);
             self.refresh_find(true, cx);
         }
+    }
+
+    /// An empty query ends a semantic search that is still indexing.
+    fn stop_semantic_without_query(&mut self, cx: &mut Context<Self>) {
+        if self.within_text(cx).is_empty() {
+            self.within.interrupted = None;
+            self.cancel_tab(AgentTab::Within, cx);
+        }
+    }
+
+    /// Nobody sees the semantic search any more (the panel closes, another
+    /// conversation is shown): it stops, to go on where it was by
+    /// [`Self::resume_semantic`].
+    pub(super) fn interrupt_semantic(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = &self.within.run.running else {
+            return;
+        };
+        let path = running.target.path.clone();
+        let query = self.within_text(cx);
+        self.cancel_tab(AgentTab::Within, cx);
+        self.within.interrupted = Some((path, query));
+    }
+
+    /// Goes on with the search [`Self::interrupt_semantic`] stopped, when its
+    /// conversation is shown again and the query is the same.
+    pub(super) fn resume_semantic(&mut self, cx: &mut Context<Self>) {
+        let same = |(path, query): &(PathBuf, String)| {
+            self.live_mode().is_none()
+                && *query == self.within_text(cx)
+                && self
+                    .viewer_target
+                    .as_ref()
+                    .is_some_and(|viewer| same_path(&viewer.path, path))
+        };
+        if self.visible
+            && self.viewer_full_ref().is_some()
+            && self.within.interrupted.as_ref().is_some_and(same)
+        {
+            self.run_within(cx);
+        }
+    }
+
+    /// An answer of the running semantic search (`done`: the last one). The
+    /// position stays on its hit while that is among the results.
+    pub(super) fn on_semantic_answer(
+        &mut self,
+        response: AgentResponse,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let within = &mut self.within;
+        if let Some(running) = &within.run.running {
+            within.run.set = Some(running.clone());
+        }
+        if done {
+            within.run.running = None;
+        }
+        let first = !std::mem::replace(&mut within.answered, true);
+        let placed = within.placed && !first;
+        let kept = within
+            .run
+            .results
+            .clone()
+            .update(cx, |results, cx| match (first, done) {
+                (true, true) => {
+                    results.set_response(response, &Default::default(), window, cx);
+                    true
+                }
+                (true, false) => {
+                    results.set_first_partial(response, window, cx);
+                    true
+                }
+                (false, _) => results.update_response(response, done, placed, window, cx),
+            });
+        self.within.placed = placed && kept;
+        cx.notify();
     }
 
     /// Ask the viewer to search for the query as it is now, or to stop.
@@ -256,6 +346,7 @@ impl AgentPanel {
     /// The viewer shows another conversation. It searches it for the same
     /// query as soon as it is loaded; the old rows are gone at once.
     pub(super) fn conversation_changed(&mut self, cx: &mut Context<Self>) {
+        self.interrupt_semantic(cx);
         self.clear_live(cx);
         // The previous file was outside the history roots and searched in
         // Lexical mode; for this one the chosen mode applies again.
@@ -316,6 +407,7 @@ impl AgentPanel {
         self.within
             .query
             .update(cx, |query, cx| query.set_value("", window, cx));
+        self.stop_semantic_without_query(cx);
         self.refresh_find(true, cx);
     }
 
@@ -584,6 +676,12 @@ impl AgentPanel {
         match self.within.form.to_args(&full_ref, &query) {
             Ok(args) => {
                 self.within.run.error = None;
+                self.within.answered = false;
+                self.within.interrupted = None;
+                self.within
+                    .run
+                    .results
+                    .update(cx, |results, _| results.set_needs_model(true));
                 self.submit(
                     AgentTab::Within,
                     AgentJobKind::Within,
@@ -608,6 +706,7 @@ impl AgentPanel {
             return;
         }
         self.cancel_tab(AgentTab::Within, cx);
+        self.within.interrupted = None;
         self.pending_run = self.pending_run.filter(|tab| *tab != AgentTab::Within);
         self.within.form.mode = mode;
         self.within.run.error = None;

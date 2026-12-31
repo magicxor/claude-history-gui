@@ -552,6 +552,8 @@ pub struct FakeEmbedderControl {
     pub init_gate: Mutex<Option<Arc<Gate>>>,
     /// `embed_passages` calls from the second on wait for this gate.
     pub batch_gate: Mutex<Option<Arc<Gate>>>,
+    /// `embed_query` calls (a search being ranked) wait for this gate.
+    pub query_gate: Mutex<Option<Arc<Gate>>>,
 }
 
 /// Deterministic embeddings: text mentioning "beta" points one way,
@@ -591,6 +593,10 @@ impl SemanticEmbedder for FakeEmbedder {
     }
 
     fn embed_query(&mut self, query: &str) -> claude_history_core::Result<Option<Vec<f32>>> {
+        let gate = self.control.query_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
         Ok(Some(embedding(query)))
     }
 }

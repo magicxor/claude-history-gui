@@ -108,6 +108,7 @@ impl ListPane {
         let loader_poll = self.loader.poll(&mut self.browser);
         let loader_elapsed = loader_started.elapsed();
         self.browser.poll();
+        self.check_background_index(cx);
         #[cfg(test)]
         if loader_poll.batches > 0 && self.browser.is_loading() {
             let snapshot = super::LoadingSnapshot {

@@ -795,6 +795,34 @@ fn probes_run_in_the_background_and_save_waits_for_path_checks(cx: &mut TestAppC
     assert!(dialog.read_with(cx, |d, _| d.field_error(Field::PiPath).is_some()));
 }
 
+/// Switching `Index in the background` off in Settings writes the gui.toml key
+/// and reaches the open list at once; Reset brings the default (on) back.
+#[gpui_kit::test]
+fn saving_background_indexing_applies_to_the_open_list(cx: &mut TestAppContext) {
+    use claude_history_core::browser::BackgroundIndexing;
+    let world = TestWorld::new();
+    let (handle, ws) = open_main(cx, &world, &[]);
+    let list = cx.read(|cx| ws.read(cx).list().clone());
+    let policy =
+        |cx: &TestAppContext| list.read_with(cx, |list, _| list.browser().background_indexing());
+    // On in tests: only semantic mode embeds.
+    assert_eq!(policy(cx), BackgroundIndexing::SemanticMode);
+    let dialog = open_dialog(cx, handle);
+    set_value(cx, &dialog, Field::BackgroundIndexing, Value::Bool(false));
+    save(cx, handle, &dialog);
+    assert_eq!(policy(cx), BackgroundIndexing::Off);
+    let saved = std::fs::read_to_string(world.env.gui_config_file().unwrap()).unwrap();
+    assert!(saved.contains("background_indexing = false"), "{saved}");
+
+    let dialog = open_dialog(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        dialog.update(cx, |d, cx| d.reset(Field::BackgroundIndexing, window, cx))
+    })
+    .unwrap();
+    save(cx, handle, &dialog);
+    assert_eq!(policy(cx), BackgroundIndexing::SemanticMode);
+}
+
 /// L-042: saving `exclude_projects` in Settings reaches the open list pane
 /// (`apply_saved` -> `ListPane::set_exclude_projects`): the rows of the
 /// excluded project disappear without a restart, and clearing the field

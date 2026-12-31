@@ -100,6 +100,13 @@
 //!   off the browser is always lexical and never starts the semantic worker
 //!   (upstream turned semantic search off only in single-file mode, which
 //!   also forced lexical mode).
+//! * **Background indexing.** [`BackgroundIndexing::Always`] embeds every
+//!   conversation whatever the search mode, once the list is complete (the
+//!   store's reconcile pass has ended), and gives the worker and its copy of
+//!   the corpus up when nothing is missing. A failure (the model could not
+//!   be downloaded) is no search error: it is handed out by
+//!   [`Browser::take_background_failure`], and nothing is tried again before
+//!   [`Browser::retry_background_indexing`].
 //! * **Failed initial load.** [`LoadEvent::LoadFailed`] leaves the browser
 //!   ready, so [`HistoryLoader::start_refresh`] can retry (upstream exited).
 //! * **All kinds (upstream cb990e6).** [`Browser::set_all_kinds`] also
@@ -157,7 +164,7 @@ mod mutations;
 mod search_state;
 mod types;
 
-pub use crate::semantic_worker::{SemanticEmbedderFactory, SemanticIndexing, Waker};
+pub use crate::semantic_worker::{IndexingHold, SemanticEmbedderFactory, SemanticIndexing, Waker};
 pub use corpus::{CorpusSnapshot, PreparedCorpus, PreparedSession};
 pub use family::{
     NO_CHILDREN_STATUS, NO_PARENT_STATUS, PARENT_GONE_STATUS, PARENT_NOT_FOUND_STATUS, ViewFamily,
@@ -169,8 +176,8 @@ pub use loader::{
 };
 pub use search_state::SemanticWorkerExit;
 pub use types::{
-    DeleteError, DeletedSession, EscapeOutcome, IndexNotice, ListSearchMode, ListSortOrder,
-    RENAMED_STATUS, Readiness, ReconcileState, RenameError, SemanticProgress,
+    BackgroundIndexing, DeleteError, DeletedSession, EscapeOutcome, IndexNotice, ListSearchMode,
+    ListSortOrder, RENAMED_STATUS, Readiness, ReconcileState, RenameError, SemanticProgress,
     SemanticResultMetadata, UuidLookup, query_has_literals,
 };
 
@@ -227,6 +234,11 @@ pub struct BrowserOptions {
     /// Embedder for the semantic worker; `None` loads fastembed from
     /// [`HistoryEnv::semantic_model_dir`].
     pub embedder_factory: Option<SemanticEmbedderFactory>,
+    /// Embedding ahead of searches ([`Browser::set_background_indexing`]).
+    pub background_indexing: BackgroundIndexing,
+    /// While it returns true, background indexing leaves the model to
+    /// others ([`crate::semantic_worker::SemanticWorkerConfig::hold_indexing`]).
+    pub hold_indexing: Option<IndexingHold>,
 }
 
 impl BrowserOptions {
@@ -247,6 +259,8 @@ impl BrowserOptions {
             semantic_available: true,
             waker: None,
             embedder_factory: None,
+            background_indexing: BackgroundIndexing::default(),
+            hold_indexing: None,
         }
     }
 
@@ -304,6 +318,16 @@ impl BrowserOptions {
         self.embedder_factory = Some(factory);
         self
     }
+
+    pub fn with_background_indexing(mut self, indexing: BackgroundIndexing) -> Self {
+        self.background_indexing = indexing;
+        self
+    }
+
+    pub fn with_indexing_hold(mut self, hold: IndexingHold) -> Self {
+        self.hold_indexing = Some(hold);
+        self
+    }
 }
 
 impl std::fmt::Debug for BrowserOptions {
@@ -321,6 +345,8 @@ impl std::fmt::Debug for BrowserOptions {
             .field("semantic_available", &self.semantic_available)
             .field("waker", &self.waker.is_some())
             .field("embedder_factory", &self.embedder_factory.is_some())
+            .field("background_indexing", &self.background_indexing)
+            .field("hold_indexing", &self.hold_indexing.is_some())
             .finish()
     }
 }
@@ -331,6 +357,7 @@ pub struct Browser {
     show_last: bool,
     waker: Option<Waker>,
     embedder_factory: Option<SemanticEmbedderFactory>,
+    hold_indexing: Option<IndexingHold>,
     /// Rows of the list. In generation mode (`snapshot` set) the cards
     /// materialized so far, without text; otherwise every loaded
     /// conversation, shared with the lexical and semantic workers
@@ -459,6 +486,9 @@ impl Drop for Browser {
     fn drop(&mut self) {
         self.retire_semantic_corpus();
         self.helpers.join_all();
+        if let Some(abandoned) = &self.semantic_search.abandoned {
+            abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.semantic_search.worker_tx = None;
         if let Some(cancellation) = &self.semantic_search.cancellation {
             cancellation.cancel();
@@ -519,6 +549,7 @@ impl Browser {
             show_last: opts.show_last,
             waker: opts.waker,
             embedder_factory: opts.embedder_factory,
+            hold_indexing: opts.hold_indexing,
             semantic_corpus_version: 1,
             semantic_scope_version: 0,
             semantic_sent_corpus_version: 0,
@@ -562,6 +593,7 @@ impl Browser {
             },
             semantic_search: SemanticSearchState {
                 available: semantic_available,
+                policy: opts.background_indexing,
                 ..Default::default()
             },
             lexical_evidence: HashMap::new(),

@@ -379,9 +379,12 @@ impl DeepSearchPane {
             env: state.env_with_workspace(),
             config: state.config.effective.clone(),
         };
+        let needs_model = job.is_semantic();
         self.generation = self.client.submit(job);
-        self.results
-            .update(cx, |results, cx| results.set_running("Searching…", cx));
+        self.results.update(cx, |results, cx| {
+            results.set_needs_model(needs_model);
+            results.set_running("Searching…", cx)
+        });
         cx.notify();
     }
 

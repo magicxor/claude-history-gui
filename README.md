@@ -54,8 +54,8 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
   `--all-kinds` lists them, tagged `sub`). Claude Code's internal helper agents (prompt suggestions, compaction) are
   skipped.
 * Search as you type. **Lexical** search (with highlighted matches and a literal mode for quoted text) or
-  **semantic** search (local embedding model, snowflake-arctic-embed-xs, about 90 MB, downloaded on first use; it answers from the conversations embedded
-  so far while it embeds new ones in the background, and falls back to lexical while nothing embedded matches).
+  **semantic** search (local embedding model, snowflake-arctic-embed-xs, about 90 MB, downloaded automatically; conversations
+  are embedded in the background, and a search answers from those embedded so far, or lexically while none of them matches).
   Ctrl+T toggles the mode.
 * While you search, the selected result opens in the viewer at the match: scrolled to a line that matches the query
   (for a semantic result, the passage its row shows), with that message marked and the query's matches
@@ -98,7 +98,8 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
   results) with evidence cards, open-at-hit and cancel.
 * A viewer **agent panel** with **Within** (Ctrl+F: search inside the open conversation), **Outline** and **Read**
   (message ranges). Within searches while you type in the Lexical (all your words in one message) and Exact modes,
-  finds and highlights every match and steps through them with F3 / Shift+F3; Semantic and Hybrid run on Enter.
+  finds and highlights every match and steps through them with F3 / Shift+F3; Semantic and Hybrid run on Enter and
+  update their results while the conversation is being indexed.
   Every result can show the exact text the CLI would print.
 * The same protocol runs headless as `claude-history-gui agent ...`.
 
@@ -269,16 +270,21 @@ This section is about the GUI's search box and the `--generate-semantic-cache` f
 
 Semantic search finds conversations by meaning, so `fix flaky reconnect after laptop sleep` can find a
 conversation that never uses those exact words. Results blend meaning with keyword matches and show the passage
-that matched best. It runs entirely on your machine: the first semantic search downloads the embedding model,
-[snowflake-arctic-embed-xs](https://huggingface.co/Snowflake/snowflake-arctic-embed-xs) (about 90 MB), to `~/.cache/claude-history-gui/semantic/fastembed`.
+that matched best. It runs entirely on your machine. When the embedding model,
+[snowflake-arctic-embed-xs](https://huggingface.co/Snowflake/snowflake-arctic-embed-xs) (about 90 MB), is missing, the app downloads it
+to `~/.cache/claude-history-gui/semantic/fastembed`, with the progress at the bottom of the list. Without a connection it tries again
+later; everything else works meanwhile.
 
 **Indexing.** Each conversation has to be embedded before semantic search can find it. Embedding never blocks you:
 
-* While the app is open, new conversations are embedded in the background, newest first, at low priority on half
-  the CPU cores. Startup, the list and keyword search never wait for it.
+* While the app is open, new conversations are embedded in the background, whatever the search mode, newest first,
+  at low priority on half the CPU cores. Startup, the list and keyword search never wait for it. This covers the
+  dialogue (and a short overview of each conversation), not thinking or tool calls and their output.
 * Semantic searches answer right away from the conversations embedded so far. The footer shows `sem indexing` with
   progress, and the results refresh when it finishes.
 * If nothing embedded matches yet, exact keyword matches are shown instead.
+* To turn this off, use Settings > Search > Index in the background (`[gui] background_indexing = false` in
+  `gui.toml`). The model is then downloaded, and conversations are embedded, when you first search semantically.
 
 Background embedding only runs while the app is open. To embed everything at once, use Tools > Generate semantic
 cache (or start with `--generate-semantic-cache`, which opens that dialog). Run it again any time; it only embeds
@@ -291,8 +297,12 @@ deployment whose matching passage also contains `DEPLOYMENT_TOKEN`. A query that
 matches, newest first.
 
 **Deep search.** Its semantic and hybrid modes rank what is already embedded and never start embedding themselves,
-so indexing never slows a search down. Searching within one conversation embeds at most 32 of its missing passages.
-Run Generate semantic cache first to make sure everything is covered.
+so indexing never slows a search down. Run Generate semantic cache first to make sure everything is covered.
+
+**Within one conversation.** Semantic and Hybrid in the Within tab also search thinking, tool calls and results, and
+subagents, which are embedded when you search the conversation: what is found so far shows at once and the results
+update until everything is indexed. You can cancel at any time; what was embedded is kept. (The headless `agent within`
+embeds at most 32 missing passages per call.)
 
 **Switching modes.** Ctrl+T toggles between lexical and semantic search in the list.
 
@@ -419,7 +429,7 @@ is not remembered. An invalid file shows a dialog naming it (Quit / Continue wit
 
 `[gui]` keys in `gui.toml`: `theme` (`system`, `light`, `dark`), `terminal` (`auto`, `wt`, `cmd`, `terminal`,
 `osascript`, a Linux emulator name, or a template with `{cwd}`, `{args}`, `{cmd}`), `claude_path`, `pi_path`,
-`omp_path`, `codex_path`, `copilot_path`, `default_workspace`, `restore_session`. `[resume] default_args` (Claude),
+`omp_path`, `codex_path`, `copilot_path`, `default_workspace`, `restore_session`, `background_indexing`. `[resume] default_args` (Claude),
 `[resume.codex] default_args` (Codex) and `[resume.copilot] default_args` (Copilot) hold extra arguments for Resume
 and Fork.
 

@@ -30,6 +30,7 @@ use claude_history_core::search::mode::SearchMode;
 use claude_history_core::search::query::ParsedQuery;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -848,20 +849,26 @@ pub fn warnings_summary(warnings: &[AgentWarning]) -> Option<(String, Vec<String
 }
 
 /// The uncached-passages banner (D-006) of a response, if any.
-pub fn uncached_banner(notices: &[AgentNotice]) -> Option<String> {
+/// `background`: the list embeds them without being asked.
+pub fn uncached_banner(notices: &[AgentNotice], background: bool) -> Option<String> {
     notices.iter().rev().find_map(|notice| match notice {
+        AgentNotice::UncachedPassages {
+            count,
+            bounded_top_up: false,
+        } if background => Some(format!(
+            "{count} passage(s) are not indexed yet; they are being indexed in the background."
+        )),
         AgentNotice::UncachedPassages {
             count,
             bounded_top_up: false,
         } => Some(format!(
             "{count} passage(s) are not cached. Generate the semantic cache to include them."
         )),
+        // Within in the panel has no limit; only the CLI reports this.
         AgentNotice::UncachedPassages {
-            count,
             bounded_top_up: true,
-        } => Some(format!(
-            "{count} passage(s) remain uncached after the bounded top-up. Run the search again to cache more."
-        )),
+            ..
+        } => None,
         AgentNotice::SemanticProgress(_) => None,
     })
 }
@@ -1103,6 +1110,14 @@ pub struct ResultsView {
     /// state lags behind keystrokes that are not preceded by a modifier
     /// event, e.g. scripted ones).
     enter_secondary: bool,
+    /// The part of a Within search that is indexed, in percent.
+    percent: Option<f32>,
+    /// The run needs the embedding model: the status says when that is being
+    /// downloaded.
+    needs_model: bool,
+    /// `Downloading search model… 45%`
+    download: Option<String>,
+    _model: gpui_kit::Subscription,
     _keystrokes: Option<gpui_kit::Subscription>,
 }
 
@@ -1126,6 +1141,12 @@ impl ResultsView {
                 view.update(cx, |this, _| this.enter_secondary = secondary)
                     .ok();
             })
+        });
+        let monitor = crate::embedder::monitor(cx);
+        let download = monitor.read(cx).state().text();
+        let model = cx.observe(&monitor, |this, monitor, cx| {
+            this.download = monitor.read(cx).state().text();
+            cx.notify();
         });
         Self {
             id,
@@ -1155,6 +1176,10 @@ impl ResultsView {
             read_list: ListState::new(0, ListAlignment::Top, px(400.)),
             read_items: Rc::new(Vec::new()),
             enter_secondary: false,
+            percent: None,
+            needs_model: false,
+            download,
+            _model: model,
             _keystrokes: keystrokes,
         }
     }
@@ -1222,7 +1247,7 @@ impl ResultsView {
     pub fn status_text(&self) -> String {
         match &self.state {
             RunState::Idle | RunState::Done => String::new(),
-            RunState::Running { label, progress } => match progress {
+            RunState::Running { label, progress } => match self.download().or(progress.as_ref()) {
                 Some(progress) => format!("{label} {progress}"),
                 None => (*label).to_string(),
             },
@@ -1230,8 +1255,19 @@ impl ResultsView {
         }
     }
 
+    /// The model's download, when the run waits for it.
+    fn download(&self) -> Option<&String> {
+        self.download.as_ref().filter(|_| self.needs_model)
+    }
+
+    /// Whether the run started last needs the embedding model.
+    pub fn set_needs_model(&mut self, needs_model: bool) {
+        self.needs_model = needs_model;
+    }
+
     /// A run started: the old rows stay until the answer replaces them.
     pub fn set_running(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        self.percent = None;
         self.state = RunState::Running {
             label,
             progress: None,
@@ -1245,6 +1281,12 @@ impl ResultsView {
             *progress = Some(text);
             cx.notify();
         }
+    }
+
+    /// A Within search has indexed `completed` of `total` missing passages.
+    pub fn set_indexing(&mut self, completed: usize, total: usize, cx: &mut Context<Self>) {
+        self.percent = Some(completed as f32 * 100.0 / total.max(1) as f32);
+        self.set_progress(format!("{completed}/{total} passages indexed"), cx);
     }
 
     pub fn set_cancelled(&mut self, cx: &mut Context<Self>) {
@@ -1344,12 +1386,7 @@ impl ResultsView {
         let selected = self.selected_hit().map(|hit| hit.focus);
         self.body = body;
         self.rebuild_selectables();
-        let row = match (&self.body, selected) {
-            (Body::Search(model), Some(focus)) => {
-                (0..model.hits).find(|ix| model.hit(*ix).is_some_and(|hit| hit.focus == focus))
-            }
-            _ => None,
-        };
+        let row = selected.and_then(|focus| self.row_of_focus(focus));
         self.select(row.unwrap_or(0), cx);
         cx.notify();
     }
@@ -1363,17 +1400,110 @@ impl ResultsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text.set_response(Some(&response), window, cx);
+        self.answer(response, titles, true, window, cx);
+        if self.state == RunState::Cancelled {
+            // The rows of before stay.
+            cx.notify();
+            return;
+        }
+        self.selected = (!self.selectables.is_empty()).then_some(0);
+        self.scroll.scroll_to_top_of_item(0);
+        self.read_list.scroll_to(gpui_kit::ListOffset::default());
+        self.announce_selection(cx);
+        cx.notify();
+    }
+
+    /// The first answer of a search that goes on: its rows replace the old
+    /// ones.
+    pub fn set_first_partial(
+        &mut self,
+        response: AgentResponse,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let progress = match &self.state {
+            RunState::Running { progress, .. } => progress.clone(),
+            _ => None,
+        };
+        self.set_response(response, &BTreeMap::new(), window, cx);
+        self.state = RunState::Running {
+            label: "Results so far ·",
+            progress,
+        };
+    }
+
+    /// A newer answer (`done`: the last one) of the search the rows belong
+    /// to. What the person does with them goes on: the list stays where it
+    /// is scrolled to and the selected hit stays selected, unless it is the
+    /// first row and nobody went to it (`placed`). Returns whether that hit
+    /// is still there. An answer without a result (indexing failed) keeps the
+    /// rows and shows its error.
+    pub fn update_response(
+        &mut self,
+        response: AgentResponse,
+        done: bool,
+        placed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if response.result.is_none() && !response.is_cancelled() {
+            self.state = RunState::Done;
+            self.error = ErrorModel::from_response(&response);
+            cx.notify();
+            return true;
+        }
+        let selected = self
+            .selected_hit()
+            .filter(|_| placed || self.selected != Some(0))
+            .map(|hit| hit.focus);
+        let running = self.state.clone();
+        let offset = self.scroll.offset();
+        self.answer(response, &BTreeMap::new(), done, window, cx);
+        if !done {
+            self.state = running;
+        }
+        let row = selected.and_then(|focus| self.row_of_focus(focus));
+        self.selected = row.or((!self.selectables.is_empty()).then_some(0));
+        self.scroll.set_offset(offset);
+        self.announce_selection(cx);
+        cx.notify();
+        selected.is_none() || row.is_some()
+    }
+
+    /// The row of a within result whose hit is about the messages `focus`.
+    fn row_of_focus(&self, focus: (usize, usize)) -> Option<usize> {
+        match &self.body {
+            Body::Search(model) => {
+                (0..model.hits).find(|ix| model.hit(*ix).is_some_and(|hit| hit.focus == focus))
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes `response` as the result set. `done`: the run is over.
+    fn answer(
+        &mut self,
+        response: AgentResponse,
+        titles: &BTreeMap<String, String>,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Somebody reading the agent text keeps it until the search is over.
+        if done || !self.text.is_shown() {
+            self.text.set_response(Some(&response), window, cx);
+        }
         self.warnings = warnings_summary(&response.warnings);
         self.warnings_open = false;
-        self.uncached = uncached_banner(&response.notices);
+        let background = crate::embedder::background_indexing(cx)
+            == claude_history_core::browser::BackgroundIndexing::Always;
+        self.uncached = uncached_banner(&response.notices, background);
         self.expanded.clear();
         self.paging = None;
         if response.is_cancelled() {
             self.state = RunState::Cancelled;
             self.error = None;
             self.response = Some(response);
-            cx.notify();
             return;
         }
         self.state = RunState::Done;
@@ -1395,11 +1525,6 @@ impl ResultsView {
         self.response = Some(response);
         self.rebuild_selectables();
         self.rebuild_read_items();
-        self.selected = (!self.selectables.is_empty()).then_some(0);
-        self.scroll.scroll_to_top_of_item(0);
-        self.read_list.scroll_to(gpui_kit::ListOffset::default());
-        self.announce_selection(cx);
-        cx.notify();
     }
 
     /// The range the Load previous / Load next buttons extend (single-ref
@@ -1860,16 +1985,29 @@ impl Render for ResultsView {
         // Status line while running or after a cancel.
         let status = self.status_text();
         if !status.is_empty() {
+            let percent = self
+                .percent
+                .filter(|_| self.is_running() && self.download().is_none());
             column = column.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-status")))
+                    .qa_id(format!("{id}:status"))
                     .gap_2()
                     .px_2()
                     .py_1()
+                    .items_center()
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(IconName::Info).xsmall())
-                    .child(status),
+                    .child(div().min_w_0().child(status))
+                    .when_some(percent, |this, percent| {
+                        this.child(
+                            div().w_12().flex_none().child(
+                                Progress::new(SharedString::from(format!("{id}-indexed")))
+                                    .value(percent),
+                            ),
+                        )
+                    }),
             );
         }
 
@@ -1953,7 +2091,6 @@ impl Render for ResultsView {
             column = column.child(block);
         }
         if let Some(text) = &self.uncached {
-            let generate = !text.contains("remain uncached");
             column = column.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-uncached")))
@@ -1967,15 +2104,13 @@ impl Render for ResultsView {
                     .text_color(muted)
                     .child(Icon::new(IconName::Info).xsmall())
                     .child(div().flex_1().child(text.clone()))
-                    .when(generate, |this| {
-                        this.child(
-                            Button::new(SharedString::from(format!("{id}-generate")))
-                                .label("Generate semantic cache…")
-                                .xsmall()
-                                .outline()
-                                .on_click(|_, window, cx| request_generate_cache(window, cx)),
-                        )
-                    }),
+                    .child(
+                        Button::new(SharedString::from(format!("{id}-generate")))
+                            .label("Generate semantic cache…")
+                            .xsmall()
+                            .outline()
+                            .on_click(|_, window, cx| request_generate_cache(window, cx)),
+                    ),
             );
         }
         if let Some(error) = &self.error {
@@ -2180,7 +2315,7 @@ impl ResultsView {
                     );
                 }
                 let offset = rows.len();
-                if model.rows.is_empty() {
+                if model.rows.is_empty() && !self.is_running() {
                     rows.push(
                         div()
                             .id(SharedString::from(format!("{id}-empty")))

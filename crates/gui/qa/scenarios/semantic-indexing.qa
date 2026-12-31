@@ -1,0 +1,41 @@
+# semantic-indexing.qa (FEATURES S-041, S-042; DESIGN 7.6, 11.14): conversations are embedded in the
+# background while the list is in Lexical mode, and a Semantic search within a conversation indexes the
+# rest of it as it goes.
+#
+# Needs the model directory: a sandbox never indexes by itself without one.
+#
+#   tools/qa/run-gui.ps1 -Sandbox <sandbox> -Exe <qa build> -Scenario crates/gui/qa/scenarios/semantic-indexing.qa `
+#       -Out <dir> -ModelDir <dir> -Shots
+#
+# An empty <dir> downloads the model first (the footer shows it: `download`), a filled one is reused.
+set-theme light
+wait-loaded 30s
+expect list.mode == lex
+shot download
+wait-for list.indexed == true 600s
+expect list.mode == lex
+expect list.index_status == ""
+expect toast.last !contains "failed"
+# An indexed list needs neither the model nor the worker.
+wait-for list.model_loaded == false 10s
+wait 500ms
+shot indexed
+
+# The setting is on the Search page of Settings; Lexical search is untouched.
+type "Token refresh retry"
+wait-for list.selected_title contains "Token refresh retry" 15s
+key enter
+wait-for viewer.items > 0 15s
+key ctrl-f
+expect deep.agent.tab == within
+click within-mode:semantic
+expect deep.agent.within_mode == semantic
+type "logging in again after the session expired"
+key enter
+wait-for deep.agent.status == "" 120s
+expect deep.agent.error == ""
+expect deep.agent.rows > 0
+shot within-semantic
+set-theme dark
+shot within-semantic-dark
+quit 0

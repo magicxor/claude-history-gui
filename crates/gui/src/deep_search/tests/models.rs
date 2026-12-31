@@ -425,16 +425,23 @@ fn notices_become_banners_and_status() {
         bounded_top_up: false,
     };
     assert_eq!(
-        uncached_banner(std::slice::from_ref(&uncached)).as_deref(),
+        uncached_banner(std::slice::from_ref(&uncached), false).as_deref(),
         Some("120 passage(s) are not cached. Generate the semantic cache to include them.")
     );
-    assert!(
-        uncached_banner(&[AgentNotice::UncachedPassages {
-            count: 3,
-            bounded_top_up: true
-        }])
-        .unwrap()
-        .contains("remain uncached")
+    assert_eq!(
+        uncached_banner(std::slice::from_ref(&uncached), true).as_deref(),
+        Some("120 passage(s) are not indexed yet; they are being indexed in the background.")
+    );
+    // The CLI's bounded `within` only: the panel never asks for another run.
+    assert_eq!(
+        uncached_banner(
+            &[AgentNotice::UncachedPassages {
+                count: 3,
+                bounded_top_up: true
+            }],
+            false
+        ),
+        None
     );
     assert_eq!(
         progress_text(&AgentNotice::SemanticProgress(
@@ -447,7 +454,7 @@ fn notices_become_banners_and_status() {
         Some("Embedding 3/10")
     );
     assert!(progress_text(&uncached).is_none());
-    assert!(uncached_banner(&[]).is_none());
+    assert!(uncached_banner(&[], false).is_none());
 }
 
 /// D-014: typed errors, the cancelled response and the stderr part.

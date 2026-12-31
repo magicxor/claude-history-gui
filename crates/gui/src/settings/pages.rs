@@ -582,6 +582,7 @@ impl SettingsDialog {
             &mode,
             cx,
         );
+        let indexing = self.switch(Field::BackgroundIndexing, cx);
         let exclude = self.list_input(Field::ExcludeProjects, 6.0);
         let exclude_paths = self.list_input(Field::ExcludePaths, 4.0);
         let rows = vec![
@@ -590,6 +591,17 @@ impl SettingsDialog {
                 modes,
                 Some(self.note(
                     "The list maps exact and hybrid to Lexical; Deep search uses all four.",
+                    cx,
+                )),
+                cx,
+            ),
+            self.row(
+                Field::BackgroundIndexing,
+                indexing,
+                Some(self.note(
+                    "Prepares new conversations for semantic search while the app is open, and \
+                     downloads the search model (about 90 MB) when it is missing. Off: both \
+                     happen when you first search in Semantic or Hybrid mode.",
                     cx,
                 )),
                 cx,

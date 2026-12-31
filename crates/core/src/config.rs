@@ -698,8 +698,9 @@ impl KeyBindings {
 /// Every field is optional: `None` means the key is absent from the file,
 /// so a GUI can tell a value set in `gui.toml` (even the default one) from
 /// "not set", and [`save_gui_config_changes`] removes a key whose field
-/// becomes `None` (Reset). [`GuiSettings::theme`] and
-/// [`GuiSettings::restore_session`] give the values in effect.
+/// becomes `None` (Reset). [`GuiSettings::theme`],
+/// [`GuiSettings::restore_session`] and
+/// [`GuiSettings::background_indexing`] give the values in effect.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct GuiSettings {
@@ -734,6 +735,12 @@ pub struct GuiSettings {
     /// absent = on ([`GuiSettings::restore_session`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_session: Option<bool>,
+    /// Embed every conversation for semantic search while the app is open,
+    /// downloading the model when it is missing; absent = on
+    /// ([`GuiSettings::background_indexing`]). Off, only a semantic search
+    /// embeds and downloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_indexing: Option<bool>,
 }
 
 impl GuiSettings {
@@ -742,6 +749,9 @@ impl GuiSettings {
     /// Whether the previous session is restored when `restore_session` is
     /// absent.
     pub const DEFAULT_RESTORE_SESSION: bool = true;
+    /// Whether conversations are embedded in the background when
+    /// `background_indexing` is absent.
+    pub const DEFAULT_BACKGROUND_INDEXING: bool = true;
 
     /// The theme preference in effect (the default when not set).
     pub fn theme(&self) -> ThemePreference {
@@ -752,6 +762,13 @@ impl GuiSettings {
     pub fn restore_session(&self) -> bool {
         self.restore_session
             .unwrap_or(Self::DEFAULT_RESTORE_SESSION)
+    }
+
+    /// Whether conversations are embedded in the background (the default
+    /// when not set).
+    pub fn background_indexing(&self) -> bool {
+        self.background_indexing
+            .unwrap_or(Self::DEFAULT_BACKGROUND_INDEXING)
     }
 
     /// The program path set for the agent of `source` (`claude_path`, ...).

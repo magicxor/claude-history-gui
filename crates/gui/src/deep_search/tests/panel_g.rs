@@ -243,9 +243,7 @@ fn within_shows_the_embedding_progress(cx: &mut TestAppContext) {
     loop {
         cx.executor().allow_parking();
         cx.run_until_parked();
-        if f.probe(cx, "agent.status")
-            .starts_with("Searching… Embedding ")
-        {
+        if f.probe(cx, "agent.status").ends_with(" passages indexed") {
             break;
         }
         assert!(
@@ -256,7 +254,12 @@ fn within_shows_the_embedding_progress(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
     let status = f.probe(cx, "agent.status");
-    let progress = status.strip_prefix("Searching… Embedding ").unwrap();
+    let progress = status
+        .strip_prefix("Results so far · ")
+        .or(status.strip_prefix("Searching… "))
+        .unwrap()
+        .strip_suffix(" passages indexed")
+        .unwrap();
     let (done, total) = progress.split_once('/').expect("n/m");
     assert!(
         done.parse::<usize>().is_ok() && total.parse::<usize>().unwrap() > 0,

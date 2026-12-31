@@ -522,22 +522,25 @@ impl Global for SemanticGate {}
 /// The semantic gate just taken ([`SemanticGate::enter_exclusive`]). The
 /// list's semantic worker has been told to stop but may still be finishing
 /// its current step: an embedder call (up to 64 passages, or at the first call the model's lazy load) or a cache write
-/// (up to 2 s waiting for `embeddings.lock`, then the write; core K6). The
+/// (waiting for `embeddings.lock`, then the write; core K6), and so may the
+/// agent's semantic searches. The
 /// exclusive operation calls [`SemanticGateEntry::wait`] first, on its own
 /// background thread, and only then touches the semantic cache or the
-/// model, so the UI thread never waits for the worker and the worker never
+/// model, so the UI thread never waits for them and nobody else
 /// writes the cache while the operation runs.
 #[must_use = "the exclusive operation must wait for the list's semantic worker before it starts"]
-#[derive(Debug)]
 pub struct SemanticGateEntry {
     list_worker: SemanticWorkerExit,
+    agent: AgentWorkerHandle,
 }
 
 impl SemanticGateEntry {
-    /// Block until the list's semantic worker has ended (at once when there
-    /// was none). Never on the UI thread.
+    /// Block until the list's semantic worker and the agent's semantic
+    /// searches have ended (at once when there were none). Never on the UI
+    /// thread.
     pub fn wait(self) {
         self.list_worker.join();
+        self.agent.wait_semantic_ended();
     }
 
     /// Whether the list's semantic worker has ended (tests).
@@ -568,7 +571,8 @@ impl SemanticGate {
             return None;
         }
         cx.default_global::<SemanticGate>().state = SemanticGateState::Exclusive(op);
-        AgentWorkerHandle::global(cx).pause_semantic(true);
+        let agent = AgentWorkerHandle::global(cx);
+        agent.pause_semantic(true);
         let panes = main_panes(cx);
         let list_worker = panes
             .list()
@@ -577,7 +581,7 @@ impl SemanticGate {
         if let Some(deep) = panes.deep() {
             deep.update(cx, |deep, cx| deep.pause_semantic(true, cx));
         }
-        Some(SemanticGateEntry { list_worker })
+        Some(SemanticGateEntry { list_worker, agent })
     }
 
     /// Release the gate: the list worker resumes (reloading the cache) and

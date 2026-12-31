@@ -9,6 +9,11 @@
 //! the [`AgentService`] (see [`AgentNotice`]) instead of being printed (R6).
 //! Every location comes from the [`HistoryEnv`] and every setting from the
 //! [`ConfigFile`] passed in (R1): nothing reads the process environment.
+//!
+//! `agent within` embeds at most
+//! [`semantic::types::MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS`] missing
+//! passages, as upstream. A GUI searches through
+//! [`AgentService::respond_within_indexing`] instead, which has no limit.
 
 use crate::agent;
 use crate::agent::args::{
@@ -309,10 +314,15 @@ impl AgentService {
         std::mem::take(&mut self.notices.borrow_mut())
     }
 
-    fn notify(&self, notice: AgentNotice) {
+    /// Delivers `notice` to the sink only.
+    fn report(&self, notice: &AgentNotice) {
         if let Some(sink) = self.notice_sink.borrow_mut().as_mut() {
-            sink(&notice);
+            sink(notice);
         }
+    }
+
+    fn notify(&self, notice: AgentNotice) {
+        self.report(&notice);
         self.notices.borrow_mut().push(notice);
     }
 
@@ -359,6 +369,10 @@ impl AgentService {
     /// [`execute`]). The notices produced are moved into the response.
     pub fn respond(&mut self, request: AgentRequest) -> AgentResponse {
         let served = self.serve(request);
+        self.response_of(served)
+    }
+
+    fn response_of(&self, served: Result<Served>) -> AgentResponse {
         let notices = self.take_notices();
         match served {
             Ok(served) => {
@@ -371,6 +385,49 @@ impl AgentService {
         }
     }
 
+    /// Run an `agent within` request without the limit on new embeddings
+    /// (fork, for a GUI). A semantic or hybrid search answers `partial`
+    /// first, from the passages embedded so far, then embeds the missing ones
+    /// in slices and answers `partial` again as they are ranked; the response
+    /// returned covers every passage. Other modes, and a search that misses
+    /// nothing, never call `partial`. The progress goes to the notice sink
+    /// ([`AgentNotice::SemanticProgress`]) and is not part of the response.
+    ///
+    /// Which passages there are depends on the query in hybrid mode (the
+    /// tool output that matches it), so each search embeds its own. What was
+    /// embedded is written to the cache also when the search is cancelled or
+    /// fails.
+    ///
+    /// Embedding lowers the scheduling priority of the calling thread for
+    /// good: call it on a thread made for the search.
+    pub fn respond_within_indexing(
+        &mut self,
+        args: AgentWithinArgs,
+        partial: &mut dyn FnMut(AgentResponse),
+    ) -> AgentResponse {
+        let mut on_served = |served: Served| {
+            // An output budget too small for one record fails the search;
+            // its end reports that.
+            if ensure_complete_compact_output(&served.text).is_ok() {
+                partial(AgentResponse::success(
+                    served.text,
+                    served.result,
+                    served.warnings,
+                    Vec::new(),
+                ));
+            }
+        };
+        let served = AgentRequest::Within(args)
+            .normalized()
+            .map_err(AppError::ConfigError)
+            .and_then(|request| match request {
+                AgentRequest::Within(args) => self.run_within(&args, Some(&mut on_served)),
+                _ => unreachable!("normalized keeps the kind"),
+            })
+            .and_then(|served| ensure_complete_compact_output(&served.text).map(|()| served));
+        self.response_of(served)
+    }
+
     fn serve(&mut self, request: AgentRequest) -> Result<Served> {
         let served = self.execute_inner(request)?;
         ensure_complete_compact_output(&served.text)?;
@@ -380,7 +437,7 @@ impl AgentService {
     fn execute_inner(&mut self, request: AgentRequest) -> Result<Served> {
         match request.normalized().map_err(AppError::ConfigError)? {
             AgentRequest::Search(args) => self.run_search(&args),
-            AgentRequest::Within(args) => self.run_within(&args),
+            AgentRequest::Within(args) => self.run_within(&args, None),
             AgentRequest::Read(args) => self.serve_read(&args, None),
             AgentRequest::Outline(args) => self.serve_outline(&args, None),
         }
@@ -693,7 +750,13 @@ impl AgentService {
         }
     }
 
-    fn run_within(&self, args: &AgentWithinArgs) -> Result<Served> {
+    /// With `partial`, a semantic or hybrid search embeds every missing
+    /// passage ([`AgentService::respond_within_indexing`]).
+    fn run_within(
+        &self,
+        args: &AgentWithinArgs,
+        partial: Option<&mut dyn FnMut(Served)>,
+    ) -> Result<Served> {
         let search_config = self.config.search.clone().unwrap_or_default();
         let agent_config = self.agent_config();
         let (keys, _) = discover_agent_keys(&self.env, None, None, true)?;
@@ -719,71 +782,61 @@ impl AgentService {
             request.config_mode,
             request.tui_semantic_search,
         );
-        let mut output = match mode {
-            SearchMode::Lexical | SearchMode::Exact => agent::search::run_within_search(
-                &request,
+        let serve = |mut output: agent::search::AgentSearchOutput, warnings: Vec<AgentWarning>| {
+            agent::search::attach_transcript_metadata(&mut output, &resolved, &transcript);
+            apply_configured_render_policy(&mut output, &agent_config);
+            Served::search(output, warnings, std::slice::from_ref(&resolved))
+        };
+        let ranked = |request: &agent::search::AgentWithinRequest,
+                      semantic: &[semantic::types::SemanticHit]| {
+            agent::search::run_within_search(
+                request,
                 &conversation,
                 &resolved,
                 &transcript,
-                &[],
-            ),
-            SearchMode::Semantic => run_agent_within_semantic(
+                semantic,
+            )
+        };
+        let tool_content = match mode {
+            SearchMode::Lexical | SearchMode::Exact => {
+                return Ok(serve(ranked(&request, &[]), transcript_warnings));
+            }
+            SearchMode::Semantic => SemanticToolContent::All,
+            SearchMode::Hybrid => SemanticToolContent::MatchingQuery(&request.query),
+        };
+        let candidates =
+            agent_within_candidates(&conversation, &resolved, &transcript, tool_content);
+        let hits = match partial {
+            None => run_agent_semantic_hits_for_candidates(
                 self,
-                &request,
-                &conversation,
-                &resolved,
-                &transcript,
-                SemanticToolContent::All,
-            )?,
-            SearchMode::Hybrid => {
-                match run_agent_within_semantic(
-                    self,
-                    &request,
-                    &conversation,
-                    &resolved,
-                    &transcript,
-                    SemanticToolContent::MatchingQuery(&request.query),
-                ) {
-                    Ok(output) => output,
-                    Err(AppError::SemanticSearchCancelled) => {
-                        return Err(AppError::SemanticSearchCancelled);
-                    }
-                    Err(error) => {
-                        let mut output = agent::search::run_within_search(
-                            &agent::search::AgentWithinRequest {
-                                cli_mode: Some(SearchMode::Lexical),
-                                ..request.clone()
-                            },
-                            &conversation,
-                            &resolved,
-                            &transcript,
-                            &[],
-                        );
-                        output.mode = SearchMode::Hybrid;
-                        agent::search::attach_transcript_metadata(
-                            &mut output,
-                            &resolved,
-                            &transcript,
-                        );
-                        apply_configured_render_policy(&mut output, &agent_config);
-                        let mut warnings = transcript_warnings.clone();
-                        warnings.push(AgentWarning::from_app_error(&error, None));
-                        return Ok(Served::search(
-                            output,
-                            warnings,
-                            std::slice::from_ref(&resolved),
-                        ));
-                    }
-                }
+                &request.query,
+                &candidates,
+                semantic::types::MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS,
+            ),
+            Some(partial) => {
+                index_agent_candidates(self, &request.query, &candidates, &mut |hits| {
+                    partial(serve(ranked(&request, hits), transcript_warnings.clone()))
+                })
             }
         };
-        agent::search::attach_transcript_metadata(&mut output, &resolved, &transcript);
-        apply_configured_render_policy(&mut output, &agent_config);
-        Ok(Served::search(
-            output,
-            transcript_warnings,
-            std::slice::from_ref(&resolved),
-        ))
+        match hits {
+            Ok(hits) => Ok(serve(ranked(&request, &hits), transcript_warnings)),
+            Err(error) if mode == SearchMode::Semantic => Err(error),
+            Err(AppError::SemanticSearchCancelled) => Err(AppError::SemanticSearchCancelled),
+            Err(error) => {
+                let mut output = ranked(
+                    &agent::search::AgentWithinRequest {
+                        cli_mode: Some(SearchMode::Lexical),
+                        ..request.clone()
+                    },
+                    &[],
+                );
+                output.mode = SearchMode::Hybrid;
+                let mut warnings = transcript_warnings;
+                warnings.push(AgentWarning::from_app_error(&error, None));
+                Ok(serve(output, warnings))
+            }
+        }
     }
 }
 
@@ -1693,14 +1746,13 @@ fn stable_text_segments(mut text: &str, max_bytes: usize) -> Vec<String> {
     segments
 }
 
-fn run_agent_within_semantic<'a>(
-    service: &AgentService,
-    request: &agent::search::AgentWithinRequest,
+/// What a semantic or hybrid search within `conversation` ranks.
+fn agent_within_candidates(
     conversation: &history::Conversation,
     resolved: &agent::refs::ResolvedConversation,
     transcript: &agent::transcript::AgentTranscript,
-    tool_content: SemanticToolContent<'a>,
-) -> Result<agent::search::AgentSearchOutput> {
+    tool_content: SemanticToolContent<'_>,
+) -> Vec<semantic::index::SemanticIndexCandidate> {
     let input = agent::search::AgentConversationInput {
         conversation,
         resolved: resolved.clone(),
@@ -1708,19 +1760,144 @@ fn run_agent_within_semantic<'a>(
     };
     let mut candidates = Vec::new();
     push_agent_semantic_candidates(&mut candidates, &input, transcript, tool_content);
-    let semantic = run_agent_semantic_hits_for_candidates(
-        service,
-        &request.query,
-        &candidates,
-        semantic::types::MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS,
-    )?;
-    Ok(agent::search::run_within_search(
-        request,
-        conversation,
-        resolved,
-        transcript,
-        &semantic,
-    ))
+    candidates
+}
+
+/// [`run_agent_semantic_hits_for_candidates`] without a limit: while passages
+/// are missing, `partial` gets the hits among those embedded so far, at once
+/// and after slices of embedding.
+fn index_agent_candidates(
+    service: &AgentService,
+    query: &str,
+    candidates: &[semantic::index::SemanticIndexCandidate],
+    partial: &mut dyn FnMut(&[semantic::types::SemanticHit]),
+) -> Result<Vec<semantic::types::SemanticHit>> {
+    use semantic::types::DEFAULT_EMBEDDING_BATCH_SIZE;
+    use std::time::{Duration, Instant};
+    /// How long a slice should take: the progress moves and a cancel is
+    /// noticed between slices.
+    const SLICE_TARGET: Duration = Duration::from_secs(1);
+    const FIRST_SLICE: usize = DEFAULT_EMBEDDING_BATCH_SIZE / 4;
+    /// The rows a person reads do not move more often than this.
+    const PARTIAL_INTERVAL: Duration = Duration::from_secs(3);
+    const SAVE_INTERVAL: Duration = Duration::from_secs(30);
+    /// Giving the last write up would lose what was embedded.
+    const LAST_SAVE_WAIT: Duration = Duration::from_secs(10);
+
+    let parsed = search::query::ParsedQuery::parse(query);
+    let request = semantic::index::SemanticIndexRequest {
+        query: parsed.semantic_text(),
+        literal_filters: parsed.literals(),
+        full_corpus: candidates,
+        scope: candidates,
+        corpus_version: 3,
+        prewarm: false,
+        include_chunk_hits: true,
+    };
+    service.check_cancelled()?;
+    let cache_path = service.env.embedding_cache_file();
+    let mut state = semantic::index::SemanticIndexState::load(cache_path.as_deref());
+    let mut embedder = service.create_embedder().map_err(|error| {
+        AgentError::semantic_unavailable(format!("failed to initialize semantic search: {error}"))
+    })?;
+    let cancellation = service.semantic_cancellation();
+    let failed = |error| match error {
+        AppError::SemanticSearchCancelled => error,
+        error => {
+            AgentError::semantic_unavailable(format!("semantic search failed: {error}")).into()
+        }
+    };
+    let first = state
+        .refresh_or_prewarm_with_budget(
+            &request,
+            embedder.as_mut(),
+            &cancellation,
+            Some(0),
+            |_| {},
+            |_| {},
+        )
+        .map_err(failed)?;
+    if first.missing_chunk_count == 0 {
+        return Ok(first.chunk_hits);
+    }
+    let progress = |completed: usize, total: usize| {
+        service.report(&AgentNotice::SemanticProgress(
+            SemanticIndexProgress::Embedding { completed, total },
+        ));
+    };
+    progress(0, first.missing_chunk_count);
+    partial(&first.chunk_hits);
+    semantic::fastembed::lower_background_thread_priority();
+
+    let save = |cache: &semantic::types::EmbeddingCache, wait: Duration| {
+        cache_path
+            .as_deref()
+            .is_none_or(|path| semantic::cache::write_embedding_cache_locked(cache, path, wait))
+    };
+    let mut completed = 0;
+    let mut budget = FIRST_SLICE;
+    let mut last_save = Instant::now();
+    let mut unsaved = false;
+    let mut last_partial: Option<Instant> = None;
+    let mut hits = || -> Result<Vec<semantic::types::SemanticHit>> {
+        loop {
+            let started = Instant::now();
+            let slice = state.index_slice(
+                &request,
+                embedder.as_mut(),
+                &cancellation,
+                budget,
+                |cache| {
+                    unsaved = true;
+                    if last_save.elapsed() >= SAVE_INTERVAL
+                        && save(cache, semantic::cache::CACHE_LOCK_WAIT)
+                    {
+                        last_save = Instant::now();
+                        unsaved = false;
+                    }
+                },
+            )?;
+            completed += slice.embedded_chunk_count;
+            progress(completed, completed + slice.missing_chunk_count);
+            let done = slice.missing_chunk_count == 0;
+            budget = next_slice(
+                budget,
+                slice.embedded_chunk_count,
+                started.elapsed(),
+                SLICE_TARGET,
+            );
+            if !done && last_partial.is_some_and(|at| at.elapsed() < PARTIAL_INTERVAL) {
+                continue;
+            }
+            let ranked =
+                state.rank_refreshed(&request, embedder.as_mut(), &cancellation, |_| {})?;
+            if done {
+                return Ok(ranked.chunk_hits);
+            }
+            partial(&ranked.chunk_hits);
+            last_partial = Some(Instant::now());
+        }
+    };
+    let hits = hits();
+    if unsaved {
+        save(&state.cache, LAST_SAVE_WAIT);
+    }
+    hits.map_err(failed)
+}
+
+/// Passages for the next slice so that it takes about `target`, from the
+/// `embedded` passages the last one took `elapsed` for.
+fn next_slice(
+    budget: usize,
+    embedded: usize,
+    elapsed: std::time::Duration,
+    target: std::time::Duration,
+) -> usize {
+    if embedded == 0 || elapsed.is_zero() {
+        return budget;
+    }
+    let per_second = embedded as f64 / elapsed.as_secs_f64();
+    ((per_second * target.as_secs_f64()) as usize).clamp(8, 1024)
 }
 
 fn agent_inputs_for_indices<'a>(
@@ -2627,6 +2804,196 @@ mode = "hybrid"
             );
             assert!(response.is_cancelled());
         }
+    }
+
+    /// Points at the axis of the words it knows; counts its passages and can
+    /// run a hook before each batch.
+    #[derive(Clone, Default)]
+    struct TopicEmbedder {
+        passages: std::rc::Rc<std::cell::Cell<usize>>,
+        #[allow(clippy::type_complexity)]
+        before_batch: std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnMut(usize)>>>>,
+    }
+
+    impl TopicEmbedder {
+        fn vector(text: &str) -> Vec<f32> {
+            if text.contains("volcano") {
+                vec![0.0, 1.0]
+            } else {
+                vec![1.0, 0.1]
+            }
+        }
+
+        fn factory(&self) -> EmbedderFactory {
+            let embedder = self.clone();
+            Box::new(move || Ok(Box::new(embedder.clone())))
+        }
+    }
+
+    impl SemanticEmbedder for TopicEmbedder {
+        fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+            if let Some(hook) = self.before_batch.borrow_mut().as_mut() {
+                hook(self.passages.get());
+            }
+            self.passages.set(self.passages.get() + passages.len());
+            Ok(passages.iter().map(|text| Self::vector(text)).collect())
+        }
+
+        fn embed_query(&mut self, query: &str) -> Result<Option<Vec<f32>>> {
+            Ok(Some(Self::vector(query)))
+        }
+    }
+
+    /// Passages of [`long_sandbox`]'s conversation: a message each, the last
+    /// one (short) with the message before it.
+    const LONG_PASSAGES: usize = 89;
+
+    /// A conversation of 90 messages; only the last one is about a volcano.
+    fn long_sandbox() -> (tempfile::TempDir, HistoryEnv) {
+        let (home, env) = semantic_sandbox();
+        let path = home
+            .path()
+            .join(".claude/projects/-tmp-p")
+            .join(format!("{SEMANTIC_UUID}.jsonl"));
+        let mut lines: Vec<String> = (0..89)
+            .map(|index| {
+                user_jsonl_line(&format!("message {index} {}", "filler words ".repeat(180)))
+            })
+            .collect();
+        lines.push(user_jsonl_line("the volcano erupted at noon"));
+        std::fs::write(path, lines.join("\n")).unwrap();
+        (home, env)
+    }
+
+    fn long_within(hybrid: bool) -> AgentWithinArgs {
+        let mut within = AgentWithinArgs::new(SEMANTIC_UUID, "volcano");
+        within.search_mode.hybrid = hybrid;
+        within.search_mode.semantic = !hybrid;
+        within
+    }
+
+    /// The last message of each hit.
+    fn within_hits(response: &AgentResponse) -> Vec<usize> {
+        let Some(AgentResult::Within(result)) = &response.result else {
+            panic!("a within result: {}", response.stderr);
+        };
+        let hits = result.output.hits.iter();
+        hits.map(|hit| hit.focus_range.end).collect()
+    }
+
+    /// Fork: the GUI's search answers at once, embeds every missing passage
+    /// and answers again; `agent within` keeps upstream's limit.
+    #[test]
+    fn within_indexing_has_no_limit_and_updates_its_answer() {
+        for hybrid in [false, true] {
+            let (_home, env) = long_sandbox();
+            let embedder = TopicEmbedder::default();
+            let mut service = AgentService::new(env.clone(), ConfigFile::default())
+                .with_embedder_factory(embedder.factory());
+            let mut partials: Vec<(usize, AgentResponse)> = Vec::new();
+            let response = service.respond_within_indexing(long_within(hybrid), &mut |partial| {
+                partials.push((embedder.passages.get(), partial))
+            });
+            let total = embedder.passages.get();
+            assert_eq!(total, LONG_PASSAGES);
+            assert!(partials.len() >= 2, "answered while indexing");
+            let (embedded, first) = &partials[0];
+            assert_eq!(*embedded, 0, "the first answer waits for nothing");
+            // Hybrid has the message with the word itself from the start.
+            assert_eq!(within_hits(first), if hybrid { vec![90] } else { vec![] });
+            assert_eq!(within_hits(&response)[0], 90);
+            assert!(partials.iter().all(|(_, partial)| partial.is_success()));
+            assert!(response.notices.is_empty(), "{:?}", response.notices);
+
+            // Everything is cached: one answer, nothing embedded.
+            partials.clear();
+            let again = service.respond_within_indexing(long_within(hybrid), &mut |partial| {
+                partials.push((0, partial))
+            });
+            assert!(partials.is_empty());
+            assert_eq!(within_hits(&again), within_hits(&response));
+            assert_eq!(embedder.passages.get(), total);
+        }
+
+        let (_home, env) = long_sandbox();
+        let embedder = TopicEmbedder::default();
+        let mut service =
+            AgentService::new(env, ConfigFile::default()).with_embedder_factory(embedder.factory());
+        let response = service.respond(AgentRequest::Within(long_within(false)));
+        assert_eq!(
+            embedder.passages.get(),
+            semantic::types::MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS
+        );
+        assert!(response.stderr.contains("rerun this search to cache more"));
+    }
+
+    /// Cancelled in the middle, a search keeps what it embedded, and the next
+    /// one embeds only the rest.
+    #[test]
+    fn a_cancelled_within_indexing_keeps_what_it_embedded() {
+        let (_home, env) = long_sandbox();
+        let embedder = TopicEmbedder::default();
+        let token = semantic::types::SemanticCancellationToken::new();
+        let cancel = token.clone();
+        *embedder.before_batch.borrow_mut() = Some(Box::new(move |embedded| {
+            if embedded > 0 {
+                cancel.cancel();
+            }
+        }));
+        let response = AgentService::new(env.clone(), ConfigFile::default())
+            .with_embedder_factory(embedder.factory())
+            .with_cancellation(token)
+            .respond_within_indexing(long_within(false), &mut |_| {});
+        assert!(response.is_cancelled(), "{}", response.stderr);
+        let kept = embedder.passages.get();
+        assert!(kept > 0 && kept < LONG_PASSAGES, "{kept}");
+
+        let rest = TopicEmbedder::default();
+        let response = AgentService::new(env, ConfigFile::default())
+            .with_embedder_factory(rest.factory())
+            .respond_within_indexing(long_within(false), &mut |_| {});
+        assert_eq!(within_hits(&response)[0], 90);
+        assert_eq!(kept + rest.passages.get(), LONG_PASSAGES);
+    }
+
+    /// The list's worker writes the same cache while a search indexes: both
+    /// keep their passages, whoever writes last.
+    #[test]
+    fn two_writers_keep_each_others_passages() {
+        let (_home, env) = long_sandbox();
+        let path = env.embedding_cache_file().unwrap();
+        let config = semantic::types::ChunkConfig::default();
+        let other = |text: &str| {
+            let mut cache = semantic::cache::empty_embedding_cache(config);
+            cache.entries.insert(
+                semantic::cache::embedding_cache_key(text),
+                semantic::types::CachedChunk {
+                    embedding: vec![0.5, 0.5].into(),
+                    last_used: 1,
+                    protected: false,
+                },
+            );
+            cache
+        };
+        // Read by the other writer before the search saved anything.
+        let stale = other("read before");
+        let embedder = TopicEmbedder::default();
+        let (written, during) = (path.clone(), other("written meanwhile"));
+        *embedder.before_batch.borrow_mut() = Some(Box::new(move |embedded| {
+            if embedded == 0 {
+                semantic::cache::write_embedding_cache(&written, &during);
+            }
+        }));
+        AgentService::new(env, ConfigFile::default())
+            .with_embedder_factory(embedder.factory())
+            .respond_within_indexing(long_within(false), &mut |_| {});
+        semantic::cache::write_embedding_cache(&path, &stale);
+
+        let cache = semantic::cache::read_embedding_cache(Some(&path), config);
+        let has = |text: &str| semantic::cache::cache_contains_text(&cache, text);
+        assert!(has("written meanwhile") && has("read before"));
+        assert_eq!(embedder.passages.get(), LONG_PASSAGES);
+        assert_eq!(cache.entries.len(), LONG_PASSAGES + 2);
     }
 
     #[test]

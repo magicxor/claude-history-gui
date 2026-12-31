@@ -9,6 +9,7 @@
 //! empties the semantic directory and keeps the directory and
 //! `embeddings.lock` (core K6), after the shared model was dropped.
 
+use claude_history_core::browser::BackgroundIndexing;
 use claude_history_core::error::AppError;
 use claude_history_core::maintenance::load_sorted_conversations_cancellable;
 use claude_history_core::semantic::types::SemanticCancellationToken;
@@ -265,7 +266,7 @@ impl Render for GenerateDialog {
             .w_full()
             .gap_3()
             .child(div().text_sm().child(
-                "Embeds every conversation so semantic search and Deep search are fast. The model (~128 MB) is downloaded on first use.",
+                "Embeds every conversation so semantic search and Deep search are fast. The model (~90 MB) is downloaded on first use.",
             ))
             .child(scope_control(
                 "generate-scope",
@@ -414,10 +415,17 @@ pub fn open_clear_semantic_cache(window: &mut Window, cx: &mut App) {
         Toast::info(GATE_BUSY).show(window, cx);
         return;
     }
+    // Clearing frees nothing for long then.
+    let again = if embedder::background_indexing(cx) == BackgroundIndexing::Always {
+        " Background indexing is on (Settings > Search): the app then downloads the model and \
+         indexes everything again."
+    } else {
+        ""
+    };
     crate::workspace::startup::register_dialog(cx, CLEAR_ID);
     let options = ConfirmOptions::destructive("Clear semantic cache?", "Clear")
         .description(format!(
-            "Deletes everything in {dir}, including the downloaded embedding model. This can't be undone."
+            "Deletes everything in {dir}, including the downloaded embedding model. This can't be undone.{again}"
         ))
         .width_rem(36.0)
         .on_closed(|cx| forget_dialog(CLEAR_ID, cx));

@@ -38,6 +38,19 @@ impl ListSearchMode {
     }
 }
 
+/// When conversations are embedded for semantic search before a search needs
+/// them (fork: upstream only does [`BackgroundIndexing::SemanticMode`]).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BackgroundIndexing {
+    /// Never: only a semantic query embeds (and loads the model).
+    Off,
+    /// In semantic mode, also with an empty query.
+    #[default]
+    SemanticMode,
+    /// In every mode, as soon as the list is complete.
+    Always,
+}
+
 /// Order of the conversation list's rows (fork: the TUI has only the rank).
 ///
 /// The date orders sort by [`crate::history::Conversation::timestamp`], the

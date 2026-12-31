@@ -1,6 +1,10 @@
 //! The `agent-worker` thread (DESIGN §7.5, §11.14). WP4.
 //!
-//! One worker thread per process ([`AgentWorkerHandle`], a global). Every
+//! One worker thread per process ([`AgentWorkerHandle`], a global) runs the
+//! outlines, reads, key lookups and lexical searches one after another. A
+//! semantic or hybrid search gets a thread of its own (`agent-semantic`): it
+//! may wait for the model's download or index a long conversation, which must
+//! hold up neither those nor another search. Every
 //! consumer — the Deep search pane and each agent panel (the main window's
 //! and every single-file window's) — takes its own [`AgentClient`]: the
 //! client's replies arrive on its own async channel, and the worker keeps one
@@ -10,8 +14,12 @@
 //! exclusive, semantic/hybrid jobs fail fast with
 //! [`SEMANTIC_PAUSED_TEXT`].
 //!
+//! A semantic or hybrid Within search indexes the conversation as it goes
+//! (core's `respond_within_indexing`): [`AgentReply::Partial`] holds what is
+//! found so far.
+//!
 //! The thread builds an `AgentService` per job (it is not `Send`): the shared
-//! model comes from the `Send + Sync` factory of `embedder::browser_factory`
+//! model comes from the `Send + Sync` factory of `embedder::agent_worker_factory`
 //! captured when the handle is created, so Clear/Generate and the fake models
 //! of tests reach it through the one `SharedEmbedder`. Notices become
 //! [`AgentReply::Progress`] while the job runs; the outcome is one
@@ -83,6 +91,12 @@ pub enum AgentReply {
         generation: u64,
         notice: AgentNotice,
     },
+    /// The answer so far of a search that goes on.
+    Partial {
+        kind: AgentJobKind,
+        generation: u64,
+        response: AgentResponse,
+    },
     Done {
         kind: AgentJobKind,
         generation: u64,
@@ -106,12 +120,22 @@ struct Pending {
     token: SemanticCancellationToken,
 }
 
-/// The job the worker thread runs.
+impl Pending {
+    fn running(&self) -> Running {
+        Running {
+            generation: self.generation,
+            client: self.client,
+            slot: self.job.kind.slot(),
+            token: self.token.clone(),
+        }
+    }
+}
+
+/// A job a thread runs.
 struct Running {
+    generation: u64,
     client: u64,
     slot: u8,
-    /// A semantic or hybrid search: the gate cancels it when it closes.
-    semantic: bool,
     token: SemanticCancellationToken,
 }
 
@@ -119,12 +143,17 @@ struct Running {
 struct State {
     pending: VecDeque<Pending>,
     running: Option<Running>,
+    /// Semantic and hybrid searches, each on its own thread. The gate cancels
+    /// them when it closes.
+    semantic: Vec<Running>,
     closed: bool,
 }
 
 struct Inner {
     state: Mutex<State>,
+    /// The worker's queue changed, or a semantic search ended.
     wake: Condvar,
+    factory: SemanticEmbedderFactory,
     generation: AtomicU64,
     next_client: AtomicU64,
     semantic_paused: AtomicBool,
@@ -146,7 +175,7 @@ impl Drop for Shutdown {
         for pending in &state.pending {
             pending.token.cancel();
         }
-        if let Some(running) = &state.running {
+        for running in state.running.iter().chain(&state.semantic) {
             running.token.cancel();
         }
         state.pending.clear();
@@ -171,7 +200,7 @@ impl AgentWorkerHandle {
             // The shared model's `Send + Sync` factory: the worker thread
             // builds the (non-`Send`) core factory from it per job.
             embedder::shared(cx);
-            let factory = embedder::browser_factory(cx);
+            let factory = embedder::agent_worker_factory(cx);
             let handle = Self::start(factory);
             cx.set_global(handle);
         }
@@ -181,18 +210,35 @@ impl AgentWorkerHandle {
     /// A worker with its own thread and embedder factory (the global is
     /// created by [`AgentWorkerHandle::global`]; tests start their own).
     pub(crate) fn start(factory: SemanticEmbedderFactory) -> AgentWorkerHandle {
+        let handle = Self::stopped(factory);
+        handle.run();
+        handle
+    }
+
+    /// A handle whose worker thread was not started ([`Self::run`]): jobs
+    /// queue, except semantic searches.
+    pub(crate) fn stopped(factory: SemanticEmbedderFactory) -> AgentWorkerHandle {
         let inner = Arc::new(Inner {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
+            factory,
             generation: AtomicU64::new(0),
             next_client: AtomicU64::new(0),
             semantic_paused: AtomicBool::new(false),
         });
-        let thread_inner = inner.clone();
+        AgentWorkerHandle {
+            _shutdown: Arc::new(Shutdown(inner.clone())),
+            inner,
+        }
+    }
+
+    /// Start the worker thread.
+    pub(crate) fn run(&self) {
+        let thread_inner = self.inner.clone();
         let spawned = std::thread::Builder::new()
             .name("agent-worker".to_string())
             .stack_size(8 * 1024 * 1024)
-            .spawn(move || worker_loop(thread_inner, factory));
+            .spawn(move || worker_loop(thread_inner));
         if let Err(error) = spawned {
             // Jobs then never answer; the panes keep showing "Searching…".
             // There is no better recovery for a process that cannot spawn a
@@ -201,10 +247,6 @@ impl AgentWorkerHandle {
                 Some(claude_history_core::debug::DebugLevel::Error),
                 &format!("could not start the agent worker: {error}"),
             );
-        }
-        AgentWorkerHandle {
-            _shutdown: Arc::new(Shutdown(inner.clone())),
-            inner,
         }
     }
 
@@ -227,12 +269,22 @@ impl AgentWorkerHandle {
             // A semantic or hybrid job already running must stop using the
             // embedder and the cache (§7.6): cancel it; `run_job` answers it
             // with `SEMANTIC_PAUSED_TEXT`.
-            let state = self.inner.lock();
-            if let Some(running) = &state.running
-                && running.semantic
-            {
+            for running in &self.inner.lock().semantic {
                 running.token.cancel();
             }
+        }
+    }
+
+    /// Block until no semantic or hybrid search runs. Never on the UI thread:
+    /// a cancelled one first finishes its batch and writes what it embedded.
+    pub fn wait_semantic_ended(&self) {
+        let mut state = self.inner.lock();
+        while !state.semantic.is_empty() {
+            state = self
+                .inner
+                .wake
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -243,7 +295,7 @@ impl AgentWorkerHandle {
     /// Jobs queued or running (tests).
     pub fn busy(&self) -> bool {
         let state = self.inner.lock();
-        state.running.is_some() || !state.pending.is_empty()
+        state.running.is_some() || !state.pending.is_empty() || !state.semantic.is_empty()
     }
 }
 
@@ -271,15 +323,22 @@ impl AgentClient {
         let slot = job.kind.slot();
         let mut state = inner.lock();
         cancel_slot(&mut state, self.id, slot);
-        state.pending.push_back(Pending {
+        let pending = Pending {
             client: self.id,
             generation,
             job,
             sender: self.sender.clone(),
             token: SemanticCancellationToken::new(),
-        });
-        drop(state);
-        inner.wake.notify_all();
+        };
+        if pending.job.is_semantic() {
+            state.semantic.push(pending.running());
+            drop(state);
+            spawn_semantic(inner, pending);
+        } else {
+            state.pending.push_back(pending);
+            drop(state);
+            inner.wake.notify_all();
+        }
         generation
     }
 
@@ -317,11 +376,10 @@ impl Drop for AgentClient {
 
 /// Cancel the running job and drop the queued one of (`client`, `slot`).
 fn cancel_slot(state: &mut State, client: u64, slot: u8) {
-    if let Some(running) = &state.running
-        && running.client == client
-        && running.slot == slot
-    {
-        running.token.cancel();
+    for running in state.running.iter().chain(&state.semantic) {
+        if running.client == client && running.slot == slot {
+            running.token.cancel();
+        }
     }
     state.pending.retain(|pending| {
         let same = pending.client == client && pending.job.kind.slot() == slot;
@@ -332,7 +390,39 @@ fn cancel_slot(state: &mut State, client: u64, slot: u8) {
     });
 }
 
-fn worker_loop(inner: Arc<Inner>, factory: SemanticEmbedderFactory) {
+/// Run a semantic or hybrid search on a thread of its own.
+fn spawn_semantic(inner: &Arc<Inner>, pending: Pending) {
+    let generation = pending.generation;
+    let (sender, kind) = (pending.sender.clone(), pending.job.kind.clone());
+    /// Takes the search off the list when it ends, however it ends:
+    /// [`AgentWorkerHandle::wait_semantic_ended`] waits for it.
+    struct Ended(Arc<Inner>, u64);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let mut state = self.0.lock();
+            state
+                .semantic
+                .retain(|running| running.generation != self.1);
+            drop(state);
+            self.0.wake.notify_all();
+        }
+    }
+    let ended = Ended(inner.clone(), generation);
+    // The closure, `ended` included, is dropped when no thread starts.
+    let spawned = std::thread::Builder::new()
+        .name("agent-semantic".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_job(&ended.0, pending));
+    if let Err(error) = spawned {
+        let _ = sender.try_send(AgentReply::Done {
+            kind,
+            generation,
+            response: refused(&format!("could not start the search: {error}")),
+        });
+    }
+}
+
+fn worker_loop(inner: Arc<Inner>) {
     loop {
         let pending = {
             let mut state = inner.lock();
@@ -341,19 +431,22 @@ fn worker_loop(inner: Arc<Inner>, factory: SemanticEmbedderFactory) {
                     return;
                 }
                 if let Some(pending) = state.pending.pop_front() {
-                    state.running = Some(Running {
-                        client: pending.client,
-                        slot: pending.job.kind.slot(),
-                        semantic: is_semantic(&pending.job.request, &pending.job.config),
-                        token: pending.token.clone(),
-                    });
+                    state.running = Some(pending.running());
                     break pending;
                 }
                 state = inner.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         };
-        run_job(&inner, &factory, pending);
+        run_job(&inner, pending);
         inner.lock().running = None;
+    }
+}
+
+impl AgentJob {
+    /// Whether the job runs a semantic or hybrid search.
+    pub fn is_semantic(&self) -> bool {
+        !matches!(self.kind, AgentJobKind::KeyForPath(_))
+            && is_semantic(&self.request, &self.config)
     }
 }
 
@@ -470,7 +563,8 @@ fn cancelled() -> AgentResponse {
     }
 }
 
-fn run_job(inner: &Inner, factory: &SemanticEmbedderFactory, pending: Pending) {
+fn run_job(inner: &Inner, pending: Pending) {
+    let semantic = pending.job.is_semantic();
     let Pending {
         generation,
         job,
@@ -501,14 +595,13 @@ fn run_job(inner: &Inner, factory: &SemanticEmbedderFactory, pending: Pending) {
         });
         return;
     }
-    let semantic = is_semantic(&request, &config);
     let gate_closed = || semantic && inner.semantic_paused.load(Ordering::SeqCst);
     let response = if gate_closed() {
         refused(SEMANTIC_PAUSED_TEXT)
     } else if token.is_cancelled() {
         cancelled()
     } else {
-        let factory = factory.clone();
+        let factory = inner.factory.clone();
         let progress_sender = sender.clone();
         let progress_kind = kind.clone();
         let env_for_refs = env.clone();
@@ -522,7 +615,18 @@ fn run_job(inner: &Inner, factory: &SemanticEmbedderFactory, pending: Pending) {
                     notice: notice.clone(),
                 });
             }));
-        let mut response = service.respond(request);
+        let mut response = match request {
+            AgentRequest::Within(args) if semantic => {
+                service.respond_within_indexing(args, &mut |response| {
+                    let _ = sender.try_send(AgentReply::Partial {
+                        kind: kind.clone(),
+                        generation,
+                        response,
+                    });
+                })
+            }
+            request => service.respond(request),
+        };
         if token.is_cancelled() && gate_closed() {
             // The gate closed while the job ran and cancelled it.
             response = refused(SEMANTIC_PAUSED_TEXT);

@@ -29,9 +29,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use claude_history_core::agent::AgentRequest;
 use claude_history_core::agent::args::AgentOutlineArgs;
+use claude_history_core::agent::{AgentNotice, AgentRequest};
 use claude_history_core::config::ConfigFile;
+use claude_history_core::semantic::index::SemanticIndexProgress;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{
@@ -305,6 +306,7 @@ impl AgentPanel {
         self.maybe_run_outline(cx);
         if !was_visible {
             self.refresh_find(false, cx);
+            self.resume_semantic(cx);
         }
         self.focus_tab(window, cx);
         cx.notify();
@@ -431,6 +433,7 @@ impl AgentPanel {
 
     /// Close the panel; the query stays, its highlights go.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.interrupt_semantic(cx);
         self.visible = false;
         self.refresh_find(false, cx);
         cx.notify();
@@ -634,10 +637,29 @@ impl AgentPanel {
                 if self.run_of(tab).generation != generation {
                     return;
                 }
-                if let Some(text) = progress_text(&notice) {
+                if tab == AgentTab::Within
+                    && let AgentNotice::SemanticProgress(SemanticIndexProgress::Embedding {
+                        completed,
+                        total,
+                    }) = notice
+                {
+                    self.within
+                        .run
+                        .results
+                        .update(cx, |results, cx| results.set_indexing(completed, total, cx));
+                } else if let Some(text) = progress_text(&notice) {
                     self.run_of(tab)
                         .results
                         .update(cx, |results, cx| results.set_progress(text, cx));
+                }
+            }
+            AgentReply::Partial {
+                kind,
+                generation,
+                response,
+            } => {
+                if kind == AgentJobKind::Within && self.within.run.generation == generation {
+                    self.on_semantic_answer(response, false, window, cx);
                 }
             }
             AgentReply::Done {
@@ -653,7 +675,8 @@ impl AgentPanel {
                     return;
                 }
                 if tab == AgentTab::Within {
-                    self.within.placed = false;
+                    self.on_semantic_answer(response, true, window, cx);
+                    return;
                 }
                 if tab == AgentTab::Read {
                     self.retarget_read_set(&response);
@@ -751,7 +774,10 @@ impl AgentPanel {
             Some(AgentTab::Outline) => self.run_outline(cx),
             Some(AgentTab::Within) => self.run_within(cx),
             Some(AgentTab::Read) => self.run_read(cx),
-            None => self.maybe_run_outline(cx),
+            None => {
+                self.maybe_run_outline(cx);
+                self.resume_semantic(cx);
+            }
         }
     }
 

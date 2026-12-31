@@ -12,7 +12,12 @@
 //!
 //! The semantic worker's background indexing (upstream c6d0421) is the
 //! semantic activity `sem indexing 40%  12/30 chunks` with a progress bar,
-//! while no search has an activity of its own.
+//! while no search has an activity of its own. In lexical mode it runs
+//! unmentioned.
+//!
+//! The download of the semantic model takes that place in every mode,
+//! `Downloading search model… 45%`, and so does a short note when background
+//! indexing failed (`indexing`).
 //!
 //! The hint chips are only shown while the list has focus and no activity is
 //! displayed. While the initial load runs (AD6) the rename and delete chips
@@ -45,6 +50,7 @@ use crate::keymap::{CTX_LIST, CTX_WORKSPACE, binding_labels};
 use crate::theme_tokens::roles;
 
 use super::ListPane;
+use super::indexing::IndexNote;
 
 /// The `you only` chip's label while search is limited to the user's own
 /// messages (upstream ae7ae39's status-bar marker).
@@ -176,10 +182,12 @@ pub struct FooterModel {
     /// `Refreshing conversations…`
     pub refreshing: bool,
     /// `sem preparing embeddings` / `sem embedding 40%  12/30 chunks` /
-    /// `sem indexing 40%  12/30 chunks`
+    /// `sem indexing 40%  12/30 chunks` / `Downloading search model… 45%`
     pub semantic_activity: Option<String>,
     /// The embedding or indexing progress in percent, when known.
     pub semantic_percent: Option<f32>,
+    /// Background indexing just failed.
+    pub index_note: Option<IndexNote>,
     /// `Indexing conversations… 2,345 / 7,185` / `Finishing index… 7,185
     /// conversations` while a reconcile pass is shown as indexing
     /// (`Browser::indexing_status_text`).
@@ -193,7 +201,10 @@ pub struct FooterModel {
 impl FooterModel {
     /// Whether an activity replaces the hints.
     pub fn has_activity(&self) -> bool {
-        self.refreshing || self.semantic_activity.is_some() || self.indexing.is_some()
+        self.refreshing
+            || self.semantic_activity.is_some()
+            || self.index_note.is_some()
+            || self.indexing.is_some()
     }
 }
 
@@ -252,6 +263,11 @@ impl ListPane {
                     completed.min(total) as f32 * 100.0 / total as f32
                 }
             });
+        // What the preparation or a search waits for while it lasts.
+        let (activity, percent) = match self.model_download(cx) {
+            Some((text, percent)) => (Some(text), percent),
+            None => (activity, percent),
+        };
         let indexing = self
             .browser
             .indexing_status_text()
@@ -264,6 +280,7 @@ impl ListPane {
         let mut model = FooterModel {
             count: crate::notify::gui_text(&self.browser.search_status_text()),
             refreshing: self.is_refreshing(),
+            index_note: self.index_note().filter(|_| activity.is_none()).cloned(),
             semantic_activity: activity,
             semantic_percent: percent,
             indexing,
@@ -621,6 +638,15 @@ pub fn render_footer(list: &ListPane, window: &Window, cx: &App) -> impl IntoEle
                         this.child(Spinner::new().xsmall().color(muted))
                     })
                     .child(div().text_color(muted).child(text)),
+            )
+        })
+        .when_some(model.index_note.clone(), |this, note| {
+            this.child(
+                div()
+                    .id("footer-index-note")
+                    .text_color(muted)
+                    .child(note.text)
+                    .tooltip(move |window, cx| Tooltip::new(note.error.clone()).build(window, cx)),
             )
         })
         .when_some(model.indexing.clone(), |this, text| {

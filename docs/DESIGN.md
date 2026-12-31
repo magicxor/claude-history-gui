@@ -738,7 +738,8 @@ Should-close handler: `cx.quit()` (PD6).
   `Loading… 57`) and, when present, the load/refresh indicator (`Spinner` + `Refreshing conversations…`), the
   semantic activity (`Spinner` + `sem preparing embeddings`, or `Progress` + `sem embedding 40%  12/30 chunks`, or
   `Progress` + `sem indexing 40%  12/30 chunks` while the semantic worker embeds the corpus in the background behind
-  the answered searches, upstream c6d0421) and
+  the answered searches, upstream c6d0421; in every mode `Progress` + `Downloading search model… 45%` while the model is
+  downloaded, and for 10 s a note without a spinner when background indexing failed, §7.6) and
   the store's indexing progress (`Progress` + `Indexing conversations… 2,345 / 7,185`, then `Spinner` + `Finishing
   index… 7,185 conversations`, with `  ·  results may be incomplete` while a query is typed; it replaces the refresh
   indicator; upstream 04c714b);
@@ -879,7 +880,9 @@ Within tab: the one search of the open conversation. Modes Lexical (first launch
   sort order are remembered (state.json). Lexical and Exact search while typing, the transcript shown (§9.8): every
   match, no Top, no length limit, files outside the history folders included. Semantic and Hybrid run core's `agent
   within` on Enter with Top (20) for the viewer's conversation at the moment of the run (target line "conversation
-  project=pr_… uuid=… ref=ch_…", hits as in Deep search); they are disabled for a file outside the history folders,
+  project=pr_… uuid=… ref=ch_…", hits as in Deep search). Passages of the conversation that have no embedding yet are
+  embedded as part of the search, without a limit: the rows found so far show at once and are updated, with the status
+  `Results so far · 120/300 passages indexed`, a progress bar and [Cancel] (§11.14). They are disabled for a file outside the history folders,
   where a remembered one searches in Lexical mode.
 Stale banner (agent results of Within and Read when the viewer moved on): "Results are for Fix login bug. [Run for this
   conversation]". A Lexical or Exact query instead searches the new conversation at once, without moving it.
@@ -1004,7 +1007,7 @@ listing the files (§5.7 pattern) → `delete_empty_candidates(&confirmed)` → 
 ```
 ┌ Generate semantic cache ───────────────────────────────────────────┐
 │ Embeds every conversation so semantic search and Deep search are    │
-│ fast. The model (~128 MB) is downloaded on first use.               │
+│ fast. The model (~90 MB) is downloaded on first use.                │
 │ Scope (All workspaces | Current workspace)                          │
 │ ▓▓▓▓▓▓▓▓░░░░░░░░  Semantic cache: embedded 1200/3000 changed chunk(s)│
 │ Semantic search is paused while the cache is generated.             │
@@ -1023,6 +1026,7 @@ Results: `GenerateReport::text` lines (`Semantic cache: cached …`), `ClearRepo
 the directory (K6 as built, §4.3): the directory itself and its `embeddings.lock` stay, links are never followed; a
 second Clear reports `Semantic cache is already empty.` The dialog text may keep "Deletes <dir>, including the
 downloaded embedding model" (it deletes everything the user cares about) or say "Deletes everything in <dir>, …".
+While background indexing is on it adds that the app downloads the model and indexes everything again (§7.6).
 
 ### 5.12 Debug search (Tools)
 ```
@@ -1581,7 +1585,7 @@ Debug builds of `RealServices` refuse `spawn_terminal`/`exec_in_current_terminal
 | Delete (K4) | `background_spawn(plan_session_delete)` → dialog → `background_spawn(execute_session_delete)` | `CorpusNotice::Deleted(plan files)` | dialog disabled while running |
 | Viewer open / rebuild | `viewer-worker` std thread per ViewerPane: a single **latest-request slot** (Mutex + Condvar) and an `AtomicU64` generation; the worker checks the generation between entries/items and abandons stale work; result posted to an async channel | `this.update_in(v.install(gen, result))`; the previous document is dropped right after install | generation |
 | Syntect highlighting | `cx.background_spawn` per batch of visible code segments; warm-up at startup on `syntect-warmup` | cache insert + `cx.notify()` | key `(item_id, chunk, seg, ThemeKind)` |
-| Agent requests | one `agent-worker` std thread per process (`AgentWorkerHandle`, a global); **every consumer** (Deep search pane, each agent panel incl. single-file windows') takes its own `AgentClient` (as built) with its own reply channel; one pending slot **per (client, request kind)** (Search, Within, Read, Outline, KeyForPath); submitting a new job of a kind cancels that client's running job of that kind (`SemanticCancellationToken`, K7) and replaces its queued one, never touching other clients' jobs; Cancel button cancels | the client's `async_channel::unbounded::<AgentReply>` (`AgentClient::replies`) → DeepSearchPane / AgentPanel | job generation |
+| Agent requests | one `agent-worker` std thread per process (`AgentWorkerHandle`, a global), and an `agent-semantic` thread per semantic or hybrid search, which may wait for the model or index a conversation for minutes and holds up no other job; **every consumer** (Deep search pane, each agent panel incl. single-file windows') takes its own `AgentClient` (as built) with its own reply channel; one pending slot **per (client, request kind)** (Search, Within, Read, Outline, KeyForPath); submitting a new job of a kind cancels that client's running job of that kind (`SemanticCancellationToken`, K7) and replaces its queued one, never touching other clients' jobs; Cancel button cancels | the client's `async_channel::unbounded::<AgentReply>` (`AgentClient::replies`) → DeepSearchPane / AgentPanel | job generation |
 | Export / copy-as | `cx.background_spawn(generate_export / export_to_path)` | toast / clipboard (services) | n/a |
 | Terminal spawn | `cx.background_spawn(services.spawn_terminal(cmd, 3 s))` per launcher candidate | toast | n/a |
 | Tools (cache generation, delete-empty scan, reports, update check, fresh corpus loads) | std thread + `async_channel` progress; semantic tools take the semantic gate | dialog entity task | dialog lifetime; `SemanticCancellationToken` |
@@ -1597,7 +1601,7 @@ channel closes; every named thread uses an 8 MiB stack.
 ### 7.6 Semantic gate and the shared embedder
 
 * `embedder.rs` (WP7) owns one `SharedEmbedder`: `Arc<Mutex<Option<Box<dyn SemanticEmbedder + Send>>>>` loaded lazily
-  (`FastembedEmbedder::new_in(env.semantic_model_dir(), false, EmbedPriority::Background)`) on the first thread
+  (`FastembedEmbedder::new_reporting(env.semantic_model_dir(), EmbedPriority::Background, on_download)`) on the first thread
   that needs it. It hands out
   adapters for the three core factory shapes: `browser::SemanticEmbedderFactory` (Arc, for `BrowserOptions`),
   `agent::service::EmbedderFactory` (Box, for `AgentService::with_embedder_factory`), and
@@ -1607,7 +1611,9 @@ channel closes; every named thread uses an 8 MiB stack.
   or prewarm that needed it reports it (`sem failed`): the first real embedding runs in the worker's background
   indexing (upstream c6d0421). The list worker's background indexing locks the model per call of 64 passages
   (`DEFAULT_EMBEDDING_BATCH_SIZE`; unlocking between calls), so a Deep Search query embedding usually waits about
-  one call; the mutex is not fair, so it may wait longer. Result: one model in memory; Clear can drop it.
+  one call; the mutex is not fair, so it may wait longer. While an agent search holds its embedder (a Within search
+  indexing a conversation), the list's indexing starts no slice (`SemanticWorkerConfig::hold_indexing`,
+  `embedder::indexing_hold`). Result: one model in memory; Clear can drop it.
   Threads (upstream 8322afe, 9ee0a03): the model runs ONNX inference on half the cores (`EmbedPriority::Background`) for
   every consumer, so Tools > Generate semantic cache uses half the cores where upstream's CLI command uses every
   core; a call sorts its passages by length and runs the model on batches of 8 (`MODEL_BATCH_SIZE`). The process's
@@ -1626,6 +1632,26 @@ channel closes; every named thread uses an 8 MiB stack.
   default (`semantic model is not available in tests`). `--qa-model-dir` points the real factory at a pre-downloaded model dir (feature `qa`).
   If `FastembedEmbedder` turns out not to be `Send`, WP7 falls back to per-consumer instances and records it (risk
   §19).
+* **Background indexing** (fork; upstream only embeds in semantic mode). `[gui] background_indexing` (default on):
+  * On (`BackgroundIndexing::Always`): once the list is complete (the reconcile pass has ended), and again for every newer
+    generation, `Browser::poll` sends the semantic worker `Index`: it embeds every dialogue passage without an embedding,
+    and one overview passage per conversation (what Deep search ranks beside the dialogue), whatever the search mode is.
+    No thinking or tool content. In lexical mode the cards' semantic data is read on a low-priority pool of half the
+    cores, an embedder is made only when something is missing, nothing is shown but the model's download, and
+    afterwards the worker, that data and the model (unless an agent search used it) are freed: an indexed list idles.
+  * Off: nothing is embedded or downloaded before a semantic query (an empty query in semantic mode does not count);
+    clearing the query, leaving semantic mode or switching the setting off stops the indexing it started.
+  * Indexing that no search asked for stops when the corpus fills the cache (50,000 passages, newest conversations
+    first): more would evict each other and be embedded again at every start.
+  * A missing model is downloaded without asking. The download runs on `semantic-download`, reports its bytes
+    (`ModelStatus` → `ModelMonitor` → footer and the status of a waiting agent search), continues a partial file, fails
+    after 60 s without data, and drops a partial file the server cannot continue.
+  * A failure (offline, proxy) is no search error: the footer says `Couldn't get the search model, will retry later` for
+    10 s (the error as tooltip, the first time only; always in the debug log) and the list tries again after 1, 5, then
+    every 15 minutes (`list/indexing.rs`). A semantic query still reports its own failure.
+  * `embedder::background_indexing(cx)` is the only place that decides. Tests, QA runs and sandboxed development runs
+    (`LaunchContext::sandbox_gate`) never index by themselves, only in semantic mode as upstream, unless a QA run brings
+    a model (`--qa-model-dir`).
 * `SemanticGate` (globals.rs): `Open` normally. Generate/Clear semantic cache (WP5) and the semantic report run call
   `gate.enter_exclusive(op, cx)`: ListPane `browser.suspend_semantic()` (K6; footer `sem paused` at once),
   AgentWorker drops queued semantic/hybrid jobs (not user-only searches, which core runs lexically) with
@@ -1635,7 +1661,8 @@ channel closes; every named thread uses an 8 MiB stack.
   `embeddings.lock`, then the write), so a join there could freeze the window for up to seconds (goal 6). The gate
   returns a `SemanticGateEntry` holding the worker's `SemanticWorkerExit`; the operation's own thread calls
   `entry.wait()` first (joins the worker), so the operation starts only once the worker has ended and no list worker
-  uses the model or writes the cache while it runs (the Generate dialog shows `Semantic cache: starting…`
+  uses the model or writes the cache while it runs (it also waits for the agent's semantic searches, which were cancelled
+  and first write what they embedded) (the Generate dialog shows `Semantic cache: starting…`
   meanwhile; checking the cancellation inside an embedder call would need upstream's `SemanticEmbedder` trait to take
   a token, so the wait, which only delays the operation's start, stays at most one call). Then the shared model is
   dropped (Clear, on its thread) or kept (Generate uses it).
@@ -2789,7 +2816,8 @@ recorded each frame (for the keyboard context menu position).
    whatever the order (L-002); the load's end orders them. Known limits: lexical hit evidence exists for the 200 best-ranked rows, so a
    date-sorted row further down shows its normal preview (in store mode `fill_visible_evidence` fills it); before
    a generation opens only its newest `SNAPSHOT_ROWS` cards are listed (Oldest orders them until it opens).
-5. Footer activity = `semantic_activity_status_text()`, its progress bar from `semantic_activity_counts()`.
+5. Footer activity = the model's download, else `semantic_activity_status_text()`, its progress bar from
+   `semantic_activity_counts()`; background indexing in lexical mode is not shown (§7.6).
 
 ### 11.5 UUID jump (K2)
 After `set_query`, `uuid_lookup()`:
@@ -3003,6 +3031,14 @@ the app quits when no windows remain.
      budget/no_budget, search_mode }`. The Top best passages are the result, as every passage has some similarity to a
      query; the sort order arranges those. Lexical and Exact do not use the agent (§9.8); its text output, a row's
      anchors and its records come from an `agent within` run on demand (`AgentPanel::run_companion`).
+     The run is core's `AgentService::respond_within_indexing`: without the CLI's limit of 32 new embeddings
+     (`MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS`, which the headless `agent within` keeps). It answers from what is
+     embedded (`AgentReply::Partial`; in Hybrid the lexical matches at least), embeds the rest in slices of about 1 s,
+     answers again after the first slice and then at most every 3 s, and ends with `Done`. An update keeps the scroll
+     position and the selected hit; the first row stays selected if nobody went to it. In Hybrid the tool passages
+     depend on the query, so each query embeds its own. Cancel, a new search, an emptied query, another conversation and
+     closing the panel stop it, and what was embedded is saved; the last two only until the conversation is shown again
+     with the same query, then it goes on by itself.
    * Read: `AgentReadArgs { refs: parsed from the Refs field (split on whitespace/commas; default = viewer full ref),
      anchor, focus, lines | match_query + context, output }`.
    * Visibility toggles: `AgentOutputFlags` flags OR the `[agent] tools/tool_results/thinking/subagents` booleans
@@ -3045,6 +3081,7 @@ Help/Tools → Check for updates… (or `update` subcommand) → dialog `Checkin
    &edited)` → reload both files → `AppState` update → apply:
    * keys → `keymap::install_user_bindings(cx, &new_keys)` (menus/palette rebuilt, hints refresh);
    * theme → §11.19; terminal/program paths → next launch of a terminal;
+   * `[gui] background_indexing` → `ListPane::apply_background_indexing` (starts or stops it);
    * `[tui] exclude_projects` → `browser.set_excluded_projects`; `[tui] exclude_paths` → `browser.set_excluded_paths`
      (the next Deep Search run reads it from the effective config);
    * `[display] last` → list refresh (previews are chosen at load);
@@ -3153,6 +3190,8 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | List area | semantic no text | Empty + [Switch to lexical] | `No text to search semantically` | suffix `sem no text` |
 | Search suffix | states | label | `Loading…` / `Loading… <n>` (in memory) / `<i>/<n>` / `0/<n>` / `sem <i>/<n>` / `sem failed` / `sem no text` / `sem paused` | `Browser::search_status_text` |
 | Footer | semantic data read (store mode) / init / embedding / background indexing | spinner / progress | `sem loading conversations` / `sem preparing embeddings` / `sem embedding <p>%  <d>/<t> chunks` / `sem indexing <p>%  <d>/<t> chunks` | `semantic_activity_status_text` (verbatim; `sem loading conversations` is fork wording for upstream 358becb's `LoadingSessions`, which upstream shows no text for; `sem indexing` is upstream c6d0421's) |
+| Footer | the search model is downloaded (any mode) | progress | `Downloading search model…` / `Downloading search model… <p>%` (also the status of the Deep search or Within run that waits for it) | — |
+| Footer | background indexing failed | text for 10 s, error as tooltip | `Couldn't get the search model, will retry later` / `Semantic indexing failed, will retry later` | — |
 | Footer | refresh/reload running | spinner (persistent) | `Refreshing conversations…` | `Refreshing sessions...` (`REFRESHING_STATUS`) |
 | Footer | a reconcile pass shown as indexing (store mode, 04c714b) | progress bar / spinner; replaces the refresh indicator | `Indexing conversations… <done> / <total>` / `Finishing index… <total> conversations` (+ `  ·  results may be incomplete` while a query is typed; thousands separated by `,`) | `Browser::indexing_status_text` (`Indexing sessions… 2,345 / 7,185`, `Finishing index… 7,185 sessions`) |
 | Toast S | a pass shown as indexing ended | replaces the refresh toasts | `Indexed <n> conversations` | `Indexed <n> sessions` (`IndexNotice::status_message`) |
@@ -3201,7 +3240,7 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Deep search | running | Spinner + [Cancel] | `Searching…` (+ `Embedding 12/30`) | `Semantic search: <progress>` |
 | Deep search | 0 hits | Empty | `No hits` | agent text `… hits=0` |
 | Deep search | typed error | alert | `<kind>: <detail>` (ambiguous candidates clickable) | agent envelope |
-| Deep search | uncached passages | banner + [Generate semantic cache…] | `<n> passage(s) are not cached. Generate the semantic cache to include them.` | stderr line (kept verbatim in the agent text view) |
+| Deep search | uncached passages | banner + [Generate semantic cache…] | `<n> passage(s) are not cached. Generate the semantic cache to include them.`; with background indexing `<n> passage(s) are not indexed yet; they are being indexed in the background.` | stderr line (kept verbatim in the agent text view) |
 | Deep search | cancelled / paused | info line | `Search cancelled` / `Semantic search is paused while the cache is generated` | — |
 | Agent panel | stale result set | banner + [Run for this conversation] | `Results are for <title>.` | — |
 | Viewer | reveal target missing | toast I | `Message m<N> is not shown in the viewer` | — |
@@ -3302,6 +3341,7 @@ when no config key is set and restore_session is on) or `Default: <value>`; "App
 | Display | Ctrl+O prints plain text | `[display] plain` | Switch | | next Ctrl+O |
 | Display | (pager) | `[display] pager` | read-only "not used by the GUI" | | — |
 | Search | Default search mode | `[search] mode` | Select lexical/semantic/exact/hybrid | list maps exact/hybrid → Lexical; Deep search uses all 4 | next start; Deep search next run |
+| Search | Index in the background | `[gui] background_indexing` | Switch | default on; off also stops the automatic model download (§7.6) | immediately |
 | Search | Excluded projects | `[tui] exclude_projects` | list editor | exact names; `repo` also hides `repo/<worktree>`; also hides from Deep search | immediately (Deep search: next run) |
 | Search | Excluded working directories | `[tui] exclude_paths` (982aea9) | list editor | literal prefixes of the first recorded cwd (case-insensitive on Windows; e.g. `/tmp/`, `C:\Users\me\AppData\Local\Temp\`); also Deep search | immediately; Deep search next run |
 | Keys | Resume, Fork, Rename, Delete, Refresh, Show automated and subagent conversations, Search only your own messages | `[keys] …` (`all_kinds`, `user_only`: default `alt+u`, **[dev]** upstream `ctrl+v`, ae7ae39) | text inputs (`ctrl+r` syntax) + live warnings | §8.5 | immediately |
@@ -3563,6 +3603,8 @@ quit 0
   generation lexical queries run on, empty without one), `list.reconciling` (store mode: a reconcile pass runs or is
   due, or a generation it published is still being opened; `false` once the newest generation is shown in full),
   `list.indexing` (store mode: the footer's indexing text while a pass is shown as indexing, empty otherwise),
+  `list.indexed` (background indexing has covered every conversation), `list.index_status` (the footer's text about the model's
+  download or a failed indexing), `list.model_loaded`,
   `list.query`, `list.mode`, `list.scope`, `list.all_kinds` (automated and subagent conversations listed), `list.user_only` (search limited to the user's own messages, ae7ae39), `list.selected_title`, `list.selected_path`, `list.ui_busy_max`,
   `viewer.path`, `viewer.items`, `viewer.messages`, `viewer.nav_focus`, `viewer.indicator`, `viewer.search.count`,
   `viewer.search.current`, `viewer.tool_display`, `viewer.thinking`, `viewer.timing`, `viewer.frame_p95`,
@@ -3577,7 +3619,7 @@ quit 0
   `<qa-out>/NAME.png`; a timeout marks the step SKIP. `tools/qa/qa-shot-watch.ps1 -Pid <pid> -Dir <qa-out>` captures
   the process's main window with `PrintWindow` (read-only, same code as `scratchpad/tools/shot.ps1`, no input).
 * Scenarios and owners (each WP writes and maintains the scenarios its DoD names): WP7 `smoke.qa`; WP1
-  `startup-load.qa`, `list-search.qa`, `semantic-toggle.qa` (with `--qa-model-dir`), `perf-list.qa`; WP2
+  `startup-load.qa`, `list-search.qa`, `semantic-toggle.qa` and `semantic-indexing.qa` (with `--qa-model-dir`; an empty directory downloads the model), `perf-list.qa`; WP2
   `viewer-basics.qa`, `viewer-search-nav.qa`, `single-file.qa`, `perf-viewer.qa`, `perf-viewer-main.qa` (fix round:
   the viewer's frame in the main window with 20k rows, V-094); WP3 `rename.qa`, `delete.qa`,
   `resume-fork.qa`, `export-copy.qa`, `picker.qa`, `picker-exit.qa`; WP4 `deep-search.qa`, `agent-panel.qa`; WP5
@@ -3652,7 +3694,7 @@ quit 0
      process only: `USERPROFILE`, `HOME` = `<dest>`; `CLAUDE_CONFIG_DIR` = `<dest>\.claude`; `PI_CODING_AGENT_DIR` =
      `<dest>\.pi\agent`; `CODEX_HOME` = `<dest>\.codex`; `COPILOT_HOME` = `<dest>\.copilot`; `XDG_*` under `<dest>`; removes
      `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `CODEX_SQLITE_HOME`, `OMP_PROFILE`, `PI_PROFILE`; starts the watcher when `-Shots`; waits; prints the report.
-  3. Semantic QA: the model downloads into the sandbox cache on first use unless `--qa-model-dir
+  3. Semantic QA: nothing is embedded or downloaded by itself in a sandbox (§7.6). In semantic mode the model downloads into the sandbox cache on first use unless `--qa-model-dir
      <scratchpad>\qa-model-cache` points at a pre-downloaded copy (feature `qa` only). That copy must hold the
      snowflake-arctic-embed-xs model: loading removes superseded models (the old BGE download) from the dir.
   4. Plain dev runs use the same script without `-Scenario`.
@@ -3702,8 +3744,9 @@ precondition (no O(corpus) work on the UI thread: e.g. K1/K2/K3 paths are async,
   per row.
 * **Semantic background indexing** (upstream c6d0421, not gated): the semantic worker embeds in slices of about 2 s;
   each slice wakes the list once (the footer's `sem indexing` progress), and a refreshed result costs what any
-  semantic answer costs. The idle-CPU target applies once indexing has ended: after semantic mode met conversations
-  without embeddings, indexing keeps one core busy until they are embedded, also after a switch back to lexical.
+  semantic answer costs. The idle-CPU target applies once indexing has ended: with background indexing on (§7.6) it runs
+  after every start and refresh that finds new conversations, at low priority on half the cores; when nothing is
+  missing it costs one low-priority read and hash of the dialogue.
 * **Viewer** (`perf-viewer.qa`, synthetic 10k messages with 20 tool outputs of 5,000 lines, opened in Full mode):
   first content ≤ 3.5 s after open; install ≤ 50 ms UI time; page-through avg ≤ 12 ms, p95 ≤ 20 ms; idle frame ≤ 3 ms;
   toggle `t`/`T` ≤ 60 ms UI time; search ≤ 60 ms UI time, the first one included (it runs in the background, §9.8); working set ≤ 400 MB, and within ±10% after opening 20
