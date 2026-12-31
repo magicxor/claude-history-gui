@@ -164,6 +164,8 @@ pub struct SharedEmbedder {
     /// A drop was requested while a worker held the model: it drops the
     /// model itself as soon as it is done (the UI thread never waits).
     drop_requested: AtomicBool,
+    /// How many loads failed, and the last one's error.
+    failure: Mutex<(usize, String)>,
     status: ModelStatus,
     /// Agent searches running now, and whether there was any.
     foreground: AtomicUsize,
@@ -183,6 +185,7 @@ impl SharedEmbedder {
             loads: AtomicUsize::new(0),
             loaded: AtomicBool::new(false),
             drop_requested: AtomicBool::new(false),
+            failure: Mutex::default(),
             status,
             foreground: AtomicUsize::new(0),
             foreground_used: AtomicBool::new(false),
@@ -244,9 +247,17 @@ impl SharedEmbedder {
         &self,
         f: impl FnOnce(&mut dyn SemanticEmbedder) -> claude_history_core::Result<R>,
     ) -> claude_history_core::Result<R> {
+        let failure = || self.failure.lock().unwrap_or_else(|e| e.into_inner());
+        let failures = failure().0;
         let mut model = self.model.lock().unwrap_or_else(|e| e.into_inner());
         self.apply_drop(&mut model);
         if model.is_none() {
+            // A load failed while this waited for it. Trying again would keep
+            // everyone behind it waiting for as long once more.
+            let (failed, error) = failure().clone();
+            if failed != failures {
+                return Err(AppError::ConfigError(error));
+            }
             let factory = self
                 .factory
                 .lock()
@@ -254,7 +265,13 @@ impl SharedEmbedder {
                 .clone();
             let loaded = factory();
             self.status.set(ModelState::Idle);
-            *model = Some(loaded?);
+            *model = Some(loaded.inspect_err(|error| {
+                let text = match error {
+                    AppError::ConfigError(text) => text.clone(),
+                    error => error.to_string(),
+                };
+                *failure() = (failures + 1, text);
+            })?);
             self.loads.fetch_add(1, Ordering::SeqCst);
             self.loaded.store(true, Ordering::SeqCst);
         }
@@ -639,6 +656,40 @@ mod tests {
         let error = thin(&shared).embed_passages(&[]).unwrap_err().to_string();
         assert!(error.contains(NOT_AVAILABLE_IN_TESTS), "{error}");
         assert_eq!(shared.load_count(), 0);
+    }
+
+    /// Searches that wait for the model while it cannot be loaded (each may
+    /// have been cancelled for the next one) fail with that load: they do not
+    /// try it again one after the other. A later one does.
+    #[test]
+    fn whoever_waited_for_a_failed_load_fails_with_it() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (counted, blocked) = (started.clone(), Mutex::new(blocked));
+        let shared = Arc::new(SharedEmbedder::new(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = blocked.lock().unwrap().recv();
+            Err(AppError::ConfigError("offline".into()))
+        })));
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let searches: Vec<_> = (0..4)
+            .map(|_| {
+                let shared = shared.clone();
+                std::thread::spawn(move || thin(&shared).embed_query("q").unwrap_err().to_string())
+            })
+            .collect();
+        while started.load(Ordering::SeqCst) == 0 {
+            wait(1);
+        }
+        wait(200); // the others wait for the model now
+        drop(release);
+        let errors: Vec<_> = searches.into_iter().map(|s| s.join().unwrap()).collect();
+        assert_eq!(errors, vec![errors[0].clone(); 4]);
+        assert!(errors[0].contains("offline"));
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+
+        assert!(thin(&shared).embed_query("q").is_err());
+        assert_eq!(started.load(Ordering::SeqCst), 2);
     }
 
     /// The list's warm-up (an empty batch) loads the model without asking

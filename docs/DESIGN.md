@@ -1632,7 +1632,8 @@ channel closes; every named thread uses an 8 MiB stack.
   (`DEFAULT_EMBEDDING_BATCH_SIZE`; unlocking between calls), so a Deep Search query embedding usually waits about
   one call; the mutex is not fair, so it may wait longer. While an agent search holds its embedder (a Within search
   indexing a conversation), the list's indexing starts no slice (`SemanticWorkerConfig::hold_indexing`,
-  `embedder::indexing_hold`). Result: one model in memory; Clear can drop it.
+  `embedder::indexing_hold`). Result: one model in memory; Clear can drop it. When a load
+  fails, whoever waited for the model gets the same error; only a later call tries again.
   Threads (upstream 8322afe, 9ee0a03): the model runs ONNX inference on half the cores (`EmbedPriority::Background`) for
   every consumer, so Tools > Generate semantic cache uses half the cores where upstream's CLI command uses every
   core; a call sorts its passages by length and runs the model on batches of 8 (`MODEL_BATCH_SIZE`). The process's
@@ -1652,7 +1653,8 @@ channel closes; every named thread uses an 8 MiB stack.
   If `FastembedEmbedder` turns out not to be `Send`, WP7 falls back to per-consumer instances and records it (risk
   §19).
 * **Background indexing** (fork; upstream only embeds in semantic mode). `[gui] background_indexing` (default on):
-  * On (`BackgroundIndexing::Always`): once the list is complete (the reconcile pass has ended), and again for every newer
+  * On (`BackgroundIndexing::Always`), always from the semantic corpus of the generation shown, never from an older one
+    mapped to it: once the list is complete (the reconcile pass has ended), and again for every newer
     generation, `Browser::poll` sends the semantic worker `Index`: it embeds every dialogue passage without an embedding,
     and one overview passage per conversation (what Deep search ranks beside the dialogue), whatever the search mode is.
     No thinking or tool content. In lexical mode the cards' semantic data is read on a low-priority pool of half the
