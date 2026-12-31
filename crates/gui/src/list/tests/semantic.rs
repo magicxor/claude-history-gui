@@ -569,9 +569,8 @@ fn a_full_index_is_mentioned_in_semantic_mode(cx: &mut TestAppContext) {
     assert_eq!(footer(&f, cx).uncovered, None);
 
     to_semantic(&f, cx);
-    f.wait_until(cx, "the index in Semantic mode", |list, _| {
-        list.browser().semantic_uncovered() > 0 && !list.browser().semantic_worker_busy()
-    });
+    // The text that background indexing let go is read again first.
+    f.wait_idle(cx);
     let uncovered = f.read(cx, |list, _| list.browser().semantic_uncovered());
     let model = footer(&f, cx);
     let text = format!(
