@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use claude_history_core::agent::diagnostic::{AgentErrorKind, AgentWarning};
-use claude_history_core::agent::protocol::{OutlineItem, ReadMessage};
+use claude_history_core::agent::diagnostic::{AgentErrorCause, AgentErrorKind, AgentWarning};
+use claude_history_core::agent::protocol::{OutlineItem, ReadMessage, ReadSlice};
 use claude_history_core::agent::retrieval::AgentHitSource;
 use claude_history_core::agent::search::{AgentHitKind, AgentOutputHit, AgentProtocolKind};
 use claude_history_core::agent::transcript::AgentMessageRole;
@@ -48,6 +48,7 @@ use crate::actions::{
     DeepSelectPrev, GenerateSemanticCache, ToggleAgentText,
 };
 use crate::deep_search::agent_text::{AgentTextView, toggle_bar};
+use crate::deep_search::errors;
 use crate::model::{
     AgentTab, ContentVisibilityHint, ConversationTarget, RevealHit, RevealKind, RevealRequest,
 };
@@ -714,7 +715,10 @@ pub struct ReadCard {
     pub role: &'static str,
     pub line: usize,
     pub anchor: String,
+    /// Above the lines Lines or Match chose.
     pub slice: Option<String>,
+    /// The body is numbered lines, with a `>` before each match.
+    pub marked: bool,
     pub body: String,
     pub focused: bool,
     pub subagent: bool,
@@ -760,7 +764,7 @@ impl ReadModel {
                 .conversations
                 .iter()
                 .find(|conversation| conversation.full_ref == message.conversation_full_ref);
-            let card = card_of(message, info);
+            let card = card_of(message, info, result.slice.as_ref());
             match groups
                 .iter_mut()
                 .find(|group| group.conversation_ref == message.conversation_ref)
@@ -792,6 +796,16 @@ impl ReadModel {
             continue_commands: Vec::new(),
         }
     }
+
+    /// Why a read without cards shows nothing.
+    pub fn nothing_text(&self) -> &'static str {
+        let hint = self.hint;
+        if hint.tools && hint.tool_results && hint.thinking && hint.subagents {
+            "No messages"
+        } else {
+            "Nothing to show: turn on tools, tool results, thinking or subagents"
+        }
+    }
 }
 
 /// The commands behind the `continue read ref=…` / `continue read refs=a;b`
@@ -812,17 +826,36 @@ pub fn continue_commands(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn card_of(message: &ReadMessage, info: Option<&AgentConversationInfo>) -> ReadCard {
+fn card_of(
+    message: &ReadMessage,
+    info: Option<&AgentConversationInfo>,
+    slice: Option<&ReadSlice>,
+) -> ReadCard {
     ReadCard {
         ordinal: message.ordinal,
         role: role_label(message.role),
         line: message.jsonl_line,
         anchor: message.anchor.clone(),
-        slice: message.slice.clone(),
+        slice: slice.map(|slice| slice_label(slice, &message.body)),
+        marked: matches!(slice, Some(ReadSlice::Match { .. })),
         body: message.body.clone(),
         focused: message.focused,
         subagent: message.subagent,
         info: info.cloned(),
+    }
+}
+
+/// `Lines 2..5`, or how many lines of `body` match.
+fn slice_label(slice: &ReadSlice, body: &str) -> String {
+    match slice {
+        ReadSlice::Lines(range) => format!("Lines {}..{}", range.start, range.end),
+        ReadSlice::Match { query, .. } => {
+            match body.lines().filter(|line| is_match_line(line)).count() {
+                0 => format!("No line contains '{query}'"),
+                1 => format!("1 line contains '{query}'"),
+                count => format!("{count} lines contain '{query}'"),
+            }
+        }
     }
 }
 
@@ -926,28 +959,14 @@ pub fn progress_text(notice: &AgentNotice) -> Option<String> {
     }
 }
 
-/// The ambiguous-ref candidates: the `ch_…` handles at the start of each
-/// candidate line of the error detail.
-pub fn ambiguous_candidates(detail: &str) -> Vec<String> {
-    let list = detail
-        .split_once("candidates:")
-        .map(|(_, rest)| rest)
-        .unwrap_or_default();
-    list.lines()
-        .filter_map(|line| {
-            let handle = line.split_whitespace().next()?;
-            handle.starts_with("ch_").then(|| handle.to_string())
-        })
-        .collect()
-}
-
 /// How a failed response is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ErrorModel {
-    /// `invalid-ref: <detail>` or the CLI text of an untyped error.
+    /// [`errors::message`], or the text of an untyped error.
     pub text: String,
     pub kind: Option<AgentErrorKind>,
-    pub candidates: Vec<String>,
+    /// The conversations an ambiguous ref of the Refs field matches.
+    pub candidates: Vec<AgentConversationInfo>,
 }
 
 /// The text of a cancelled search shown instead of an error.
@@ -960,12 +979,11 @@ impl ErrorModel {
         }
         Some(match &response.error {
             Some(error) => ErrorModel {
-                text: format!("{}: {}", error.kind.as_str(), error.detail),
+                text: errors::message(error),
                 kind: Some(error.kind),
-                candidates: if error.kind == AgentErrorKind::AmbiguousRef {
-                    ambiguous_candidates(&error.detail)
-                } else {
-                    Vec::new()
+                candidates: match error.cause.as_deref() {
+                    Some(AgentErrorCause::AmbiguousRef(conversations)) => conversations.clone(),
+                    _ => Vec::new(),
                 },
             },
             None => ErrorModel {
@@ -1088,6 +1106,8 @@ pub enum ResultsEvent {
 /// its `Selectable::child`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReadItem {
+    /// Instead of the cards when there are none.
+    Nothing,
     /// The header of conversation group `group`.
     Header(usize),
     Card {
@@ -1579,6 +1599,9 @@ impl ResultsView {
         let mut items = Vec::new();
         if let Body::Read(model) = &self.body {
             let mut selectable = 0;
+            if model.groups.is_empty() {
+                items.push(ReadItem::Nothing);
+            }
             for (group_ix, group) in model.groups.iter().enumerate() {
                 items.push(ReadItem::Header(group_ix));
                 for card_ix in 0..group.cards.len() {
@@ -2172,17 +2195,24 @@ impl Render for ResultsView {
                         .child(div().flex_1().child(error.text.clone())),
                 );
             for (ix, candidate) in candidates.into_iter().enumerate() {
-                let handle = candidate.clone();
-                block = block.child(
-                    Button::new(SharedString::from(format!("{id}-candidate-{ix}")))
-                        .label(candidate)
-                        .link()
-                        .xsmall()
-                        .tooltip("Use this conversation")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ResultsEvent::FillRefs(handle.clone()));
-                        })),
+                let place = format!(
+                    "{} · {}",
+                    candidate.source.label(),
+                    candidate.path.display()
                 );
+                let full_ref = candidate.full_ref;
+                block = block
+                    .child(
+                        Button::new(SharedString::from(format!("{id}-candidate-{ix}")))
+                            .label(full_ref.clone())
+                            .link()
+                            .xsmall()
+                            .tooltip("Use this conversation")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ResultsEvent::FillRefs(full_ref.clone()));
+                            })),
+                    )
+                    .child(div().text_color(muted).child(place));
             }
             column = column.child(block);
         }
@@ -3182,6 +3212,14 @@ fn read_item_row(
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
     match item {
+        ReadItem::Nothing => div()
+            .id(SharedString::from(format!("{id}-empty")))
+            .px_2()
+            .py_2()
+            .text_sm()
+            .text_color(roles.muted_foreground)
+            .child(model.nothing_text())
+            .into_any_element(),
         ReadItem::Header(group_ix) => {
             let group = &model.groups[*group_ix];
             h_flex()
@@ -3275,7 +3313,7 @@ fn read_item_row(
     }
 }
 
-/// A match line of a `match=` slice: core numbers them `>N: text`. A
+/// A match line of a read with Match: core numbers them `>N: text`. A
 /// markdown quote (`> note`) is not one.
 pub fn is_match_line(line: &str) -> bool {
     line.strip_prefix('>')
@@ -3298,10 +3336,6 @@ fn read_card_row(
     let anchor_view = view.downgrade();
     let anchor = card.anchor.clone();
     let lines: Vec<&str> = card.body.lines().collect();
-    let match_slice = card
-        .slice
-        .as_deref()
-        .is_some_and(|slice| slice.starts_with("match="));
     let shown = lines.len().min(READ_BODY_LINES);
     let mut body = v_flex()
         .gap_0()
@@ -3309,7 +3343,7 @@ fn read_card_row(
         .font_family(mono.clone())
         .text_color(roles.foreground);
     for line in lines.iter().take(shown) {
-        let marked = match_slice && is_match_line(line);
+        let marked = card.marked && is_match_line(line);
         body = body.child(
             div()
                 .when(marked, |this| this.bg(roles.match_background))

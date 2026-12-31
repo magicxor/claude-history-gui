@@ -113,6 +113,17 @@ wait-for deep.agent.rows > 0 20s
 expect deep.agent.error == ""
 shot agent-read-light
 
+# An error names the field and says what to do; Esc clears the Refs field.
+type "notes"
+key enter
+wait-for deep.agent.error == "Refs: 'notes' is not a ref, a session ID or a file name" 20s
+shot agent-read-error-light
+key escape
+expect focus == agent
+key enter
+wait-for deep.agent.rows > 0 20s
+expect deep.agent.error == ""
+
 # The agent text view shows exactly the CLI output.
 action history::ToggleAgentText
 expect deep.agent.text_shown == true

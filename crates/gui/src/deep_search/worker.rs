@@ -471,78 +471,6 @@ fn is_semantic(request: &AgentRequest, config: &ConfigFile) -> bool {
     )
 }
 
-/// D-014: an ambiguous-ref error lists the short handles of its candidates,
-/// which are unique only for the current key set. Rewrite them in the
-/// detail to full refs, so clicking a candidate fills a durable ref.
-fn full_ref_candidates(response: &mut AgentResponse, env: &HistoryEnv, cancelled: bool) {
-    let Some(error) = response.error.as_mut() else {
-        return;
-    };
-    if error.kind == claude_history_core::agent::diagnostic::AgentErrorKind::AmbiguousRef {
-        // Refs digest the source instance and native id that only core's key
-        // discovery knows: discover lazily, an error leaves the handles.
-        // The discovery is blocking and not cancellable: skip it for a job
-        // that was cancelled or replaced (the handles stay).
-        let keys = if !cancelled && error.detail.contains(" source=") {
-            // Cards are only needed for Codex and Copilot keys.
-            let no_cards: &[claude_history_core::history::Conversation] = &[];
-            let listed = (!error.detail.contains(" source=codex ")
-                && !error.detail.contains(" source=copilot "))
-            .then_some(no_cards);
-            // Hidden (exec and subagent) threads too: refs resolve them by
-            // identity (upstream cb990e6).
-            claude_history_core::agent::service::discover_agent_keys(env, None, listed, true)
-                .map(|(keys, _)| keys)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        error.detail = expand_handles(&error.detail, &keys);
-    }
-}
-
-/// Replace the short handle at the start of every candidate (`ch_… project=…
-/// source=S directory=D file=F`) with the full ref of the matching key in
-/// `keys` (core's discovery); a candidate keeps its handle when no key
-/// matches.
-pub(super) fn expand_handles(
-    detail: &str,
-    keys: &[claude_history_core::agent::refs::AgentConversationKey],
-) -> String {
-    let Some((head, list)) = detail.split_once("candidates:") else {
-        return detail.to_string();
-    };
-    let lines: Vec<String> = list
-        .split("\n  ")
-        .map(|entry| {
-            let lead = &entry[..entry.len() - entry.trim_start().len()];
-            let entry = entry.trim_start();
-            let Some((handle, rest)) = entry.split_once(' ') else {
-                return format!("{lead}{entry}");
-            };
-            let source = rest
-                .split(" source=")
-                .nth(1)
-                .and_then(|s| s.split(' ').next());
-            let directory = rest
-                .split_once(" directory=")
-                .and_then(|(_, tail)| tail.rsplit_once(" file="));
-            match (source, directory) {
-                (Some(source), Some((directory, file))) if handle.starts_with("ch_") => {
-                    match claude_history_core::agent::refs::full_ref_for_candidate(
-                        keys, source, directory, file,
-                    ) {
-                        Some(full) => format!("{lead}{full} {rest}"),
-                        None => format!("{lead}{entry}"),
-                    }
-                }
-                _ => format!("{lead}{entry}"),
-            }
-        })
-        .collect();
-    format!("{head}candidates:{}", lines.join("\n  "))
-}
-
 /// The response of a job that was refused before it ran.
 fn refused(text: &str) -> AgentResponse {
     AgentResponse {
@@ -605,7 +533,6 @@ fn run_job(inner: &Inner, pending: Pending) {
         let factory = inner.factory.clone();
         let progress_sender = sender.clone();
         let progress_kind = kind.clone();
-        let env_for_refs = env.clone();
         let mut service = AgentService::new(env, config)
             .with_embedder_factory(Box::new(move || factory()))
             .with_cancellation(token.clone())
@@ -636,7 +563,6 @@ fn run_job(inner: &Inner, pending: Pending) {
             // The gate closed while the job ran and cancelled it.
             response = refused(SEMANTIC_PAUSED_TEXT);
         }
-        full_ref_candidates(&mut response, &env_for_refs, token.is_cancelled());
         response
     };
     let _ = sender.try_send(AgentReply::Done {

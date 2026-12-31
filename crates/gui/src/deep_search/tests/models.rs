@@ -14,8 +14,8 @@ use claude_history_core::semantic::index::SemanticIndexProgress;
 use crate::deep_search::agent_text::stderr_part;
 use crate::deep_search::results::{
     BEYOND_INDEX_TEXT, ErrorModel, HitModel, OutlineModel, OutlineRow, ReadModel, SearchModel,
-    SearchRow, UncachedBanner, ambiguous_candidates, format_chars, progress_text, range_label,
-    uncached_banner, warnings_summary,
+    SearchRow, UncachedBanner, format_chars, progress_text, range_label, uncached_banner,
+    warnings_summary,
 };
 use crate::model::{ContentVisibilityHint, RevealKind};
 use crate::test_support::TestWorld;
@@ -486,13 +486,16 @@ fn notices_become_banners_and_status() {
 
 /// D-014: typed errors, the cancelled response and the stderr part.
 #[test]
-fn errors_show_kind_and_detail() {
+fn errors_have_a_text() {
     let world = TestWorld::new();
     agent_corpus(&world);
     let response = run(&world, AgentRequest::Read(AgentReadArgs::new(["ch_zz"])));
     assert!(!response.is_success());
     let error = ErrorModel::from_response(&response).expect("an error");
-    assert!(error.text.starts_with("invalid-ref: "), "{}", error.text);
+    assert_eq!(
+        error.text,
+        "Refs: 'ch_zz' is not a complete ref: copy it again"
+    );
     assert!(error.candidates.is_empty());
     assert_eq!(stderr_part(&response), "", "no notices before the envelope");
 
@@ -511,24 +514,23 @@ fn errors_show_kind_and_detail() {
     assert!(ErrorModel::from_response(&search(&world, "alpha")).is_none());
 }
 
-/// D-014: ambiguous candidates are the handles of the error detail.
+/// D-014: the candidates of a UUID in two projects.
 #[test]
-fn ambiguous_candidates_are_parsed() {
-    let detail = "ambiguous conversation ref; retry with one of these ch_ handles; candidates: ch_aaaaaaaaaaaa project=pr_1 source=claude directory=a file=x.jsonl\n  ch_bbbbbbbbbbbb project=pr_2 source=claude directory=b file=x.jsonl";
-    assert_eq!(
-        ambiguous_candidates(detail),
-        vec!["ch_aaaaaaaaaaaa", "ch_bbbbbbbbbbbb"]
-    );
-    assert!(ambiguous_candidates("no candidates here").is_empty());
-
-    // Real core output: a UUID in two projects.
+fn an_ambiguous_ref_has_candidates() {
     let world = TestWorld::new();
-    let (first, _second) = duplicate_uuid_sessions(&world, 77);
+    let (first, second) = duplicate_uuid_sessions(&world, 77);
     let uuid = first.file_stem().unwrap().to_string_lossy().to_string();
-    let response = run(&world, AgentRequest::Read(AgentReadArgs::new([uuid])));
-    let error = ErrorModel::from_response(&response).expect("an error");
-    assert_eq!(error.candidates.len(), 2, "{}", error.text);
-    assert!(error.text.starts_with("ambiguous-ref: "));
+    let request = AgentRequest::Read(AgentReadArgs::new([uuid.as_str()]));
+    let error = ErrorModel::from_response(&run(&world, request)).expect("an error");
+    assert_eq!(
+        error.text,
+        format!("'{uuid}' matches 2 conversations. Choose one:")
+    );
+    let mut paths: Vec<_> = error.candidates.iter().map(|c| c.path.clone()).collect();
+    paths.sort();
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(paths, expected);
 }
 
 #[test]

@@ -30,10 +30,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use claude_history_core::agent::args::AgentOutlineArgs;
+use claude_history_core::agent::diagnostic::AgentErrorCause;
 use claude_history_core::agent::{AgentNotice, AgentRequest};
 use claude_history_core::config::ConfigFile;
 use claude_history_core::semantic::index::SemanticIndexProgress;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
@@ -194,6 +196,9 @@ impl AgentPanel {
                 ActivePane::set(cx, window.window_handle(), PaneFocus::AgentPanel);
             }),
             cx.subscribe(&within.query, Self::on_within_query),
+            // Each decides which of the others can be filled in.
+            cx.subscribe(&read.lines, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&read.match_query, |_, _, _: &InputEvent, cx| cx.notify()),
             // Settings changes (live apply, K12) change the `Default (N)`
             // placeholders.
             cx.observe_global_in::<crate::globals::AppState>(window, |this, window, cx| {
@@ -700,14 +705,10 @@ impl AgentPanel {
                     self.retarget_read_set(&response);
                 }
                 let titles = self.titles(cx);
-                let paging_detail = (tab == AgentTab::Read)
-                    .then_some(response.error.as_ref())
-                    .flatten()
-                    .filter(|error| {
-                        error.kind
-                            == claude_history_core::agent::diagnostic::AgentErrorKind::OutOfRange
-                    })
-                    .map(|error| error.detail.clone());
+                let past_end = match response.error.as_ref().and_then(|e| e.cause.as_deref()) {
+                    Some(AgentErrorCause::MessagesPastEnd { last, .. }) => Some(*last),
+                    _ => None,
+                };
                 let run = self.run_of(tab);
                 if let Some(set) = run.running.take() {
                     run.set = Some(set);
@@ -725,10 +726,8 @@ impl AgentPanel {
                         .run
                         .results
                         .update(cx, |results, cx| results.set_paging(paging, cx));
-                    if let Some(detail) = paging_detail
-                        && self.read.paging.is_some()
-                    {
-                        self.clamp_paging(&detail, window, cx);
+                    if let Some(last) = past_end {
+                        self.clamp_paging(last, window, cx);
                     }
                 }
                 cx.notify();
@@ -932,6 +931,7 @@ impl AgentPanel {
                 div().w(rems(8.0)).child(
                     gpui_kit::component::input::Input::new(input)
                         .small()
+                        .disabled(no_budget)
                         .aria_label("Budget"),
                 ),
             )

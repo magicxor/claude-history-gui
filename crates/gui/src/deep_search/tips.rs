@@ -43,6 +43,11 @@ pub const LINES: &str = "Only these lines of one message: 2..5";
 pub const MATCH: &str = "Only the lines of one message that contain this text";
 pub const CONTEXT: &str = "How many lines to show before and after each match";
 
+/// Why a field of the Read tab is disabled.
+pub const LINES_OFF: &str = "Not together with Match: clear Match first";
+pub const MATCH_OFF: &str = "Not together with Lines: clear Lines first";
+pub const CONTEXT_OFF: &str = "Only together with Match";
+
 pub const TOOLS: &str = "Commands, file edits and other tool calls";
 pub const TOOL_RESULTS: &str = "What the tools returned";
 pub const THINKING: &str = "The model's reasoning";

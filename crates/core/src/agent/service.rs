@@ -20,7 +20,9 @@ use crate::agent;
 use crate::agent::args::{
     AgentOutlineArgs, AgentReadArgs, AgentRequest, AgentSearchArgs, AgentWithinArgs,
 };
-use crate::agent::diagnostic::{AgentError, AgentErrorKind, AgentWarning, AgentWarningKind};
+use crate::agent::diagnostic::{
+    AgentError, AgentErrorCause, AgentErrorKind, AgentWarning, AgentWarningKind,
+};
 use crate::agent::response::{
     AgentConversationInfo, AgentOutlineResult, AgentReadResult, AgentResponse, AgentResult,
     AgentSearchResult, conversations_for_output,
@@ -944,10 +946,8 @@ impl AgentService {
     }
 }
 
-/// Discover every Claude session and Pi/OMP transcript key (public so a GUI
-/// can turn the candidates of an ambiguous-ref error into durable full refs),
-/// and the keys of the listed Codex threads, Copilot sessions (fork) and
-/// Claude sidecars (subagents and `/btw` forks, upstream 3c2ffeb) among
+/// Discover every Claude session and Pi/OMP transcript key, and the keys of
+/// the listed Codex threads, Copilot sessions (fork) and Claude sidecars (subagents and `/btw` forks, upstream 3c2ffeb) among
 /// `listed`, else among the store's cards; automated and child conversations
 /// only with `all_kinds`. Codex keys need the thread's working directory and
 /// sidecar keys their metadata, which only decoding reveals, so they come
@@ -958,7 +958,7 @@ impl AgentService {
 /// (upstream 82b355a); Codex keys are not narrowed (as upstream), search
 /// scopes its conversations itself and keys the ones a recorded cwd puts in
 /// the workspace.
-pub fn discover_agent_keys(
+pub(crate) fn discover_agent_keys(
     env: &HistoryEnv,
     workspace: Option<&history::Workspace>,
     listed: Option<&[history::Conversation]>,
@@ -1351,9 +1351,9 @@ fn structured_agent_error(error: AppError) -> AppError {
         }
         AppError::Io(error) => AgentError::io(None, error.to_string()).into(),
         AppError::ConfigError(detail) => AgentError::invalid_ref("command", detail).into(),
-        AppError::TimeFilter(error) => {
-            AgentError::out_of_range(Some("command"), error.to_string()).into()
-        }
+        AppError::TimeFilter(error) => AgentError::out_of_range(Some("command"), error.to_string())
+            .because(AgentErrorCause::TimeRange(error))
+            .into(),
         error => AgentError::io(None, error.to_string()).into(),
     }
 }
@@ -2241,19 +2241,24 @@ pub(crate) fn resolve_agent_read_args(
         .map(|reference| agent::refs::parse_read_ref(reference))
         .collect::<Result<Vec<_>>>()?;
     if args.anchor.is_some() && (refs.len() != 1 || refs[0].range.is_some()) {
-        return Err(AppError::ConfigError(
-            "--anchor requires exactly one conversation ref without an mN range".to_string(),
-        ));
+        return Err(AgentError::invalid_ref(
+            "command",
+            "--anchor requires exactly one conversation ref without an mN range",
+        )
+        .because(AgentErrorCause::AnchorNeedsOneConversation)
+        .into());
     }
     if (args.lines.is_some() || args.match_query.is_some())
         && (refs.len() != 1
             || (!refs[0].range.is_some_and(|range| range.start == range.end)
                 && args.anchor.is_none()))
     {
-        return Err(AppError::ConfigError(
-            "--lines and --match require exactly one single-message ref such as ch_...:m7"
-                .to_string(),
-        ));
+        return Err(AgentError::invalid_ref(
+            "command",
+            "--lines and --match require exactly one single-message ref such as ch_...:m7",
+        )
+        .because(AgentErrorCause::SliceNeedsOneMessage)
+        .into());
     }
     let loaded_keys;
     let keys = if let Some(keys) = keys {
@@ -2275,13 +2280,15 @@ pub(crate) fn resolve_agent_read_args(
         .focus
         .as_deref()
         .map(agent::refs::parse_focus_ref)
-        .transpose()?;
+        .transpose()
+        .map_err(error_in_focus)?;
     if let Some(focus) = &focus {
         let focus_conversation = focus
             .conversation
             .as_ref()
             .map(|conversation| agent::refs::resolve_conversation_ref(keys, conversation))
-            .transpose()?;
+            .transpose()
+            .map_err(error_in_focus)?;
         agent::refs::validate_resolved_focus_in_ranges(
             &resolved_refs,
             focus,
@@ -2289,6 +2296,16 @@ pub(crate) fn resolve_agent_read_args(
         )?;
     }
     Ok((resolved_refs, focus))
+}
+
+fn error_in_focus(error: AppError) -> AppError {
+    match error {
+        AppError::Agent(mut error) => {
+            let cause = error.cause.take();
+            error.because(AgentErrorCause::Focus(cause)).into()
+        }
+        error => error,
+    }
 }
 
 fn agent_protocol_options(

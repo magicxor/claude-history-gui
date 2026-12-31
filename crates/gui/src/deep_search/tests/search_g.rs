@@ -197,10 +197,9 @@ fn the_agent_text_toggle_shows_the_cli_text(cx: &mut TestAppContext) {
         pane.set_field(Field::Budget, "0", window, cx);
         pane.run(cx);
     });
-    assert!(
-        f.probe(cx, "deep.error").contains("'--budget'"),
-        "{}",
-        f.probe(cx, "deep.error")
+    assert_eq!(
+        f.probe(cx, "deep.error"),
+        "Budget must be a whole number, 1 or more"
     );
 }
 
@@ -362,11 +361,9 @@ fn a_local_default_scope_without_a_workspace_is_an_error(cx: &mut TestAppContext
     let f = DeepFixture::open(cx, &world, &[]);
     assert_eq!(f.probe(cx, "deep.scope_label"), "Default (Workspace)");
     f.search(cx, "needle");
-    assert!(
-        f.probe(cx, "deep.error")
-            .contains("local agent search requires a current project"),
-        "{}",
-        f.probe(cx, "deep.error")
+    assert_eq!(
+        f.probe(cx, "deep.error"),
+        "Scope is Workspace, but no workspace is chosen: choose one, or set Scope to All"
     );
 }
 
@@ -409,7 +406,11 @@ fn an_inverted_time_range_is_out_of_range(cx: &mut TestAppContext) {
     let error = response.error.expect("a typed error");
     assert_eq!(error.kind.as_str(), "out-of-range");
     assert_eq!(error.reference.as_deref(), Some("command"));
-    assert!(f.probe(cx, "deep.error").starts_with("out-of-range: "));
+    let shown = f.probe(cx, "deep.error");
+    assert!(
+        shown.starts_with("Since (") && shown.contains(") is later than Before ("),
+        "{shown}"
+    );
     f.with(cx, |pane, _, cx| pane.set_time(TimeTexts::default(), cx));
     f.search(cx, "alpha");
     assert_eq!(f.probe(cx, "deep.error"), "");

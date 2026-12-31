@@ -1,9 +1,10 @@
 //! The agent forms (DESIGN §5.4, §11.14): the Deep search options, the
 //! Within form, the output flags (visibility + budget) shared by Outline and
 //! Read, and the Read form. Plain data that maps to the core's argument
-//! structs and validates with them (`args.validate()` errors are shown
-//! inline); no gpui here, so the tables are unit-tested. WP4.
+//! structs: arguments core's `validate()` accepts, or the message to show
+//! inline ([`errors`]); no gpui here, so the tables are unit-tested. WP4.
 
+use std::num::IntErrorKind;
 use std::str::FromStr as _;
 
 use claude_history_core::agent::args::{
@@ -15,7 +16,8 @@ use claude_history_core::config::{AgentScopeConfig, ConfigFile};
 use claude_history_core::search::mode::SearchMode;
 use claude_history_core::time_filter::TimePoint;
 
-use crate::deep_search::tips;
+use crate::deep_search::{errors, tips};
+use crate::widgets::time_range::time_error;
 
 /// The search mode control: Default (the resolved `[agent].mode` →
 /// `[search].mode` → lexical) or an explicit mode.
@@ -234,7 +236,7 @@ impl TimeTexts {
             }
             TimePoint::from_str(text)
                 .map(Some)
-                .map_err(|error| error.to_string())
+                .map_err(|error| time_error(&error))
         };
         Ok(TimeRangeArgs {
             since: parse(&self.since)?,
@@ -266,16 +268,16 @@ pub struct SearchForm {
 }
 
 impl SearchForm {
-    /// `AgentSearchArgs` for `query` (trimmed); the error is the inline text
-    /// (a field that is not a number, or core's `validate()` message).
+    /// `AgentSearchArgs` for `query` (trimmed, not empty); the error is the
+    /// inline text.
     pub fn to_args(&self, query: &str) -> Result<AgentSearchArgs, String> {
-        let args = AgentSearchArgs {
+        Ok(AgentSearchArgs {
             query: query.trim().to_string(),
-            top: parse_count("--top", &self.top)?,
-            budget: parse_count("--budget", &self.budget)?,
+            top: parse_count("Top", &self.top)?,
+            budget: parse_budget(&self.budget, self.no_budget)?,
             no_budget: self.no_budget,
             flat: self.flat,
-            hits_per_conv: parse_count("--hits-per-conv", &self.hits_per_conv)?,
+            hits_per_conv: parse_count("Hits per conversation", &self.hits_per_conv)?,
             all_hits: self.all_hits,
             local: self.scope == ScopeChoice::Workspace,
             all: self.scope == ScopeChoice::All,
@@ -283,9 +285,7 @@ impl SearchForm {
             user_only: self.user_only,
             search_mode: self.mode.modes(),
             time: self.time.to_args()?,
-        };
-        args.validate()?;
-        Ok(args)
+        })
     }
 }
 
@@ -312,16 +312,14 @@ impl Default for WithinForm {
 
 impl WithinForm {
     pub fn to_args(&self, conversation: &str, query: &str) -> Result<AgentWithinArgs, String> {
-        let args = AgentWithinArgs {
+        Ok(AgentWithinArgs {
             conversation: conversation.trim().to_string(),
             query: query.trim().to_string(),
-            top: parse_count("--top", &self.top)?,
-            budget: parse_count("--budget", &self.budget)?,
+            top: parse_count("Top", &self.top)?,
+            budget: parse_budget(&self.budget, self.no_budget)?,
             no_budget: self.no_budget,
             search_mode: self.mode.modes(),
-        };
-        args.validate()?;
-        Ok(args)
+        })
     }
 }
 
@@ -418,25 +416,21 @@ impl OutputForm {
 
     /// The core flags (the form's own toggles; core ORs the `[agent]` ones).
     pub fn to_flags(&self) -> Result<AgentOutputFlags, String> {
-        let flags = AgentOutputFlags {
-            budget: parse_count("--budget", &self.budget)?,
+        Ok(AgentOutputFlags {
+            budget: parse_budget(&self.budget, self.no_budget)?,
             no_budget: self.no_budget,
             tools: self.tools,
             tool_results: self.tool_results,
             thinking: self.thinking,
             subagents: self.subagents,
-        };
-        flags.validate()?;
-        Ok(flags)
+        })
     }
 
     pub fn to_outline_args(&self, conversation: &str) -> Result<AgentOutlineArgs, String> {
-        let args = AgentOutlineArgs {
+        Ok(AgentOutlineArgs {
             conversation: conversation.trim().to_string(),
             output: self.to_flags()?,
-        };
-        args.validate()?;
-        Ok(args)
+        })
     }
 }
 
@@ -452,7 +446,7 @@ pub struct ReadForm {
     pub lines: String,
     /// Text to find in one message.
     pub match_query: String,
-    /// Lines around each match; empty = 3.
+    /// Lines around each match; empty = 3. Only used with a match text.
     pub context: String,
     pub output: OutputForm,
 }
@@ -466,8 +460,23 @@ pub fn parse_refs(text: &str) -> Vec<String> {
 }
 
 impl ReadForm {
+    /// Lines and Match exclude each other: the empty one is off while the
+    /// other one is filled in.
+    pub fn lines_off(&self) -> bool {
+        self.lines.trim().is_empty() && !self.match_query.trim().is_empty()
+    }
+
+    pub fn match_off(&self) -> bool {
+        self.match_query.trim().is_empty() && !self.lines.trim().is_empty()
+    }
+
+    /// Context belongs to Match.
+    pub fn context_off(&self) -> bool {
+        self.match_query.trim().is_empty()
+    }
+
     /// `AgentReadArgs`; `default_ref` (the viewer's full ref) stands in for
-    /// an empty Refs field.
+    /// an empty Refs field: one of them is there.
     pub fn to_args(&self, default_ref: Option<&str>) -> Result<AgentReadArgs, String> {
         let mut refs = parse_refs(&self.refs);
         if refs.is_empty()
@@ -480,37 +489,55 @@ impl ReadForm {
             (!value.is_empty()).then(|| value.to_string())
         };
         let lines = match text(&self.lines) {
-            Some(lines) => Some(
-                MessageLineRange::from_str(&lines)
-                    .map_err(|error| format!("invalid value '{lines}' for '--lines': {error}"))?,
-            ),
+            Some(lines) => {
+                Some(MessageLineRange::from_str(&lines).map_err(|_| errors::LINES.to_string())?)
+            }
             None => None,
         };
-        let context = parse_count("--context", &self.context)?.unwrap_or(DEFAULT_READ_CONTEXT);
-        let args = AgentReadArgs {
+        let match_query = text(&self.match_query);
+        if lines.is_some() && match_query.is_some() {
+            return Err(errors::LINES_AND_MATCH.to_string());
+        }
+        let context = if self.context_off() {
+            None
+        } else {
+            parse_number("Context", &self.context, 0)?
+        };
+        Ok(AgentReadArgs {
             refs,
             anchor: text(&self.anchor),
             focus: text(&self.focus),
             lines,
-            match_query: text(&self.match_query),
-            context,
+            match_query,
+            context: context.unwrap_or(DEFAULT_READ_CONTEXT),
             output: self.output.to_flags()?,
-        };
-        args.validate()?;
-        Ok(args)
+        })
     }
 }
 
-/// A count field: empty = `None`; otherwise a non-negative integer (zero is
-/// rejected by core's `validate()`).
-fn parse_count(flag: &str, text: &str) -> Result<Option<usize>, String> {
+/// No budget turns the Budget field off.
+fn parse_budget(text: &str, no_budget: bool) -> Result<Option<usize>, String> {
+    if no_budget {
+        return Ok(None);
+    }
+    parse_count("Budget", text)
+}
+
+fn parse_count(label: &str, text: &str) -> Result<Option<usize>, String> {
+    parse_number(label, text, 1)
+}
+
+/// A number field: empty = `None`.
+fn parse_number(label: &str, text: &str, minimum: usize) -> Result<Option<usize>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
-    text.parse::<usize>()
-        .map(Some)
-        .map_err(|error| format!("invalid value '{text}' for '{flag}': {error}"))
+    match text.parse::<usize>() {
+        Ok(number) if number >= minimum => Ok(Some(number)),
+        Err(error) if *error.kind() == IntErrorKind::PosOverflow => Err(errors::too_large(label)),
+        _ => Err(errors::number(label, minimum)),
+    }
 }
 
 #[cfg(test)]
@@ -585,39 +612,47 @@ mod tests {
         }
     }
 
-    /// D-002: `budget = 0` is core's `--budget` error; text that is not a
-    /// number and budget + no budget are inline errors too.
+    /// D-002: a number field takes whole numbers from 1; No budget turns the
+    /// Budget field off.
     #[test]
-    fn the_search_form_validates_with_core() {
-        let form = SearchForm {
-            budget: "0".into(),
-            ..SearchForm::default()
-        };
-        let error = form.to_args("q").unwrap_err();
-        assert!(
-            error.contains("'--budget'") && error.contains("greater than zero"),
-            "{error}"
-        );
-        let form = SearchForm {
-            top: "many".into(),
-            ..SearchForm::default()
-        };
-        let error = form.to_args("q").unwrap_err();
-        assert!(
-            error.contains("'--top'") && error.contains("invalid digit"),
-            "{error}"
-        );
-        let form = SearchForm {
-            budget: "10".into(),
-            no_budget: true,
-            ..SearchForm::default()
-        };
-        assert!(
-            form.to_args("q")
-                .unwrap_err()
-                .contains("cannot be used with")
-        );
-        assert!(SearchForm::default().to_args("   ").is_err());
+    fn the_search_form_names_the_wrong_field() {
+        for (text, problem) in [
+            ("0", "must be a whole number, 1 or more"),
+            ("many", "must be a whole number, 1 or more"),
+            ("-3", "must be a whole number, 1 or more"),
+            ("1.5", "must be a whole number, 1 or more"),
+            ("99999999999999999999999", "is too large"),
+        ] {
+            let top = SearchForm {
+                top: text.into(),
+                ..SearchForm::default()
+            };
+            let hits = SearchForm {
+                hits_per_conv: text.into(),
+                ..SearchForm::default()
+            };
+            let budget = SearchForm {
+                budget: text.into(),
+                ..SearchForm::default()
+            };
+            for (label, form) in [
+                ("Top", top),
+                ("Hits per conversation", hits),
+                ("Budget", budget),
+            ] {
+                assert_eq!(form.to_args("q").unwrap_err(), format!("{label} {problem}"));
+            }
+        }
+        for budget in ["10", "many"] {
+            let form = SearchForm {
+                budget: budget.into(),
+                no_budget: true,
+                ..SearchForm::default()
+            };
+            let args = form.to_args("q").unwrap();
+            assert_eq!((args.budget, args.no_budget), (None, true));
+            assert_eq!(args.validate(), Ok(()));
+        }
         let form = SearchForm {
             time: TimeTexts {
                 since: "soon".into(),
@@ -625,7 +660,10 @@ mod tests {
             },
             ..SearchForm::default()
         };
-        assert!(form.to_args("q").is_err(), "a bad time bound is inline");
+        assert_eq!(
+            form.to_args("q").unwrap_err(),
+            "'soon': every unit needs a count before it (e.g. '2d', not 'd')"
+        );
     }
 
     /// D-003: the form shows the resolved defaults.
@@ -679,14 +717,13 @@ mod tests {
     }
 
     /// D-020, D-023: Refs split on whitespace and commas; the default is the
-    /// viewer's ref; Lines + Match conflict as in the CLI.
+    /// viewer's ref; Lines and Match exclude each other.
     #[test]
     fn the_read_form_maps_to_read_arguments() {
         assert_eq!(parse_refs("a b,c ,, d"), vec!["a", "b", "c", "d"]);
         let form = ReadForm::default();
         let args = form.to_args(Some("ch_full")).unwrap();
         assert_eq!(args.refs, vec!["ch_full"]);
-        assert!(form.to_args(None).is_err(), "no refs and no default");
         let form = ReadForm {
             refs: "ch_a:m2..m3 ch_b".into(),
             anchor: "ma_1".into(),
@@ -711,7 +748,11 @@ mod tests {
         };
         assert_eq!(
             both.to_args(Some("ch_x")).unwrap_err(),
-            "the argument '--lines' cannot be used with '--match'"
+            "Use either Lines or Match, not both"
+        );
+        assert!(
+            !both.lines_off() && !both.match_off(),
+            "either one can be cleared"
         );
         let lines = ReadForm {
             lines: "2..4".into(),
@@ -719,11 +760,33 @@ mod tests {
         };
         let args = lines.to_args(Some("ch_x")).unwrap();
         assert_eq!(args.lines.map(|l| (l.start, l.end)), Some((2, 4)));
-        let bad = ReadForm {
-            lines: "x".into(),
+        for bad in ["x", "3", "0..2", "4..2", "1..", "m1..m2"] {
+            let form = ReadForm {
+                lines: bad.into(),
+                ..ReadForm::default()
+            };
+            assert_eq!(
+                form.to_args(Some("ch_x")).unwrap_err(),
+                "Lines must be the first and the last line to show, counted from 1, such as 2..5",
+                "{bad}"
+            );
+        }
+        let context = ReadForm {
+            context: "many".into(),
             ..ReadForm::default()
         };
-        assert!(bad.to_args(Some("ch_x")).unwrap_err().contains("'--lines'"));
+        assert!(context.context_off(), "Context does nothing without Match");
+        let args = context.to_args(Some("ch_x")).unwrap();
+        assert_eq!(args.context, DEFAULT_READ_CONTEXT);
+        assert_eq!(args.validate(), Ok(()));
+        let context = ReadForm {
+            match_query: "retry".into(),
+            ..context
+        };
+        assert_eq!(
+            context.to_args(Some("ch_x")).unwrap_err(),
+            "Context must be a whole number, 0 or more"
+        );
         let matching = ReadForm {
             match_query: "retry".into(),
             context: "5".into(),
@@ -734,6 +797,7 @@ mod tests {
             (args.match_query.as_deref(), args.context),
             (Some("retry"), 5)
         );
+        assert_eq!(args.validate(), Ok(()));
     }
 
     #[test]
@@ -749,7 +813,6 @@ mod tests {
         assert_eq!(args.query, "zzz");
         assert_eq!((args.top, args.budget), (Some(5), Some(200)));
         assert_eq!(args.mode_override(), Some(SearchMode::Exact));
-        assert!(WithinForm::default().to_args("c", "").is_err());
 
         let output = OutputForm {
             thinking: true,

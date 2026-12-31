@@ -317,13 +317,8 @@ fn read_shows_cards_grouped_by_conversation(cx: &mut TestAppContext) {
         "{}",
         card.body
     );
-    assert!(
-        card.slice
-            .as_deref()
-            .is_some_and(|slice| slice.contains("match=")),
-        "{:?}",
-        card.slice
-    );
+    assert!(card.marked);
+    assert_eq!(card.slice.as_deref(), Some("1 line contains 'backoff'"));
 
     // Two refs of two conversations: two headers.
     set_text(&f, cx, |panel| panel.read.match_query.clone(), "");
@@ -363,16 +358,14 @@ fn read_reports_typed_errors_and_resolves_uuids(cx: &mut TestAppContext) {
     };
 
     run(&f, cx, "ch_zz");
-    assert!(
-        f.probe(cx, "agent.error").starts_with("invalid-ref: "),
-        "{}",
-        f.probe(cx, "agent.error")
+    assert_eq!(
+        f.probe(cx, "agent.error"),
+        "Refs: 'ch_zz' is not a complete ref: copy it again"
     );
     run(&f, cx, "ch_12");
-    assert!(
-        f.probe(cx, "agent.error").starts_with("invalid-ref: "),
-        "too short: {}",
-        f.probe(cx, "agent.error")
+    assert_eq!(
+        f.probe(cx, "agent.error"),
+        "Refs: 'ch_12' is not a complete ref: copy it again"
     );
 
     // Ambiguous: the same UUID in two projects.
@@ -387,9 +380,12 @@ fn read_reports_typed_errors_and_resolves_uuids(cx: &mut TestAppContext) {
             .cloned()
             .expect("an error")
     });
-    assert!(error.text.starts_with("ambiguous-ref: "), "{}", error.text);
+    assert_eq!(
+        error.text,
+        format!("'{uuid}' matches 2 conversations. Choose one:")
+    );
     assert_eq!(error.candidates.len(), 2);
-    let candidate = error.candidates[0].clone();
+    let candidate = error.candidates[0].full_ref.clone();
     // A real click on the first candidate button (the id the view gives it).
     f.with(cx, |panel, window, cx| {
         panel.show_tab(AgentTab::Read, window, cx)
@@ -429,42 +425,6 @@ fn read_reports_typed_errors_and_resolves_uuids(cx: &mut TestAppContext) {
         panic!("a read body");
     };
     assert_eq!(model.groups.len(), 2, "two refs were sent");
-}
-
-/// D-020: Lines and Match conflict inline; an anchor needs one ref without a
-/// range.
-#[gpui_kit::test]
-fn the_read_form_validates_like_the_cli(cx: &mut TestAppContext) {
-    let world = TestWorld::new();
-    let corpus = agent_corpus(&world);
-    let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Read);
-    set_text(&f, cx, |panel| panel.read.lines.clone(), "1..2");
-    set_text(&f, cx, |panel| panel.read.match_query.clone(), "retry");
-    f.with(cx, |panel, _, cx| panel.run_read(cx));
-    assert_eq!(
-        f.probe(cx, "agent.error"),
-        "the argument '--lines' cannot be used with '--match'"
-    );
-    set_text(&f, cx, |panel| panel.read.lines.clone(), "");
-    set_text(&f, cx, |panel| panel.read.match_query.clone(), "");
-    let retry = viewer_ref(&f, cx);
-    set_text(
-        &f,
-        cx,
-        |panel| panel.read.anchor.clone(),
-        "ma_0123456789abcdef",
-    );
-    f.with(cx, |panel, window, cx| {
-        panel.set_refs(&format!("{retry}:m1..m2"), window, cx);
-        panel.run_read(cx);
-    });
-    f.wait_idle(cx);
-    assert!(
-        f.probe(cx, "agent.error")
-            .contains("--anchor requires exactly one conversation ref without an mN range"),
-        "{}",
-        f.probe(cx, "agent.error")
-    );
 }
 
 /// D-031: Load next / Load previous extend a single-ref range by 5.

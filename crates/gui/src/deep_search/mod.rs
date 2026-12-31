@@ -20,6 +20,7 @@
 
 pub mod agent_text;
 pub mod controls;
+pub mod errors;
 pub mod form;
 pub mod outline;
 pub mod panel;
@@ -662,6 +663,8 @@ impl Render for DeepSearchPane {
             }));
 
         // Options.
+        let budget = Input::new(&self.budget);
+        let no_budget = self.form.no_budget;
         let options =
             self.options_open.then(|| {
                 let scope_segments: Vec<Segment> = ScopeChoice::ALL
@@ -837,7 +840,7 @@ impl Render for DeepSearchPane {
                                     .tooltip(tooltip_of(tips::BUDGET))
                                     .child(div().text_xs().text_color(muted).child("Budget"))
                                     .child(div().w(rems(8.0)).child(
-                                        Input::new(&self.budget).small().aria_label("Budget"),
+                                        budget.small().disabled(no_budget).aria_label("Budget"),
                                     ))
                                     .child(div().text_xs().text_color(muted).child("chars")),
                             )

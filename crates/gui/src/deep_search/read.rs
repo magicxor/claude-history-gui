@@ -82,7 +82,7 @@ pub struct ReadTab {
     pub paging: Option<Paging>,
     /// The running read is a Load previous / Load next: only then is an
     /// out-of-range answer clamped to the transcript's end. An explicit
-    /// range the user typed keeps its `out-of-range` error (D-014).
+    /// range the user typed keeps its error (D-014).
     pub loading_more: bool,
 }
 
@@ -177,29 +177,23 @@ impl AgentPanel {
         self.run_read_paged(true, cx);
     }
 
-    /// An out-of-range answer to Load next: read up to the transcript's end.
+    /// Load next asked for messages after `last`: read up to that one.
     pub(super) fn clamp_paging(
         &mut self,
-        detail: &str,
+        last: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.read.loading_more {
             return;
         }
-        let Some(length) = detail
-            .rsplit_once("transcript length m")
-            .and_then(|(_, rest)| rest.trim().parse::<usize>().ok())
-        else {
-            return;
-        };
         let Some(mut paging) = self.read.paging.clone() else {
             return;
         };
-        if length < paging.start {
+        if last < paging.start {
             return;
         }
-        paging.end = length;
+        paging.end = last;
         self.set_refs(&paging.text(), window, cx);
         // The retry is a plain read: it is not clamped again.
         self.run_read(cx);
@@ -207,18 +201,28 @@ impl AgentPanel {
 
     /// The Read tab's controls.
     pub(super) fn render_read_controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_read_form(cx);
         let view = cx.entity();
         let muted = cx.theme().muted_foreground;
         let running = self.read.run.results.read(cx).is_running();
-        let form = self.read.form.output.clone();
+        let form = self.read.form.clone();
         let flags = self.render_flags(FormTab::Read, cx);
-        let budget =
-            self.render_budget(&self.read.budget.clone(), form.no_budget, FormTab::Read, cx);
+        let budget = self.render_budget(
+            &self.read.budget.clone(),
+            form.output.no_budget,
+            FormTab::Read,
+            cx,
+        );
         let labelled = |label: &'static str,
                         tooltip: &'static str,
                         input: &Entity<InputState>,
-                        width: Option<f32>| {
-            let element = Input::new(input).small().aria_label(label);
+                        width: Option<f32>,
+                        off: Option<&'static str>| {
+            let element = Input::new(input)
+                .small()
+                .disabled(off.is_some())
+                .aria_label(label);
+            let tooltip = off.unwrap_or(tooltip);
             h_flex()
                 .id(label)
                 .gap_1()
@@ -234,7 +238,7 @@ impl AgentPanel {
         };
         v_flex()
             .gap_1()
-            .child(labelled("Refs", tips::REFS, &self.read.refs, None))
+            .child(labelled("Refs", tips::REFS, &self.read.refs, None, None))
             .child(
                 h_flex()
                     .gap_2()
@@ -244,19 +248,33 @@ impl AgentPanel {
                         tips::ANCHOR,
                         &self.read.anchor,
                         Some(9.0),
+                        None,
                     ))
-                    .child(labelled("Focus", tips::FOCUS, &self.read.focus, Some(5.0))),
+                    .child(labelled(
+                        "Focus",
+                        tips::FOCUS,
+                        &self.read.focus,
+                        Some(5.0),
+                        None,
+                    )),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(labelled("Lines", tips::LINES, &self.read.lines, Some(5.0)))
+                    .child(labelled(
+                        "Lines",
+                        tips::LINES,
+                        &self.read.lines,
+                        Some(5.0),
+                        form.lines_off().then_some(tips::LINES_OFF),
+                    ))
                     .child(labelled(
                         "Match",
                         tips::MATCH,
                         &self.read.match_query,
                         Some(8.0),
+                        form.match_off().then_some(tips::MATCH_OFF),
                     ))
                     .child(labelled(
                         "Context",
@@ -264,6 +282,7 @@ impl AgentPanel {
                         &self.read.context,
                         // Wide enough for the `Default (3)` placeholder.
                         Some(6.0),
+                        form.context_off().then_some(tips::CONTEXT_OFF),
                     )),
             )
             .child(flags)

@@ -6,8 +6,10 @@
 //! * `panel_g` — G: the agent panel (Outline / Within / Read);
 //! * `within_g` — G: the Within tab's searches of the transcript;
 //! * `rows_g` — G: the look of the result rows (selected, hovered, focused);
-//! * `tips_g` — G: the tooltips of the search modes.
+//! * `tips_g` — G: the tooltips of the search modes;
+//! * `errors_g` — G: the error messages of the forms.
 
+mod errors_g;
 mod models;
 mod panel_g;
 mod review_g;

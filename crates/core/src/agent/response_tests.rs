@@ -2,10 +2,10 @@
 //! what the protocol text says, and the text must equal the CLI output.
 
 use crate::agent::args::{
-    AgentOutlineArgs, AgentReadArgs, AgentRequest, AgentSearchArgs, AgentWithinArgs,
+    AgentOutlineArgs, AgentReadArgs, AgentRequest, AgentSearchArgs, AgentWithinArgs, TimeRangeArgs,
 };
-use crate::agent::diagnostic::AgentErrorKind;
-use crate::agent::protocol::{OutlineItem, ReadSlice};
+use crate::agent::diagnostic::{AgentError, AgentErrorKind, format_error};
+use crate::agent::protocol::{MessageLineRange, OutlineItem, ReadSlice};
 use crate::agent::response::{AgentResponse, AgentResult, AgentSearchResult};
 use crate::agent::service::{AgentNotice, AgentService, execute, execute_text};
 use crate::agent::test_support::{assistant_jsonl_line, user_jsonl_line};
@@ -435,4 +435,231 @@ fn semantic_notices_go_to_stderr_and_into_the_response() {
     // The response took the notices.
     assert!(service.take_notices().is_empty());
     assert_search_consistent(&response);
+}
+
+/// The envelope of every error a person can cause, word for word: the GUI
+/// words the same errors itself ([`crate::agent::diagnostic::AgentErrorCause`]),
+/// the protocol keeps upstream's texts.
+#[test]
+fn the_protocol_texts_of_the_errors_are_fixed() {
+    use AgentErrorKind::{AmbiguousRef, BudgetTooSmall, InvalidRef, NotFound, OutOfRange};
+    let sandbox = Sandbox::new();
+    sandbox.transcript(UUID_A, &conversation_lines(2, "x"));
+    // Two messages with the same content share their anchor.
+    sandbox.transcript(UUID_B, &[user_jsonl_line("same"), user_jsonl_line("same")]);
+    let anchor_of = |uuid: &str| {
+        let response = sandbox.run(AgentRequest::Read(AgentReadArgs::new([uuid])));
+        let Some(AgentResult::Read(read)) = response.result else {
+            panic!("a read of {uuid}");
+        };
+        (
+            read.conversations[0].reference.clone(),
+            read.messages[0].anchor.clone(),
+        )
+    };
+    let (reference, anchor) = anchor_of(UUID_A);
+    let (_, shared_anchor) = anchor_of(UUID_B);
+    let first = format!("{UUID_A}:m1");
+    let long = format!("ch_{}", "a".repeat(33));
+    let check = |request: AgentRequest, kind, reference: Option<&str>, detail: &str| {
+        let response = sandbox.run(request);
+        assert_eq!(response.exit_code, 1, "{detail}");
+        assert_eq!(
+            response.stderr,
+            format_error(&AgentError::new(kind, reference, detail))
+        );
+    };
+
+    let read = |refs: &[&str]| AgentReadArgs::new(refs.iter().copied());
+    for (reference, given, detail) in [
+        (
+            "ch_12",
+            "ch_12",
+            "conversation ref is too short; use at least 8 hex characters",
+        ),
+        (
+            long.as_str(),
+            long.as_str(),
+            "conversation ref is too long; use at most 32 hex characters",
+        ),
+        (
+            "ch_zzzzzzzz",
+            "ch_zzzzzzzz",
+            "conversation ref must contain hexadecimal digits",
+        ),
+        (
+            "notes",
+            "notes",
+            "use a full UUID, UUID-based session basename/filename (not a path), or ref=ch_... from agent output",
+        ),
+        ("ch_12345678:5", "5", "invalid message ref; expected mN"),
+        (
+            "ch_12345678:m1...m2",
+            "m1...m2",
+            "invalid message range; use mN or mN..mM",
+        ),
+        (
+            "ch_12345678:m1..",
+            "m1..",
+            "open-ended message ranges are not supported",
+        ),
+        (
+            "ch_12345678:m9..m5",
+            "m9..m5",
+            "message range start must be before end",
+        ),
+        ("ch_12345678:m0", "m0", "message refs are 1-based"),
+    ] {
+        check(
+            AgentRequest::Read(read(&[reference])),
+            InvalidRef,
+            Some(given),
+            detail,
+        );
+    }
+    check(
+        AgentRequest::Read(read(&["ch_12345678"])),
+        NotFound,
+        Some("ch_12345678"),
+        "conversation ref ch_12345678 was not found in discovered sessions; check the full UUID or exact filename and configured session storage roots",
+    );
+    check(
+        AgentRequest::Read(read(&[&format!("{UUID_A}:m1..m9")])),
+        OutOfRange,
+        Some(&reference),
+        "message range m1..m9 exceeds transcript length m4",
+    );
+
+    let with_anchor = |refs: &[&str], anchor: &str| {
+        AgentRequest::Read(AgentReadArgs {
+            anchor: Some(anchor.to_string()),
+            ..read(refs)
+        })
+    };
+    let one_ref = "--anchor requires exactly one conversation ref without an mN range";
+    for refs in [vec![UUID_A, UUID_B], vec![first.as_str()]] {
+        check(
+            with_anchor(&refs, &anchor),
+            InvalidRef,
+            Some("command"),
+            one_ref,
+        );
+    }
+    check(
+        with_anchor(&[UUID_A], "ma_1"),
+        InvalidRef,
+        Some("ma_1"),
+        "message anchor must use ma_ followed by 16 hexadecimal characters",
+    );
+    let stale = "ma_0123456789abcdef";
+    check(
+        with_anchor(&[UUID_A], stale),
+        AgentErrorKind::StaleAnchor,
+        Some(stale),
+        &format!(
+            "message anchor {stale} matches no message of the conversation's current history; it changed since the anchor was issued, so search again for current anchors"
+        ),
+    );
+    check(
+        with_anchor(&[UUID_B], &shared_anchor),
+        AmbiguousRef,
+        Some(&shared_anchor),
+        &format!("message anchor {shared_anchor} matches 2 messages"),
+    );
+
+    let with_focus = |refs: &[&str], focus: &str| {
+        AgentRequest::Read(AgentReadArgs {
+            focus: Some(focus.to_string()),
+            ..read(refs)
+        })
+    };
+    check(
+        with_focus(&[UUID_A], "x"),
+        InvalidRef,
+        Some("x"),
+        "invalid message ref; expected mN",
+    );
+    check(
+        with_focus(&[UUID_A, UUID_B], "m1"),
+        InvalidRef,
+        Some("focus"),
+        "bare focus is ambiguous for multiple conversations; use ch_...:mN",
+    );
+    check(
+        with_focus(&[&first], "m2"),
+        OutOfRange,
+        None,
+        "focus m2..m2 is outside the requested read range",
+    );
+
+    let lines = |refs: &[&str], start: usize, end: usize| {
+        AgentRequest::Read(AgentReadArgs {
+            lines: Some(MessageLineRange { start, end }),
+            ..read(refs)
+        })
+    };
+    check(
+        lines(&[UUID_A], 1, 2),
+        InvalidRef,
+        Some("command"),
+        "--lines and --match require exactly one single-message ref such as ch_...:m7",
+    );
+    check(
+        lines(&[&format!("{UUID_A}:m2")], 2, 9),
+        OutOfRange,
+        Some(&reference),
+        "content line range 2..9 exceeds message m2 length 2",
+    );
+    check(
+        AgentRequest::Read(AgentReadArgs {
+            lines: Some(MessageLineRange { start: 1, end: 1 }),
+            match_query: Some("x".to_string()),
+            ..read(&[&first])
+        }),
+        InvalidRef,
+        Some("command"),
+        "the argument '--lines' cannot be used with '--match'",
+    );
+
+    check(
+        AgentRequest::Search(AgentSearchArgs {
+            budget: Some(5),
+            ..AgentSearchArgs::new("x")
+        }),
+        BudgetTooSmall,
+        None,
+        "output budget cannot fit a complete compact record; increase --budget",
+    );
+    check(
+        AgentRequest::Search(AgentSearchArgs {
+            budget: Some(5),
+            no_budget: true,
+            ..AgentSearchArgs::new("x")
+        }),
+        InvalidRef,
+        Some("command"),
+        "the argument '--budget' cannot be used with '--no-budget'",
+    );
+    check(
+        AgentRequest::Search(AgentSearchArgs {
+            local: true,
+            ..AgentSearchArgs::new("x")
+        }),
+        InvalidRef,
+        Some("command"),
+        "local agent search requires a current project",
+    );
+    check(
+        AgentRequest::Search(AgentSearchArgs {
+            time: TimeRangeArgs {
+                since: Some("2026-07-20".parse().unwrap()),
+                after: None,
+                before: Some("2026-01-01".parse().unwrap()),
+            },
+            ..AgentSearchArgs::new("x")
+        }),
+        OutOfRange,
+        Some("command"),
+        "lower bound 2026-07-20 00:00 is later than upper bound 2026-01-01 23:59",
+    );
 }

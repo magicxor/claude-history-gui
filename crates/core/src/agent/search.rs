@@ -1,4 +1,4 @@
-use crate::agent::diagnostic::{AgentWarning, format_warning_records};
+use crate::agent::diagnostic::{AgentError, AgentErrorCause, AgentWarning, format_warning_records};
 use crate::agent::refs::{AgentConversationKey, MessageRange, ResolvedConversation};
 use crate::agent::retrieval::{
     AgentHitRenderOptions, AgentHitSource, AgentRetrievalOptions, AgentSearchHit as RetrievalHit,
@@ -712,9 +712,12 @@ pub fn scoped_conversation_inputs(
     for (index, conversation) in conversations.iter().enumerate() {
         if scope == AgentSearchScope::Local {
             let Some(workspace) = workspace else {
-                return Err(AppError::ConfigError(
-                    "local agent search requires a current project".to_string(),
-                ));
+                return Err(AgentError::invalid_ref(
+                    "command",
+                    "local agent search requires a current project",
+                )
+                .because(AgentErrorCause::NoWorkspace)
+                .into());
             };
             if !workspace.contains(conversation) {
                 continue;

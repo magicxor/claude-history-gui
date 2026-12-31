@@ -1,11 +1,14 @@
-//! No tooltip shows command-line or configuration syntax (`--flat`,
-//! `[agent] mode`): the agent options' CLI help once was the tooltip text.
-//! Checked in the sources: the literals given to `tooltip(..)` and the
-//! constants with the tooltip texts.
+//! No tooltip and no error message of the agent forms shows command-line or
+//! configuration syntax (`--flat`, `[agent] mode`): the agent options' CLI
+//! help once was the tooltip text, and the CLI's errors were the forms'.
+//! Checked in the sources: the literals given to `tooltip(..)`, the constants
+//! with the tooltip texts, and every line of code of `deep_search/errors.rs`.
 
 use std::path::Path;
 
 use super::safety_lint::rust_files;
+
+const SYNTAX: [&str; 5] = ["--", "[agent]", "[search]", "possible values", "invocation"];
 
 /// The string literal right after each `marker`, with its line.
 fn literals_after<'a>(text: &'a str, marker: &str) -> Vec<(usize, &'a str)> {
@@ -45,14 +48,23 @@ fn tooltips_show_no_command_line_syntax() {
         }
         seen += literals.len();
         for (line, literal) in literals {
-            if ["--", "[agent]", "[search]", "possible values", "invocation"]
-                .iter()
-                .any(|syntax| literal.contains(syntax))
-            {
+            if SYNTAX.iter().any(|syntax| literal.contains(syntax)) {
                 violations.push(format!("{rel}:{line}: {literal}"));
             }
         }
     }
     assert!(seen > 50, "found the tooltips ({seen})");
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn agent_form_errors_show_no_command_line_syntax() {
+    let errors = include_str!("../deep_search/errors.rs");
+    let code = errors
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"));
+    let violations: Vec<&str> = code
+        .filter(|line| SYNTAX.iter().any(|syntax| line.contains(syntax)))
+        .collect();
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
