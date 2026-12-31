@@ -1237,15 +1237,25 @@ impl Browser {
         let corpus = self.corpus_id();
         if self.semantic_search.background.done.as_ref() == Some(&corpus)
             || !self.ensure_semantic_corpus()
+            || !self.is_semantic_corpus_current()
         {
             return;
         }
-        // The corpus is read and mapped by now: it is this one's.
         if self.send_semantic_state().is_some()
             && self.send_semantic_command(SemanticWorkerCommand::Index)
         {
             self.semantic_search.background.running = Some(corpus);
         }
+    }
+
+    /// Whether the semantic corpus was read from the generation shown. A
+    /// search makes do with an older one, mapped to it, until it is read;
+    /// indexing would miss the new conversations and count as done.
+    fn is_semantic_corpus_current(&self) -> bool {
+        self.generation_id().is_none_or(|shown| {
+            let loaded = self.semantic_corpus.loaded.as_ref();
+            loaded.is_some_and(|cards| cards.generation_id() == shown)
+        })
     }
 
     /// Whether indexing the worker still does serves nobody:

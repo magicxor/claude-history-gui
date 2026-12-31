@@ -1682,6 +1682,20 @@ fn background_indexing_embeds_each_generation_once_it_is_complete() {
         app.filtered().len() == 4 && app.is_background_index_complete()
     });
     assert!(cached("fourth prompt"));
+
+    // Semantic mode leaves the corpus of this generation loaded: the next
+    // one is not taken for indexed with it.
+    app.set_list_search_mode(ListSearchMode::Semantic);
+    poll_until(&mut loader, &mut app, "Semantic mode", |app| {
+        app.semantic_corpus.loaded.is_some() && !app.semantic_worker_busy()
+    });
+    app.set_list_search_mode(ListSearchMode::Lexical);
+    write_session(&sandbox, "-tmp-beta", "e.jsonl", 5, "fifth prompt");
+    assert!(loader.start_refresh());
+    poll_until(&mut loader, &mut app, "the newest conversation", |app| {
+        app.filtered().len() == 5 && app.is_background_index_complete()
+    });
+    assert!(cached("fifth prompt"));
 }
 
 #[test]
