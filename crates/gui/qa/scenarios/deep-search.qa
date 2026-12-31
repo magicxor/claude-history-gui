@@ -66,6 +66,15 @@ key enter
 wait-for viewer.path contains "000000000006" 10s
 expect focus == deep
 expect viewer.items > 0
+# A clicked hit has the selected color, also under the mouse; the outline shows that the list has the
+# focus.
+click deep-results:hit:0
+expect deep.selected == 0
+expect focus == deep
+shot deep-hit-clicked-light
+set-theme dark
+shot deep-hit-clicked-dark
+set-theme light
 # Ctrl+Enter opens it and moves the focus to the transcript.
 key ctrl-enter
 expect focus == viewer

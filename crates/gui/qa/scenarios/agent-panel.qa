@@ -70,6 +70,18 @@ shot agent-within-light
 set-theme dark
 shot agent-within-dark
 set-theme light
+# A clicked result is shown in the transcript, which takes the focus; its row keeps the selected
+# color, also under the mouse.
+click agent-within:match:1
+expect deep.agent.selected == 1
+expect focus == viewer
+shot agent-within-clicked-light
+set-theme dark
+shot agent-within-clicked-dark
+set-theme light
+click agent-within:match:0
+key ctrl-f
+expect deep.agent.counter contains "1/"
 key f3
 expect deep.agent.counter contains "2/"
 expect focus == agent

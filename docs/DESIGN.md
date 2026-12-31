@@ -853,6 +853,12 @@ Inverted range → inline `Invalid time range: lower bound … is later than upp
   belong to the hit; "Copy read command" is D-012; "Copy ref" copies the full `ch_` ref (D-030).
 * Results stay when switching tabs (DeepSearchPane keeps its state); a running search shows `Searching…` with the
   progress line and a **Cancel** button (D-033).
+* Rows of every result list (hits here; Within, Outline and Read in the agent panel; `results::row_state`): the
+  selected row has the `list_active` fill whatever has the focus and also under the mouse, as in the conversation
+  list; `list_hover` is for the other rows. While the list has the focus (j / k / Enter act on it) the selected row
+  also has a 1px `accent` outline; the fill never tells the focus.
+* A hit with semantic scores, and every hit in the agent panel, shows its preview (two lines) below the
+  source, range and scores; a lexical hit in Deep search shows it beside them.
 
 Viewer agent panel (right of the transcript, Ctrl+F for Within, `o` / toolbar "Outline", own key context `AgentPanel`):
 ```

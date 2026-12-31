@@ -4,11 +4,13 @@
 //! * `worker_t` — the agent worker (slots, cancellation, the semantic gate);
 //! * `search_g` — G: the Deep search tab in the main window;
 //! * `panel_g` — G: the agent panel (Outline / Within / Read);
-//! * `within_g` — G: the Within tab's searches of the transcript.
+//! * `within_g` — G: the Within tab's searches of the transcript;
+//! * `rows_g` — G: the look of the result rows (selected, hovered, focused).
 
 mod models;
 mod panel_g;
 mod review_g;
+mod rows_g;
 mod search_g;
 mod within_g;
 mod worker_t;

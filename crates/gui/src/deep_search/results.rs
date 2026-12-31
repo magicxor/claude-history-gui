@@ -37,10 +37,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, list, px,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, list, px,
 };
 
 use crate::actions::{
@@ -2544,6 +2544,37 @@ fn group_card(
         .into_any_element()
 }
 
+/// The state of a result row, the same for every kind of row and as in the
+/// conversation list: a selected row has the selected fill whatever has the
+/// focus and also under the mouse. The focus of the row list (j / k / Enter
+/// act on it) is an outline, not another fill.
+fn row_state(
+    row: Stateful<Div>,
+    selected: bool,
+    focused: bool,
+    roles: &theme_tokens::Roles,
+) -> Stateful<Div> {
+    let hover = if selected {
+        roles.list_active
+    } else {
+        roles.list_hover
+    };
+    row.relative()
+        .when(selected, |this| this.bg(roles.list_active))
+        // Registered for the selected row too: a hover style that comes and
+        // goes leaves a stale one behind (gpui-kit's `ListItem`).
+        .hover(move |this| this.bg(hover))
+        .when(selected && focused, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(roles.accent),
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hit_row(
     id: &'static str,
@@ -2565,14 +2596,23 @@ fn hit_row(
     let click_view = view.downgrade();
     let anchor_view = view.downgrade();
     let menu_view = view.clone();
-    let background = if selected {
-        Some(if focused {
-            roles.list_active
-        } else {
-            roles.list_hover
-        })
-    } else {
-        None
+    // The scores of a semantic hit take the width of a panel: its preview
+    // gets lines of its own.
+    let stacked = !deep || hit.breakdown.is_some();
+    let preview = div()
+        .id(SharedString::from(format!("{id}-hit-{key}-preview")))
+        .test_support()
+        .min_w_0()
+        .text_xs()
+        .text_color(roles.muted_foreground)
+        // Two lines, the second ends with `…` (a long path has no break and
+        // was cut under the copy button).
+        .line_clamp(2)
+        .text_ellipsis()
+        .child(hit.preview.clone());
+    let (own_lines, inline_preview) = match stacked {
+        true => (Some(preview.w_full()), None),
+        false => (None, Some(preview)),
     };
     v_flex()
         .id(SharedString::from(format!("{id}-hit-{key}")))
@@ -2588,9 +2628,8 @@ fn hit_row(
         .px_2()
         .py_1()
         .gap_0p5()
-        .when_some(background, |this, background| this.bg(background))
         .when(deleted, |this| this.opacity(0.5))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
         .when(show_title, |this| {
             this.child(
                 div()
@@ -2622,24 +2661,16 @@ fn hit_row(
                 )
                 .child(
                     div()
-                        .flex_none()
+                        .map(|this| match stacked {
+                            true => this.flex_1().min_w_0().truncate(),
+                            false => this.flex_none(),
+                        })
                         .text_xs()
                         .font_family(mono.clone())
                         .text_color(roles.muted_foreground)
                         .child(hit.score_text()),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(roles.muted_foreground)
-                        // Two lines, the second ends with `…` (a long path
-                        // has no break and was cut under the copy button).
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .child(hit.preview.clone()),
-                )
+                .children(inline_preview.map(|preview| preview.flex_1()))
                 .child(
                     Button::new(SharedString::from(format!("{id}-copy-anchor-{key}")))
                         .icon(IconName::Copy)
@@ -2655,6 +2686,7 @@ fn hit_row(
                         }),
                 ),
         )
+        .children(own_lines)
         .on_click(move |_: &ClickEvent, window, cx| {
             click_view
                 .update(cx, |this, cx| this.click_row(selectable, window, cx))
@@ -2668,13 +2700,9 @@ fn hit_row(
         .into_any_element()
 }
 
-/// The preview of a found message with its matches highlighted.
-fn match_preview(
-    text: &str,
-    matches: &[Range<usize>],
-    roles: &theme_tokens::Roles,
-) -> gpui_kit::StyledText {
-    let style = gpui_kit::HighlightStyle {
+/// The highlight of a match in the preview of a row.
+pub(super) fn match_style(roles: &theme_tokens::Roles) -> gpui_kit::HighlightStyle {
+    gpui_kit::HighlightStyle {
         background_color: Some(roles.match_background),
         color: Some(theme_tokens::legible_on(
             roles.match_background,
@@ -2682,7 +2710,16 @@ fn match_preview(
             roles.background,
         )),
         ..Default::default()
-    };
+    }
+}
+
+/// The preview of a found message with its matches highlighted.
+fn match_preview(
+    text: &str,
+    matches: &[Range<usize>],
+    roles: &theme_tokens::Roles,
+) -> gpui_kit::StyledText {
+    let style = match_style(roles);
     gpui_kit::StyledText::new(text.to_string())
         .with_highlights(matches.iter().map(|range| (range.clone(), style)))
 }
@@ -2701,11 +2738,6 @@ fn match_row(
     roles: &theme_tokens::Roles,
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
-    let background = selected.then_some(if focused {
-        roles.list_active
-    } else {
-        roles.list_hover
-    });
     let count = match message.matches.len() {
         1 => "1 match".to_string(),
         n => format!("{n} matches"),
@@ -2731,8 +2763,7 @@ fn match_row(
         .px_2()
         .py_1()
         .gap_0p5()
-        .when_some(background, |this, background| this.bg(background))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
         .child(
             h_flex()
                 .gap_2()
@@ -2892,11 +2923,6 @@ fn outline_row(
     roles: &theme_tokens::Roles,
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
-    let background = selected.then_some(if focused {
-        roles.list_active
-    } else {
-        roles.list_hover
-    });
     let click_view = view.downgrade();
     // Stable domain key: the message (or segment start) ordinal.
     let key = match row {
@@ -2931,9 +2957,9 @@ fn outline_row(
         })
         .px_2()
         .py_0p5()
-        .when_some(background, |this, background| this.bg(background))
         .when(deleted, |this| this.opacity(0.5))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
+        .test_support()
         .on_click(move |_: &ClickEvent, window, cx| {
             click_view
                 .update(cx, |this, cx| this.click_row(child, window, cx))
@@ -3225,11 +3251,6 @@ fn read_card_row(
     roles: &theme_tokens::Roles,
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
-    let background = selected.then_some(if focused {
-        roles.list_active
-    } else {
-        roles.list_hover
-    });
     let click_view = view.downgrade();
     let anchor_view = view.downgrade();
     let anchor = card.anchor.clone();
@@ -3273,12 +3294,12 @@ fn read_card_row(
         .px_2()
         .py_1()
         .gap_0p5()
-        .when_some(background, |this, background| this.bg(background))
         .when(card.focused, |this| {
             this.border_l_2().border_color(roles.focus_mark)
         })
         .when(deleted, |this| this.opacity(0.5))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
+        .test_support()
         .on_click(move |_: &ClickEvent, window, cx| {
             click_view
                 .update(cx, |this, cx| this.click_row(selectable, window, cx))
