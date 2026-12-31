@@ -52,8 +52,7 @@ fn the_gui_embedder_loader_refuses_to_load_the_model() {
     let root = tempfile::tempdir().unwrap();
     let env = HistoryEnv::sandbox(root.path());
     let model_dir = env.semantic_model_dir().unwrap();
-    let error = match FastembedEmbedder::new_in(model_dir.clone(), false, EmbedPriority::Background)
-    {
+    let error = match FastembedEmbedder::new_in(model_dir.clone(), EmbedPriority::Background) {
         Ok(_) => panic!("the real model must not load in a hermetic build"),
         Err(error) => error.to_string(),
     };

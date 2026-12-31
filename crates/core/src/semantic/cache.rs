@@ -529,16 +529,24 @@ pub fn lock_semantic_cache_dir(
     wait: Duration,
 ) -> std::io::Result<Option<CacheLock>> {
     std::fs::create_dir_all(semantic_dir)?;
+    let file = lock_file(&semantic_dir.join(CACHE_LOCK_FILE_NAME), wait)?;
+    Ok(file.map(|file| CacheLock { _file: file }))
+}
+
+/// Lock the file at `path` (created if missing), waiting up to `wait` for
+/// another holder; the lock ends when the file is dropped. `Ok(None)` when it
+/// is still held then.
+pub(crate) fn lock_file(path: &Path, wait: Duration) -> std::io::Result<Option<std::fs::File>> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(semantic_dir.join(CACHE_LOCK_FILE_NAME))?;
+        .open(path)?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(CacheLock { _file: file })),
+            Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) => {
                 let now = Instant::now();
                 if now >= deadline {

@@ -16,9 +16,8 @@
 //!   chunking reads, as JSON lines, for embedding benchmarks
 //!
 //! The embedder is created lazily through an [`EmbedderFactory`]
-//! ([`fastembed_factory`] in production, which never draws hf-hub's stderr
-//! progress bar; fakes in tests), so nothing downloads a model unless an
-//! operation really needs embeddings.
+//! ([`fastembed_factory`] in production; fakes in tests), so nothing
+//! downloads a model unless an operation really needs embeddings.
 
 use crate::env::{HistoryEnv, WorkspaceScope};
 use crate::error::{AppError, Result};

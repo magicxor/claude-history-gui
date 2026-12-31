@@ -178,7 +178,7 @@ impl std::fmt::Debug for SemanticWorkerConfig {
     }
 }
 
-/// fastembed in `model_dir`, quiet (no hf-hub progress bar on stderr).
+/// fastembed in `model_dir`.
 /// Under `cfg(test)` it refuses: tests must inject an embedder factory (no
 /// model download; see [`crate::semantic::fastembed::quiet_embedder_in`]).
 fn default_embedder(model_dir: Option<&Path>) -> Result<Box<dyn SemanticEmbedder>> {
