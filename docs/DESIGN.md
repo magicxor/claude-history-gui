@@ -2449,7 +2449,11 @@ The Lexical and Exact modes of the agent panel's Within tab. They replaced upstr
   is cut.
 * **Identity**: a match is `MatchRef { block, nth }`; blocks are the items' stable `ItemKey`s, so it survives rebuilds.
   `search::locate` maps the matches to the installed items: `At { item, segment, range }`, `Hidden` (in the hidden lines
-  of a collapsed output) or `Absent` (the toggles hide its block).
+  or a clipped line of a collapsed output) or `Absent` (the toggles hide its block). A collapsed output is not searched
+  as it is drawn: hard wrapping makes and breaks word starts, and clipping leaves matches out, so its n-th match need
+  not be the block's. Its visible characters are followed in the block's whole text instead (`visible_matches`), and it
+  shows exactly the matches it has every character of, one that goes over a wrapped line's end included. Where the two
+  texts part (markdown drawn differently), the rest is `Hidden`.
 * **Flow** (`find.rs`): the query's change → `AgentPanelEvent::Find` → a background task builds the index once per
   conversation (`IndexSlot`, dropped on open), searches and locates; a newer query cancels it; the old highlights stay
   until the new ones are there → `AgentPanel::set_found` orders the rows. A rebuild carries the results

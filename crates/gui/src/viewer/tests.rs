@@ -1159,6 +1159,85 @@ mod pure {
         assert_eq!(found(&model, "", false).total, 0);
     }
 
+    /// A collapsed output wraps or clips its lines: it shows the n-th match of
+    /// the whole text or none, at every width. The matches are numbered.
+    #[test]
+    fn a_shortened_output_shows_the_right_matches() {
+        let far = ".".repeat(50);
+        let text = format!(
+            "needle0 {far} needle1 {far} needle2\nthen {far}needle3 needle4\n\nneedle5\nneedle6"
+        );
+        let subagent = [
+            tool_call("task", "Task", r#"{"description":"d","prompt":"p"}"#, 1),
+            subagent_result("task", "inner", &text, 1),
+        ];
+        let markdown = format!("- needle0 {far}\n- needle1\n\n```\nneedle2 {far} needle3\n```");
+        for (what, lines) in [
+            ("a call", vec![bash_call("b", &format!("ls\n{text}"), 1)]),
+            ("a result", vec![user("go"), tool_result("b", &text, 1)]),
+            (
+                "a markdown result",
+                vec![user("go"), tool_result("b", &markdown, 1)],
+            ),
+            ("a subagent's result", subagent.to_vec()),
+        ] {
+            let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, true, false));
+            let needles = found(&model, "needle", false);
+            let matches = &needles.messages.last().unwrap().matches;
+            assert!(matches.len() >= 4, "{what}: {needles:?}");
+            let mut shown = 0;
+            for cols in 8..130 {
+                let items = items_of(&model, cols);
+                let located = search::locate(&items, &needles);
+                let mut highlighted = 0;
+                for (nth, m) in matches.iter().enumerate() {
+                    let MatchPlace::At {
+                        item,
+                        segment,
+                        range,
+                    } = located.place(*m)
+                    else {
+                        continue;
+                    };
+                    let text = &items[item].segments[segment].text;
+                    let rows = |text: &str| text.replace(['\n', ' '], "");
+                    assert_eq!(rows(&text[range.clone()]), "needle", "{what}, {cols}");
+                    let after = rows(&text[range.end..]);
+                    assert!(
+                        after.is_empty()
+                            || after.starts_with('…')
+                            || after.starts_with(&nth.to_string()),
+                        "{what}, {cols}: match {nth} is not before {after:?}"
+                    );
+                    highlighted += 1;
+                }
+                let all: usize = located.matches.values().map(Vec::len).sum();
+                assert_eq!(all, highlighted, "{what}, {cols}: nothing else");
+                shown += highlighted;
+            }
+            assert!(shown > 122, "{what}: {shown} shown at 122 widths");
+        }
+    }
+
+    /// Where a wrapped line begins, no word does; a match may go over the end
+    /// of one.
+    #[test]
+    fn wrapping_makes_and_breaks_no_matches() {
+        let line = format!("{}fired ired", ".".repeat(39));
+        let lines = [user("go"), tool_result("b", &line, 1)];
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, false, false));
+        let items = items_of(&model, 40);
+        let shown = items.last().unwrap().segments[0].text.clone();
+        assert!(shown.ends_with("f\nired ired"), "{shown}");
+        for (query, at) in [("ired", shown.len() - 4), ("fired", shown.len() - 11)] {
+            let found = found(&model, query, false);
+            let located = search::locate(&items, &found);
+            let matches: Vec<_> = located.matches.values().flatten().collect();
+            assert_eq!(matches.len(), 1, "{query}: {matches:?}");
+            assert_eq!(matches[0].1.start, at, "{query}");
+        }
+    }
+
     /// The Lexical mode finds a message only when it holds every word of the
     /// query, in any of its texts; Exact finds the phrase.
     #[test]
@@ -3433,6 +3512,24 @@ mod gui {
             assert_eq!(v.current_match().unwrap().0, result);
             assert!(v.list_state().item_is_above_viewport(result) == Some(false));
             assert!(v.list_state().item_is_below_viewport(result) == Some(false));
+        });
+    }
+
+    /// A match in the clipped end of a line expands the output, though a later
+    /// one is visible.
+    #[gpui_kit::test]
+    fn a_match_in_a_clipped_line_expands_the_output(cx: &mut TestAppContext) {
+        let world = TestWorld::new();
+        let command = format!("ls\n{} first treasure\nlast treasure", "-".repeat(600));
+        let lines = vec![user("please look"), bash_call("b", &command, 1)];
+        let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
+        keys(cx, handle, &viewer, "t t");
+        search(cx, handle, &viewer, "treasure");
+        read(cx, &viewer, |v| {
+            let (item, segment, range) = v.current_match().unwrap();
+            let item = &v.items().unwrap()[item];
+            assert!(item.expanded, "auto-expanded");
+            assert!(item.segments[segment].text[..range.start].ends_with("- first "));
         });
     }
 

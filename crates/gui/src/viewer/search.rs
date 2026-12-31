@@ -23,7 +23,9 @@
 //! A match is known by its block (the items' stable `ItemKey`) and its place
 //! among the block's matches ([`MatchRef`]), so it survives every rebuild of
 //! the items. [`locate`] maps the matches to the installed items: their
-//! highlights and where each match is, if its block is shown at all.
+//! highlights and where each match is, if its block is shown at all. The
+//! matches are always those of the whole text: a collapsed output, whose
+//! lines are wrapped or clipped, shows the ones it has every character of.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -281,6 +283,9 @@ pub struct Found {
     pub messages: Vec<FoundMessage>,
     /// Matches in all of them.
     pub total: usize,
+    /// The matches of the found tool blocks, `(text of the block, range)`:
+    /// the transcript may show those shortened.
+    in_outputs: HashMap<u32, Vec<(usize, Range<usize>)>>,
     query: ViewSearchQuery,
 }
 
@@ -335,6 +340,7 @@ pub fn find(
         index: index.clone(),
         messages: Vec::new(),
         total: 0,
+        in_outputs: HashMap::new(),
         query: query.clone(),
     };
     if query.is_empty() {
@@ -350,10 +356,12 @@ pub fn find(
         let mut full = false;
         // The first match, for the preview.
         let mut first: Option<FirstMatch<'_>> = None;
+        let mut in_outputs = Vec::new();
         for &block_ix in &message.blocks {
             let block = index.block(block_ix);
             let mut nth = 0;
-            for text in &block.texts {
+            let mut places = Vec::new();
+            for (text_ix, text) in block.texts.iter().enumerate() {
                 let ranges = query.match_ranges_in(&text.text, &text.form);
                 if ranges.is_empty() {
                     continue;
@@ -373,6 +381,9 @@ pub fn find(
                     });
                     nth += 1;
                 }
+                if block.output().is_some() {
+                    places.extend(ranges.iter().map(|&(start, end)| (text_ix, start..end)));
+                }
                 if first.is_none() {
                     first = Some(FirstMatch {
                         text,
@@ -380,6 +391,9 @@ pub fn find(
                         block,
                     });
                 }
+            }
+            if !places.is_empty() {
+                in_outputs.push((block_ix, places));
             }
         }
         // Every word and literal, in one message.
@@ -396,6 +410,7 @@ pub fn find(
         let count = matches.len() as f64;
         let length = message.bytes as f64 / index.average_bytes;
         found.total += matches.len();
+        found.in_outputs.extend(in_outputs);
         found.messages.push(FoundMessage {
             ordinal: message.ordinal,
             label: if block.result {
@@ -500,8 +515,8 @@ pub enum MatchPlace {
         segment: usize,
         range: Range<usize>,
     },
-    /// Its block starts at this item, but this match is not in its visible
-    /// lines (a collapsed output).
+    /// Its block starts at this item, but this match is not, or not whole, in
+    /// its visible text (a collapsed output).
     Hidden { item: usize },
     /// Its block is not shown (the display toggles hide it).
     Absent,
@@ -513,6 +528,8 @@ pub struct Located {
     pub matches: Arc<MatchesByItem>,
     /// The items `(first, count)` of every found block that is shown.
     shown: HashMap<u32, (usize, usize)>,
+    /// Of the blocks shown shortened: which of their matches are visible.
+    visible: HashMap<u32, Vec<u32>>,
 }
 
 impl Located {
@@ -524,7 +541,13 @@ impl Located {
         let Some(&(first, count)) = self.shown.get(&m.block) else {
             return MatchPlace::Absent;
         };
-        let mut left = m.nth as usize;
+        let mut left = match self.visible.get(&m.block) {
+            Some(visible) => match visible.binary_search(&m.nth) {
+                Ok(at) => at,
+                Err(_) => return MatchPlace::Hidden { item: first },
+            },
+            None => m.nth as usize,
+        };
         for item in first..first + count {
             let matches = self.matches.get(&item).map_or(&[][..], Vec::as_slice);
             if let Some((segment, range, _)) = matches.get(left) {
@@ -547,6 +570,7 @@ pub fn locate(items: &[ViewerItem], found: &Found) -> Located {
         matched[m.block as usize] = true;
     }
     let mut shown: HashMap<u32, (usize, usize)> = HashMap::new();
+    let mut visible = HashMap::new();
     let mut by_item = MatchesByItem::new();
     for (item_ix, item) in items.iter().enumerate() {
         let Some(&block) = found.index.by_key.get(&item.id.key) else {
@@ -558,10 +582,24 @@ pub fn locate(items: &[ViewerItem], found: &Found) -> Located {
         // A block's items follow each other.
         shown.entry(block).or_insert((item_ix, 0)).1 += 1;
         let mut matches = Vec::new();
-        for (segment_ix, segment) in item.segments.iter().enumerate() {
-            let form = NormalizedForm::new(&segment.text);
-            for (start, end) in found.query.match_ranges_in(&segment.text, &form) {
-                matches.push((segment_ix, start..end, Emphasis::Other));
+        match found.in_outputs.get(&block) {
+            // Collapsed: one item, whose text depends on the width.
+            Some(places) if item.cols_dependent => {
+                let mut nths = Vec::new();
+                for (nth, segment, range) in visible_matches(item, found.index.block(block), places)
+                {
+                    nths.push(nth);
+                    matches.push((segment, range, Emphasis::Other));
+                }
+                visible.insert(block, nths);
+            }
+            _ => {
+                for (segment_ix, segment) in item.segments.iter().enumerate() {
+                    let form = NormalizedForm::new(&segment.text);
+                    for (start, end) in found.query.match_ranges_in(&segment.text, &form) {
+                        matches.push((segment_ix, start..end, Emphasis::Other));
+                    }
+                }
             }
         }
         if !matches.is_empty() {
@@ -571,7 +609,73 @@ pub fn locate(items: &[ViewerItem], found: &Found) -> Located {
     Located {
         matches: Arc::new(by_item),
         shown,
+        visible,
     }
+}
+
+/// The matches `places` of `block` that `item`, the block shown shortened,
+/// has every character of: `(nth, segment, range in the segment)`.
+///
+/// The item's text is the beginning of the block's, except that lines are
+/// wrapped (a result) or clipped, and spaces, bullets and the like differ.
+/// So its characters are followed in the block's text as far as they agree.
+/// Searching the item's text instead would find other matches: a wrapped
+/// line begins or ends words, a clipped one lacks matches.
+fn visible_matches(
+    item: &ViewerItem,
+    block: &FindBlock,
+    places: &[(usize, Range<usize>)],
+) -> Vec<(u32, usize, Range<usize>)> {
+    let wrapped = item.kind == ItemKind::ToolResult;
+    let mut full = characters(block.texts.iter().map(|text| text.text.as_str())).peekable();
+    // The visible characters: `(text, byte)` in the block, segment and range
+    // in the item.
+    let mut seen: Vec<((usize, usize), usize, Range<usize>)> = Vec::new();
+    for (segment, at, c) in characters(item.segments.iter().map(|s| s.text.as_str())) {
+        if c == '\n' && !wrapped {
+            // Whatever was clipped, the next line is the block's next one.
+            full.by_ref().find(|&(.., c)| c == '\n');
+            continue;
+        }
+        if c.is_whitespace() {
+            continue;
+        }
+        let space = |c: char| c.is_whitespace() && (wrapped || c != '\n');
+        while full.next_if(|&(.., c)| space(c)).is_some() {}
+        match full.next_if(|&(.., expected)| c == expected) {
+            Some((text, byte, _)) => seen.push(((text, byte), segment, at..at + c.len_utf8())),
+            None if c.is_alphanumeric() => break,
+            // The mark of a clipped line, a bullet, a table's line.
+            None => {}
+        }
+    }
+    let mut visible = Vec::new();
+    for (nth, (text, range)) in places.iter().enumerate() {
+        let before = |end: usize| seen.partition_point(|(place, ..)| *place < (*text, end));
+        let shown = &seen[before(range.start)..before(range.end)];
+        let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
+            continue;
+        };
+        let characters = block.texts[*text].text[range.clone()]
+            .chars()
+            .filter(|c| !c.is_whitespace());
+        if shown.len() == characters.count() {
+            visible.push((nth as u32, first.1, first.2.start..last.2.end));
+        }
+    }
+    visible
+}
+
+/// The characters of `texts`, `(text, byte, character)`, each text a line (or
+/// several) of its own.
+fn characters<'a>(
+    texts: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = (usize, usize, char)> {
+    texts.enumerate().flat_map(|(ix, text)| {
+        text.char_indices()
+            .chain([(text.len(), '\n')])
+            .map(move |(at, c)| (ix, at, c))
+    })
 }
 
 /// The lazily built index of one opened transcript, shared with the searches

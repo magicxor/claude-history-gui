@@ -9,8 +9,8 @@
 //! newer query cancels the one that runs. Every rebuild of the items brings
 //! the matches' new places along (`BuildJob::Rebuild`).
 //!
-//! Going to a match always ends at it. A match in the hidden lines of a
-//! collapsed output expands the output. A match in content the display
+//! Going to a match always ends at it. A match in the hidden lines, or the
+//! clipped end of a line, of a collapsed output expands the output. A match in content the display
 //! toggles hide right now (a tool call in Summary mode, thinking) switches
 //! this view, and only it, to show that content, like every reveal of an
 //! agent row (§9.9). Typing alone never does the latter: it goes to the
