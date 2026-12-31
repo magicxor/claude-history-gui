@@ -3982,7 +3982,8 @@ ctor.workspace = true
   runners' resolver once failed on `*.ubuntu.com`), then (apt with `-o Acquire::Retries=5`)
   `sudo apt-get install -y gcc g++ clang libfontconfig-dev libwayland-dev
   libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 mesa-vulkan-drivers xvfb xterm`.
-  `Swatinem/rust-cache@v2` (`cache-on-failure: true`); cache the ORT download dir per OS.
+  `Swatinem/rust-cache@v2` (`cache-on-failure: true`), with the ORT download dirs in the same cache
+  (`cache-directories`): `target/` without the download it remembers does not link.
 * Steps (all with `--locked`):
   1. `cargo fmt --all --check`
   2. `bash tools/ci/safety-lint.sh` — fails when, outside the allow-listed files: `from_process_env` (allowed:

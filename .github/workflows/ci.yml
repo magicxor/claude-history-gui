@@ -57,20 +57,17 @@ jobs:
 
       # A failed step still saves the compiled dependencies: a red run must not
       # leave the next one to rebuild everything (the GUI tree is large).
+      # The static ONNX Runtime that ort-sys downloads (linked on every OS) goes
+      # into the same cache: target/ remembers that it was downloaded, so one
+      # without the other fails with "could not find native static library
+      # `onnxruntime`" (a cancelled run once saved only target/).
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-
-      # ort-sys downloads the static ONNX Runtime on first use (the default
-      # build links the downloaded static library on every OS): keep it between runs.
-      - name: Cache the ONNX Runtime download
-        uses: actions/cache@v6
-        with:
-          path: |
+          cache-directories: |
             ~/.cache/ort.pyke.io
             ~/AppData/Local/ort.pyke.io
             ~/Library/Caches/ort.pyke.io
-          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Format
         run: cargo fmt --all --check
