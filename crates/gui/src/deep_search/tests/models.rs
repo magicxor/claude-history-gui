@@ -13,9 +13,9 @@ use claude_history_core::semantic::index::SemanticIndexProgress;
 
 use crate::deep_search::agent_text::stderr_part;
 use crate::deep_search::results::{
-    ErrorModel, HitModel, OutlineModel, OutlineRow, ReadModel, SearchModel, SearchRow,
-    ambiguous_candidates, format_chars, progress_text, range_label, uncached_banner,
-    warnings_summary,
+    BEYOND_INDEX_TEXT, ErrorModel, HitModel, OutlineModel, OutlineRow, ReadModel, SearchModel,
+    SearchRow, UncachedBanner, ambiguous_candidates, format_chars, progress_text, range_label,
+    uncached_banner, warnings_summary,
 };
 use crate::model::{ContentVisibilityHint, RevealKind};
 use crate::test_support::TestWorld;
@@ -420,23 +420,50 @@ fn a_malformed_transcript_is_one_warning() {
 /// D-006: the banner text, the progress line and the stderr part.
 #[test]
 fn notices_become_banners_and_status() {
-    let uncached = AgentNotice::UncachedPassages {
+    let uncached = |beyond_index| AgentNotice::UncachedPassages {
         count: 120,
+        beyond_index,
         bounded_top_up: false,
     };
+    let banner = |beyond_index, background| {
+        uncached_banner(&[uncached(beyond_index)], background).expect("a banner")
+    };
+    let shown = |text: &str, can_generate| UncachedBanner {
+        text: text.to_string(),
+        can_generate,
+    };
     assert_eq!(
-        uncached_banner(std::slice::from_ref(&uncached), false).as_deref(),
-        Some("120 passage(s) are not cached. Generate the semantic cache to include them.")
+        banner(0, false),
+        shown(
+            "120 passage(s) are not cached. Generate the semantic cache to include them.",
+            true
+        )
     );
     assert_eq!(
-        uncached_banner(std::slice::from_ref(&uncached), true).as_deref(),
-        Some("120 passage(s) are not indexed yet; they are being indexed in the background.")
+        banner(0, true),
+        shown(
+            "120 passage(s) are not indexed yet; they are being indexed in the background.",
+            true
+        )
     );
+    // What the index leaves out is never announced as being indexed.
+    assert_eq!(
+        banner(100, true),
+        shown(
+            "20 passage(s) are not indexed yet; they are being indexed in the background. \
+             The oldest conversations are not searched by meaning: the semantic index is full.",
+            true
+        )
+    );
+    for background in [false, true] {
+        assert_eq!(banner(120, background), shown(BEYOND_INDEX_TEXT, false));
+    }
     // The CLI's bounded `within` only: the panel never asks for another run.
     assert_eq!(
         uncached_banner(
             &[AgentNotice::UncachedPassages {
                 count: 3,
+                beyond_index: 0,
                 bounded_top_up: true
             }],
             false
@@ -453,7 +480,7 @@ fn notices_become_banners_and_status() {
         .as_deref(),
         Some("Embedding 3/10")
     );
-    assert!(progress_text(&uncached).is_none());
+    assert!(progress_text(&uncached(0)).is_none());
     assert!(uncached_banner(&[], false).is_none());
 }
 

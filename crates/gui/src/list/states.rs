@@ -155,10 +155,13 @@ impl ListPane {
                     );
                 }
                 if !browser.query().trim().is_empty() {
-                    return Some(
-                        EmptyState::new(StateKind::Info, "No matching conversations")
-                            .actions(&[StateAction::ClearSearch]),
-                    );
+                    let state = EmptyState::new(StateKind::Info, "No matching conversations");
+                    return Some(match self.uncovered_text() {
+                        Some(text) => state
+                            .description(format!("{text}."))
+                            .actions(&[StateAction::SwitchToLexical, StateAction::ClearSearch]),
+                        None => state.actions(&[StateAction::ClearSearch]),
+                    });
                 }
                 if let Some(exclusions) = self.exclusions() {
                     // L-079: `[tui] exclude_projects` and `exclude_paths` keep

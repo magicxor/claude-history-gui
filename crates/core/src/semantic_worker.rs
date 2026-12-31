@@ -58,9 +58,9 @@
 //!   search ranks beside the dialogue and would otherwise report as not
 //!   cached for good. The list ranks the dialogue only. No other tool or
 //!   thinking text is embedded ahead of a search.
-//! * Indexing that no search asked for stops once the corpus fills the
-//!   cache ([`MAX_CACHE_ENTRIES`] passages, the newest conversations first):
-//!   what is beyond it would be evicted and embedded again at every start.
+//! * Of a history larger than the cache only the newest conversations are
+//!   embedded and ranked, by searches too ([`crate::semantic::coverage`]);
+//!   [`SemanticSearchMessage::Coverage`] tells how many are left out.
 //! * Indexing waits while [`SemanticWorkerConfig::hold_indexing`] says that
 //!   the model is needed elsewhere.
 //! * What was embedded is written before the worker ends (except when the
@@ -78,16 +78,17 @@ use crate::error::{AppError, Result};
 use crate::history::Conversation;
 use crate::search::literal::{build_literal_corpus, exact_fallback};
 use crate::search::query::ParsedQuery;
-use crate::semantic::cache::{CACHE_LOCK_WAIT, MAX_CACHE_ENTRIES, write_embedding_cache_locked};
+use crate::semantic::cache::{CACHE_LOCK_WAIT, write_embedding_cache_locked};
+use crate::semantic::coverage::Coverage;
 use crate::semantic::embed::SemanticEmbedder;
 use crate::semantic::index::{
     SemanticIndexCandidate, SemanticIndexProgress, SemanticIndexRequest, SemanticIndexResponse,
     SemanticIndexState,
 };
 use crate::semantic::types::{
-    DEFAULT_EMBEDDING_BATCH_SIZE, EmbeddingCache, SemanticCancellationToken, SemanticChunkIdentity,
-    SemanticChunkSource, SemanticExplanation, SemanticQuality, SemanticRationaleKind,
-    SemanticScoreBreakdown,
+    CacheLimits, DEFAULT_EMBEDDING_BATCH_SIZE, EmbeddingCache, SemanticCancellationToken,
+    SemanticChunkIdentity, SemanticChunkSource, SemanticExplanation, SemanticQuality,
+    SemanticRationaleKind, SemanticScoreBreakdown,
 };
 use crate::store::SearchIndex;
 use std::collections::HashMap;
@@ -112,6 +113,7 @@ pub struct SemanticWorkerConfig {
     /// Embedding cache file to load at start and to rewrite while embedding.
     /// `None` keeps the cache in memory only.
     pub cache_path: Option<PathBuf>,
+    pub limits: CacheLimits,
     /// fastembed model directory used by the default embedder factory.
     pub model_dir: Option<PathBuf>,
     /// Embedder factory; `None` uses fastembed in [`Self::model_dir`].
@@ -132,6 +134,7 @@ impl SemanticWorkerConfig {
     pub fn from_env(env: &HistoryEnv) -> Self {
         Self {
             cache_path: env.embedding_cache_file(),
+            limits: env.semantic_limits,
             model_dir: env.semantic_model_dir(),
             embedder_factory: None,
             waker: None,
@@ -166,6 +169,7 @@ impl std::fmt::Debug for SemanticWorkerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SemanticWorkerConfig")
             .field("cache_path", &self.cache_path)
+            .field("limits", &self.limits)
             .field("model_dir", &self.model_dir)
             .field("embedder_factory", &self.embedder_factory.is_some())
             .field("waker", &self.waker.is_some())
@@ -232,6 +236,11 @@ pub enum SemanticSearchMessage {
     /// Progress of embedding the passages the corpus has no embedding for,
     /// which runs behind searches.
     Indexing(SemanticIndexing),
+    /// The index leaves out this many of the oldest conversations. Posted
+    /// when the number changes; it starts at none.
+    Coverage {
+        uncovered: usize,
+    },
     /// Indexing ended without embedding everything.
     IndexingFailed {
         error: String,
@@ -354,8 +363,6 @@ struct Indexing {
     /// `SLICE_TARGET`.
     budget: usize,
     last_save: std::time::Instant,
-    /// Passages were embedded that no cache write holds yet.
-    unsaved: bool,
 }
 
 impl Indexing {
@@ -378,11 +385,10 @@ impl Indexing {
             completed: 0,
             budget: DEFAULT_EMBEDDING_BATCH_SIZE,
             last_save: std::time::Instant::now(),
-            unsaved: false,
         }
     }
 
-    /// Whether no search waits for or uses what is embedded.
+    /// Whether no search uses what is embedded.
     fn is_ahead_of_time(&self) -> bool {
         self.request.as_ref().is_none_or(|request| request.prewarm)
     }
@@ -404,11 +410,10 @@ impl Indexing {
     }
 
     /// Writes `cache` unless it was written less than `SAVE_INTERVAL` ago.
-    fn save(&mut self, cache: &EmbeddingCache, saver: &CacheSaver) {
-        self.unsaved = true;
+    fn save(&mut self, cache: &EmbeddingCache, saver: &mut CacheSaver) {
+        saver.unsaved = true;
         if self.last_save.elapsed() >= Self::SAVE_INTERVAL && saver.save(cache, CACHE_LOCK_WAIT) {
             self.last_save = std::time::Instant::now();
-            self.unsaved = false;
         }
     }
 }
@@ -416,6 +421,8 @@ impl Indexing {
 /// Writes the embedding cache file, merging in what other writers saved.
 struct CacheSaver {
     path: Option<PathBuf>,
+    /// The cache has embeddings, or protects others, than the file.
+    unsaved: bool,
 }
 
 impl CacheSaver {
@@ -424,10 +431,21 @@ impl CacheSaver {
     const LAST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// Whether `cache` is in the file now (or there is none to write).
-    fn save(&self, cache: &EmbeddingCache, wait: std::time::Duration) -> bool {
-        self.path
+    fn save(&mut self, cache: &EmbeddingCache, wait: std::time::Duration) -> bool {
+        let saved = self
+            .path
             .as_deref()
-            .is_none_or(|path| write_embedding_cache_locked(cache, path, wait))
+            .is_none_or(|path| write_embedding_cache_locked(cache, path, wait));
+        self.unsaved &= !saved;
+        saved
+    }
+
+    /// The last write of an indexing run.
+    fn finish(&mut self, cache: &EmbeddingCache) {
+        if self.unsaved {
+            self.save(cache, Self::LAST_WAIT);
+            self.unsaved = false;
+        }
     }
 }
 
@@ -444,8 +462,10 @@ fn run_semantic_worker(
     };
     let mut worker = SemanticWorkerState::default();
     let mut state = SemanticIndexState::load(config.cache_path.as_deref());
-    let saver = CacheSaver {
+    state.cache.limits = config.limits;
+    let mut saver = CacheSaver {
         path: config.cache_path.clone(),
+        unsaved: false,
     };
     let mut embedder: Option<Box<dyn SemanticEmbedder>> = None;
     let mut indexing: Option<Indexing> = None;
@@ -454,6 +474,7 @@ fn run_semantic_worker(
     loop {
         if indexing.is_none() && !worker.index_requested && !idle_reported {
             idle_reported = true;
+            saver.finish(&state.cache);
             outbox.post(SemanticSearchMessage::Idle {
                 generation: worker.last_search_generation,
             });
@@ -482,6 +503,7 @@ fn run_semantic_worker(
             }
         };
         let Some(command) = command else {
+            worker.cover(&mut state.cache, &mut saver, &outbox);
             if let Some(current) = indexing.as_mut() {
                 let done = index_slice(
                     &worker,
@@ -490,7 +512,7 @@ fn run_semantic_worker(
                     current,
                     &slice_cancellation,
                     &outbox,
-                    &saver,
+                    &mut saver,
                 );
                 if done {
                     indexing = None;
@@ -575,12 +597,12 @@ fn run_semantic_worker(
             outbox.post(SemanticSearchMessage::Complete(response));
             continue;
         }
-        let full_corpus = worker.full_corpus_candidates();
+        worker.cover(&mut state.cache, &mut saver, &outbox);
         let scope = worker.semantic_candidates();
         let index_request = SemanticIndexRequest {
             query: request.query.semantic_text(),
             literal_filters: request.query.literals(),
-            full_corpus: &full_corpus,
+            full_corpus: &worker.candidates,
             scope: &scope,
             corpus_version: request.corpus_version,
             prewarm: request.prewarm,
@@ -608,6 +630,7 @@ fn run_semantic_worker(
                 }
                 let model = embedder.as_deref_mut().expect("embedder initialized above");
                 rank_embedded(
+                    &worker,
                     request.generation,
                     &index_request,
                     &request.query,
@@ -621,7 +644,10 @@ fn run_semantic_worker(
                     }
                     let current =
                         indexing.get_or_insert_with(|| Indexing::new(Some(request.clone())));
-                    let unanswered = response.filtered.is_empty() && !request.prewarm;
+                    // Indexing adds nothing to a scope the index leaves out.
+                    let unanswered = response.filtered.is_empty()
+                        && !request.prewarm
+                        && scope.iter().any(|candidate| worker.covers(candidate.index));
                     if !request.prewarm || current.is_ahead_of_time() {
                         current.request = Some(request.clone());
                         current.answered = !unanswered;
@@ -656,7 +682,11 @@ fn run_semantic_worker(
                 })
             }
             Ok(false) => Some(match state.clear_empty(&index_request, &cancellation) {
-                Ok(()) => empty_semantic_response(request.generation, request.prewarm),
+                Ok(()) => {
+                    let mut response = empty_semantic_response(request.generation, request.prewarm);
+                    worker.correct_empty(&mut response, &scope);
+                    response
+                }
                 Err(error) => {
                     failed_semantic_response(request.generation, request.prewarm, error.to_string())
                 }
@@ -673,8 +703,8 @@ fn run_semantic_worker(
         }
     }
     // Stopped in the middle of indexing: what was embedded is kept.
-    if indexing.is_some_and(|indexing| indexing.unsaved) && !abandoned.load(Ordering::SeqCst) {
-        saver.save(&state.cache, CacheSaver::LAST_WAIT);
+    if !abandoned.load(Ordering::SeqCst) {
+        saver.finish(&state.cache);
     }
 }
 
@@ -698,14 +728,13 @@ fn start_indexing(
             Err(AppError::ConfigError("no semantic embedder".into()))
         }
     }
-    let full_corpus = worker.full_corpus_candidates();
-    let request = worker.index_request(&full_corpus);
+    let request = worker.index_request();
     if !state.has_chunks(&request, cancellation)? {
         state.clear_empty(&request, cancellation)?;
         return Ok(None);
     }
     let planned = state.index_slice(&request, &mut NoEmbedder, cancellation, 0, |_| {})?;
-    if planned.missing_chunk_count == 0 || state.indexed_chunk_count() >= MAX_CACHE_ENTRIES {
+    if planned.missing_chunk_count == 0 {
         return Ok(None);
     }
     if embedder.is_none() {
@@ -724,22 +753,13 @@ fn index_slice(
     indexing: &mut Indexing,
     cancellation: &SemanticCancellationToken,
     outbox: &Outbox,
-    saver: &CacheSaver,
+    saver: &mut CacheSaver,
 ) -> bool {
     let Some(model) = embedder.as_deref_mut() else {
         return true;
     };
-    let mut budget = indexing.budget;
-    if indexing.is_ahead_of_time() {
-        let room = MAX_CACHE_ENTRIES.saturating_sub(state.indexed_chunk_count());
-        if room == 0 {
-            finish_saving(indexing, state, saver);
-            return true;
-        }
-        budget = budget.min(room);
-    }
-    let full_corpus = worker.full_corpus_candidates();
-    let index_request = worker.index_request(&full_corpus);
+    let budget = indexing.budget;
+    let index_request = worker.index_request();
     let started = std::time::Instant::now();
     let slice = state.index_slice(&index_request, model, cancellation, budget, |cache| {
         indexing.save(cache, saver)
@@ -749,7 +769,7 @@ fn index_slice(
         // A command is waiting; the next slice continues after it.
         Err(AppError::SemanticSearchCancelled) => return false,
         Err(error) => {
-            finish_saving(indexing, state, saver);
+            saver.finish(&state.cache);
             outbox.post(SemanticSearchMessage::IndexingFailed {
                 error: error.to_string(),
             });
@@ -793,7 +813,7 @@ fn index_slice(
         return false;
     }
 
-    finish_saving(indexing, state, saver);
+    saver.finish(&state.cache);
     if let Some(response) = rank_current(
         worker,
         state,
@@ -804,14 +824,6 @@ fn index_slice(
         outbox.post(SemanticSearchMessage::Complete(response));
     }
     true
-}
-
-/// The last cache write of an indexing run.
-fn finish_saving(indexing: &mut Indexing, state: &SemanticIndexState, saver: &CacheSaver) {
-    if indexing.unsaved {
-        saver.save(&state.cache, CacheSaver::LAST_WAIT);
-        indexing.unsaved = false;
-    }
 }
 
 /// Ranks `request` over the passages embedded so far, unless it is a
@@ -832,18 +844,18 @@ fn rank_current(
     {
         return None;
     }
-    let full_corpus = worker.full_corpus_candidates();
     let scope = worker.semantic_candidates();
     let index_request = SemanticIndexRequest {
         query: request.query.semantic_text(),
         literal_filters: request.query.literals(),
-        full_corpus: &full_corpus,
+        full_corpus: &worker.candidates,
         scope: &scope,
         corpus_version: request.corpus_version,
         prewarm: false,
         include_chunk_hits: false,
     };
     rank_embedded(
+        worker,
         request.generation,
         &index_request,
         &request.query,
@@ -861,8 +873,13 @@ struct SemanticWorkerState {
     scope_version: u64,
     scope_corpus_version: u64,
     corpus: Arc<Vec<Arc<Conversation>>>,
-    /// The overview passages of `corpus`.
-    routes: Vec<SemanticIndexCandidate>,
+    /// What the index covers of `corpus`; `None` until [`Self::cover`].
+    coverage: Option<Coverage>,
+    /// The dialogue of the covered conversations, then their overviews: what
+    /// is embedded and ranked.
+    candidates: Vec<SemanticIndexCandidate>,
+    /// [`SemanticSearchMessage::Coverage`] as last posted.
+    uncovered: usize,
     texts: Option<Arc<SearchIndex>>,
     scope: Arc<Vec<usize>>,
     pending_search: Option<SemanticSearchRequest>,
@@ -892,8 +909,9 @@ impl SemanticWorkerState {
             } => {
                 if corpus_version >= self.corpus_version {
                     self.corpus_version = corpus_version;
-                    self.routes = route_candidates(&conversations);
                     self.corpus = conversations;
+                    self.coverage = None;
+                    self.candidates.clear();
                     self.texts = texts;
                     cancellation.cancel();
                 }
@@ -964,29 +982,61 @@ impl SemanticWorkerState {
         }
     }
 
-    fn full_corpus_candidates(&self) -> Vec<SemanticIndexCandidate> {
-        self.corpus
-            .iter()
-            .enumerate()
-            .map(|(index, conversation)| SemanticIndexCandidate {
+    /// Decides what the index covers of a corpus received since the last
+    /// call, and protects its passages in `cache`.
+    fn cover(&mut self, cache: &mut EmbeddingCache, saver: &mut CacheSaver, outbox: &Outbox) {
+        if self.coverage.is_some() {
+            return;
+        }
+        let coverage = Coverage::of(&self.corpus, cache.limits.corpus);
+        let covered = || (0..self.corpus.len()).filter(|&index| coverage.covers(index));
+        self.candidates = covered()
+            .map(|index| SemanticIndexCandidate {
                 index,
                 source: SemanticChunkSource::VisibleDialogue,
-                conversation: conversation.clone(),
+                conversation: self.corpus[index].clone(),
             })
-            .chain(self.routes.iter().cloned())
-            .collect()
+            .chain(covered().filter_map(|index| route_candidate(index, &self.corpus[index])))
+            .collect();
+        saver.unsaved |= cache.protect(coverage.keys.clone());
+        if self.uncovered != coverage.uncovered {
+            self.uncovered = coverage.uncovered;
+            outbox.post(SemanticSearchMessage::Coverage {
+                uncovered: coverage.uncovered,
+            });
+        }
+        self.coverage = Some(coverage);
     }
 
-    /// The request that embeds the corpus, ranking nothing.
-    fn index_request<'a>(
+    fn covers(&self, index: usize) -> bool {
+        self.coverage
+            .as_ref()
+            .is_some_and(|coverage| coverage.covers(index))
+    }
+
+    /// A response without a passage to rank says that there is no text,
+    /// which is wrong when the index leaves out conversations of `scope`.
+    fn correct_empty(
         &self,
-        full_corpus: &'a [SemanticIndexCandidate],
-    ) -> SemanticIndexRequest<'a> {
+        response: &mut SemanticSearchResponse,
+        scope: &[SemanticIndexCandidate],
+    ) {
+        if response.progress == SemanticProgress::EmptyCorpus
+            && scope.iter().any(|candidate| {
+                !candidate.conversation.semantic_turns.is_empty() && !self.covers(candidate.index)
+            })
+        {
+            response.progress = SemanticProgress::Complete;
+        }
+    }
+
+    /// The request that embeds what the index covers, ranking nothing.
+    fn index_request(&self) -> SemanticIndexRequest<'_> {
         SemanticIndexRequest {
             query: "",
             literal_filters: &[],
-            full_corpus,
-            scope: full_corpus,
+            full_corpus: &self.candidates,
+            scope: &self.candidates,
             corpus_version: self.corpus_version,
             prewarm: true,
             include_chunk_hits: false,
@@ -1009,27 +1059,23 @@ impl SemanticWorkerState {
     }
 }
 
-/// The overview passage of every conversation that has dialogue, as `agent
-/// search` ranks them.
-fn route_candidates(conversations: &[Arc<Conversation>]) -> Vec<SemanticIndexCandidate> {
-    conversations
-        .iter()
-        .enumerate()
-        .filter(|(_, conversation)| !conversation.semantic_turns.is_empty())
-        .filter_map(|(index, conversation)| {
-            let route = crate::agent::service::agent_route_semantic_conversation(conversation)?;
-            Some(SemanticIndexCandidate {
-                index,
-                source: SemanticChunkSource::AgentRoute,
-                conversation: Arc::new(route),
-            })
-        })
-        .collect()
+/// The overview passage of a conversation, as `agent search` ranks it.
+pub(crate) fn route_candidate(
+    index: usize,
+    conversation: &Conversation,
+) -> Option<SemanticIndexCandidate> {
+    let route = crate::agent::service::agent_route_semantic_conversation(conversation)?;
+    Some(SemanticIndexCandidate {
+        index,
+        source: SemanticChunkSource::AgentRoute,
+        conversation: Arc::new(route),
+    })
 }
 
 /// Answers `request` from the passages embedded so far, embedding none.
 /// Also returns how many passages of the corpus have no embedding yet.
 fn rank_embedded(
+    worker: &SemanticWorkerState,
     generation: u64,
     request: &SemanticIndexRequest<'_>,
     parsed: &ParsedQuery,
@@ -1046,10 +1092,9 @@ fn rank_embedded(
         |_| {},
     )?;
     let missing = response.missing_chunk_count;
-    Ok((
-        semantic_search_response(generation, response, request.full_corpus, parsed),
-        missing,
-    ))
+    let mut response = semantic_search_response(generation, response, request.full_corpus, parsed);
+    worker.correct_empty(&mut response, request.scope);
+    Ok((response, missing))
 }
 
 fn semantic_search_response(
@@ -1423,6 +1468,9 @@ mod tests {
             SemanticSearchMessage::IndexingFailed { error } => {
                 panic!("unexpected indexing failure: {error}");
             }
+            SemanticSearchMessage::Coverage { uncovered } => {
+                panic!("unexpected uncovered conversations: {uncovered}");
+            }
         }
     }
 
@@ -1435,6 +1483,7 @@ mod tests {
                 SemanticSearchMessage::Progress { .. }
                 | SemanticSearchMessage::Indexing(_)
                 | SemanticSearchMessage::IndexingFailed { .. }
+                | SemanticSearchMessage::Coverage { .. }
                 | SemanticSearchMessage::Idle { .. } => {
                     continue;
                 }
@@ -1551,6 +1600,7 @@ mod tests {
                 SemanticSearchMessage::Idle { .. } => return responses,
                 SemanticSearchMessage::Indexing(_)
                 | SemanticSearchMessage::IndexingFailed { .. }
+                | SemanticSearchMessage::Coverage { .. }
                 | SemanticSearchMessage::Progress { .. } => {}
             }
         }
@@ -1759,7 +1809,8 @@ mod tests {
                 }
                 SemanticSearchMessage::Indexing(progress) => indexing = Some(progress),
                 SemanticSearchMessage::Idle { .. } => break,
-                SemanticSearchMessage::Progress { .. } => {}
+                SemanticSearchMessage::Progress { .. } | SemanticSearchMessage::Coverage { .. } => {
+                }
                 SemanticSearchMessage::IndexingFailed { error } => panic!("{error}"),
             }
         }
@@ -1864,6 +1915,194 @@ mod tests {
             // And the overview, the same for both.
             assert_eq!(cache_of(root.path()).entries.len(), 3);
         }
+    }
+
+    /// Room for three conversations of [`aged`] and two passages more.
+    const SMALL: CacheLimits = CacheLimits {
+        entries: 8,
+        corpus: 6,
+    };
+
+    /// Conversation `age` (0 is the newest): one passage of dialogue and an
+    /// overview.
+    fn aged(age: i64) -> Conversation {
+        let mut conversation = conversation(
+            &format!("/projects/a/session-{age}.jsonl"),
+            vec![&format!("alpha dialogue {age}")],
+        );
+        conversation.timestamp = Local::now() - ChronoDuration::hours(age);
+        conversation.semantic_route_text = format!("overview {age}").into();
+        conversation
+    }
+
+    /// What one start of the app does over the cache of the sandbox at
+    /// `root`: indexes `conversations`, or searches them for `query`, until
+    /// the worker is idle, and ends. Returns the passages it embedded and the
+    /// worker's messages.
+    fn start(
+        root: &Path,
+        conversations: Vec<Conversation>,
+        query: Option<&str>,
+    ) -> (Vec<String>, Vec<SemanticSearchMessage>) {
+        struct Recorder(Arc<std::sync::Mutex<Vec<String>>>);
+        impl SemanticEmbedder for Recorder {
+            fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+                self.0.lock().unwrap().extend_from_slice(passages);
+                Ok(passages
+                    .iter()
+                    .map(|passage| FakeEmbedder::vector(passage))
+                    .collect())
+            }
+            fn embed_query(&mut self, query: &str) -> Result<Option<Vec<f32>>> {
+                Ok(Some(FakeEmbedder::vector(query)))
+            }
+        }
+        let embedded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = embedded.clone();
+        let mut config = sandbox_config(root).with_embedder_factory(Arc::new(move || {
+            Ok(Box::new(Recorder(recorder.clone())) as Box<dyn SemanticEmbedder>)
+        }));
+        config.limits = SMALL;
+        let worker = spawn_semantic_worker_thread(config);
+        send_corpus(&worker.tx, 1, conversations);
+        match query {
+            Some(query) => send_search(&worker.tx, 1, 1, query, false),
+            None => worker.tx.send(SemanticWorkerCommand::Index).unwrap(),
+        }
+        let messages = recv_until_idle(&worker.rx);
+        drop(worker.tx);
+        worker.thread.join().unwrap();
+        let mut embedded = embedded.lock().unwrap().clone();
+        embedded.sort();
+        (embedded, messages)
+    }
+
+    /// The passages of the conversations of these ages, sorted.
+    fn passages(ages: impl IntoIterator<Item = i64> + Clone) -> Vec<String> {
+        let dialogue = ages.clone().into_iter();
+        let mut passages: Vec<String> = dialogue
+            .map(|age| format!("alpha dialogue {age}"))
+            .chain(ages.into_iter().map(|age| format!("overview {age}")))
+            .collect();
+        passages.sort();
+        passages
+    }
+
+    /// Fork: of a history larger than the cache the newest conversations are
+    /// indexed, a new one displaces the oldest, and nothing is embedded
+    /// twice.
+    #[test]
+    fn a_history_over_the_limit_indexes_its_newest_conversations() {
+        let root = tempfile::tempdir().unwrap();
+        let history = |from: i64| (from..10).map(aged).collect::<Vec<_>>();
+        assert_eq!(start(root.path(), history(1), None).0, passages(1..4));
+        for _ in 0..2 {
+            let (embedded, messages) = start(root.path(), history(1), None);
+            assert!(embedded.is_empty());
+            assert!(matches!(
+                messages.as_slice(),
+                [SemanticSearchMessage::Coverage { uncovered: 6 }]
+            ));
+        }
+        assert_eq!(start(root.path(), history(0), None).0, passages([0]));
+        assert!(start(root.path(), history(0), None).0.is_empty());
+        for passage in passages(0..3) {
+            assert!(cached(root.path(), &passage), "{passage}");
+        }
+    }
+
+    /// Fork: a semantic search over such a history embeds no more than
+    /// background indexing does, and ends.
+    #[test]
+    fn a_search_over_the_limit_embeds_only_what_is_covered() {
+        let root = tempfile::tempdir().unwrap();
+        let history = || (0..10).map(aged).collect::<Vec<_>>();
+        let (embedded, messages) = start(root.path(), history(), Some("alpha"));
+        assert_eq!(embedded, passages(0..3));
+        let progress = messages.iter().rev().find_map(|message| match message {
+            SemanticSearchMessage::Indexing(indexing) => Some(*indexing),
+            _ => None,
+        });
+        let progress = progress.unwrap();
+        assert_eq!((progress.completed, progress.total), (0, 6));
+        let Some(SemanticSearchMessage::Complete(last)) = messages.last() else {
+            panic!("the search is answered last");
+        };
+        let mut found = last.filtered.clone();
+        found.sort();
+        assert_eq!(found, [0, 1, 2]);
+        assert!(
+            start(root.path(), history(), Some("alpha")).0.is_empty(),
+            "nothing is embedded again after a restart"
+        );
+        assert!(start(root.path(), history(), None).0.is_empty());
+    }
+
+    /// Fork: a search in a scope the index leaves out does not wait for the
+    /// indexing of the others, nor is it told that there is no text.
+    #[test]
+    fn a_search_of_uncovered_conversations_is_answered_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let hold = Arc::new(AtomicBool::new(true));
+        let held = hold.clone();
+        let mut config = sandbox_config(root.path());
+        config.limits = SMALL;
+        config.hold_indexing = Some(Arc::new(move || held.load(Ordering::SeqCst)));
+        let (tx, rx, _cancellation) = spawn_semantic_worker(config);
+        send_corpus(&tx, 1, (0..10).map(aged).collect());
+        tx.send(SemanticWorkerCommand::UpdateScope {
+            corpus_version: 1,
+            scope_version: 2,
+            indices: Arc::new(vec![8, 9]),
+        })
+        .unwrap();
+        tx.send(SemanticWorkerCommand::Search {
+            generation: 1,
+            query: ParsedQuery::parse("alpha", LetterCase::Ignore),
+            corpus_version: 1,
+            scope_version: 2,
+            prewarm: false,
+        })
+        .unwrap();
+        let response = recv_complete(&rx);
+        assert!(response.filtered.is_empty());
+        assert_eq!(response.progress, SemanticProgress::Complete);
+        hold.store(false, Ordering::SeqCst);
+        let refreshed = recv_until_indexed(&rx);
+        assert_eq!(
+            refreshed.last().unwrap().progress,
+            SemanticProgress::Complete
+        );
+    }
+
+    /// Fork: a cache from before the limit, or from a version that protected
+    /// nothing, gets its protection written although nothing is embedded.
+    #[test]
+    fn an_index_that_is_complete_still_saves_what_it_protects() {
+        let root = tempfile::tempdir().unwrap();
+        let history = || (0..10).map(aged).collect::<Vec<_>>();
+        start(root.path(), history(), None);
+        let path = HistoryEnv::sandbox(root.path())
+            .embedding_cache_file()
+            .unwrap();
+        let protected = || {
+            let entries = cache_of(root.path()).entries;
+            entries.values().filter(|entry| entry.protected).count()
+        };
+        assert_eq!(protected(), SMALL.corpus);
+        let mut old = cache_of(root.path());
+        old.protect(Arc::default());
+        crate::semantic::cache::write_embedding_cache(&path, &old);
+        assert_eq!(protected(), 0);
+        assert!(start(root.path(), history(), None).0.is_empty());
+        assert_eq!(protected(), SMALL.corpus);
+        // Written once, not at every start.
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        start(root.path(), history(), None);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            written
+        );
     }
 
     /// Fork: a failed model is reported once, and the next `Index` tries
@@ -2110,6 +2349,9 @@ mod tests {
             SemanticSearchMessage::IndexingFailed { error } => {
                 panic!("unexpected indexing failure: {error}");
             }
+            SemanticSearchMessage::Coverage { uncovered } => {
+                panic!("unexpected uncovered conversations: {uncovered}");
+            }
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -2237,6 +2479,9 @@ mod tests {
             SemanticSearchMessage::IndexingFailed { error } => {
                 panic!("unexpected indexing failure: {error}");
             }
+            SemanticSearchMessage::Coverage { uncovered } => {
+                panic!("unexpected uncovered conversations: {uncovered}");
+            }
         }
     }
 
@@ -2316,11 +2561,21 @@ mod tests {
             &cancellation,
         );
 
-        let full_corpus = worker.full_corpus_candidates();
+        let mut cache = crate::semantic::cache::empty_embedding_cache(Default::default());
+        let mut saver = CacheSaver {
+            path: None,
+            unsaved: false,
+        };
+        let outbox = Outbox {
+            tx: mpsc::channel().0,
+            waker: None,
+        };
+        worker.cover(&mut cache, &mut saver, &outbox);
         let candidates = worker.semantic_candidates();
 
         // The dialogues, then the overviews.
-        let sources: Vec<_> = full_corpus
+        let sources: Vec<_> = worker
+            .candidates
             .iter()
             .map(|candidate| (candidate.index, candidate.source))
             .collect();
@@ -2423,6 +2678,7 @@ mod tests {
                 }
                 SemanticSearchMessage::Indexing(step) => indexing.push(step),
                 SemanticSearchMessage::Idle { .. } => panic!("idle before the answer"),
+                SemanticSearchMessage::Coverage { uncovered } => panic!("{uncovered} left out"),
                 SemanticSearchMessage::IndexingFailed { error } => panic!("{error}"),
                 SemanticSearchMessage::Complete(response) => break response,
             }
@@ -2614,6 +2870,7 @@ mod tests {
                 SemanticSearchMessage::Progress { .. }
                 | SemanticSearchMessage::Indexing(_)
                 | SemanticSearchMessage::IndexingFailed { .. }
+                | SemanticSearchMessage::Coverage { .. }
                 | SemanticSearchMessage::Idle { .. } => {
                     continue;
                 }

@@ -19,6 +19,10 @@
 //! `Downloading search model… 45%`, and so does a short note when background
 //! indexing failed (`indexing`).
 //!
+//! In semantic mode, while the index leaves out the oldest conversations
+//! (core's `Browser::semantic_uncovered`), an info icon with a tooltip
+//! follows the count.
+//!
 //! The hint chips are only shown while the list has focus and no activity is
 //! displayed. While the initial load runs (AD6) the rename and delete chips
 //! are dimmed, and open, resume and fork until the rows are listed newest
@@ -35,7 +39,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -66,6 +70,8 @@ const CHAR_REM: f32 = 0.35;
 const CHIP_CHROME_REM: f32 = 1.2;
 /// Gap between chips (rem).
 const CHIP_GAP_REM: f32 = 0.75;
+/// The icon about conversations the semantic index leaves out, and its gap (rem).
+const UNCOVERED_ICON_REM: f32 = 1.25;
 /// Horizontal padding of the footer (rem).
 const FOOTER_PADDING_REM: f32 = 1.5;
 
@@ -179,6 +185,9 @@ impl FooterChip {
 pub struct FooterModel {
     /// `12/340`, `sem 12/340`, `Loading… 57`
     pub count: String,
+    /// The tooltip of the icon beside the count: semantic search leaves out
+    /// the oldest conversations.
+    pub uncovered: Option<String>,
     /// `Refreshing conversations…`
     pub refreshing: bool,
     /// `sem preparing embeddings` / `sem embedding 40%  12/30 chunks` /
@@ -279,6 +288,7 @@ impl ListPane {
             .map(|progress| progress.done as f32 * 100.0 / progress.total as f32);
         let mut model = FooterModel {
             count: crate::notify::gui_text(&self.browser.search_status_text()),
+            uncovered: self.uncovered_text(),
             refreshing: self.is_refreshing(),
             index_note: self.index_note().filter(|_| activity.is_none()).cloned(),
             semantic_activity: activity,
@@ -289,7 +299,12 @@ impl ListPane {
         };
         if !model.has_activity() && self.contains_focus(window, cx) {
             let specs = self.chip_specs(cx);
-            let fit = fit_chips(&specs, &model.count, pane_rem);
+            let icon_rem = if model.uncovered.is_some() {
+                UNCOVERED_ICON_REM
+            } else {
+                0.0
+            };
+            let fit = fit_chips(&specs, &model.count, pane_rem - icon_rem);
             model.chips = specs
                 .into_iter()
                 .zip(fit.keep)
@@ -315,6 +330,21 @@ impl ListPane {
                 .collect();
         }
         model
+    }
+
+    /// What semantic mode says about the conversations the index leaves out.
+    pub(super) fn uncovered_text(&self) -> Option<String> {
+        let uncovered = match self.browser.semantic_uncovered() {
+            0 => return None,
+            1 => "the oldest conversation".to_string(),
+            count => format!(
+                "the {} oldest conversations",
+                claude_history_core::display_format::group_digits(count)
+            ),
+        };
+        Some(format!(
+            "The semantic index is full: {uncovered} can only be found in Lexical mode"
+        ))
     }
 
     fn chip_specs(&self, cx: &App) -> Vec<ChipSpec> {
@@ -675,6 +705,17 @@ pub fn render_footer(list: &ListPane, window: &Window, cx: &App) -> impl IntoEle
                 .gap_2()
                 .items_center()
                 .child(div().text_color(muted).child(model.count.clone()))
+                .when_some(model.uncovered.clone(), |this, text| {
+                    this.child(
+                        div()
+                            .id("footer-uncovered")
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Info).xsmall())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(text.clone()).build(window, cx)
+                            }),
+                    )
+                })
                 .child(activity),
         )
         .when(!chips.is_empty(), |bar| {

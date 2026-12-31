@@ -553,6 +553,46 @@ fn conversations_are_indexed_in_lexical_mode(cx: &mut TestAppContext) {
     assert!(!shared.is_loaded(), "the model is let go");
 }
 
+/// A history larger than the index: Semantic mode says so beside the count and
+/// where a search finds nothing, Lexical mode does not; indexing ends.
+#[gpui_kit::test]
+fn a_full_index_is_mentioned_in_semantic_mode(cx: &mut TestAppContext) {
+    let mut world = semantic_world(1_012);
+    world.env.semantic_limits.corpus = 20;
+    ListFixture::init_app(cx, &world, &[]);
+    automatic(cx);
+    let control = install_fake_embedder(cx);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    wait_indexed(&f, cx);
+    let embedded = control.passages.load(Ordering::SeqCst);
+    assert!((1..=20).contains(&embedded), "{embedded}");
+    assert_eq!(footer(&f, cx).uncovered, None);
+
+    to_semantic(&f, cx);
+    f.wait_until(cx, "the index in Semantic mode", |list, _| {
+        list.browser().semantic_uncovered() > 0 && !list.browser().semantic_worker_busy()
+    });
+    let uncovered = f.read(cx, |list, _| list.browser().semantic_uncovered());
+    let model = footer(&f, cx);
+    let text = format!(
+        "The semantic index is full: the 1,00{} oldest conversations can only be found in Lexical mode",
+        uncovered - 1_000
+    );
+    assert_eq!(model.uncovered.as_deref(), Some(text.as_str()));
+    assert!(
+        !model.has_activity() && !model.chips.is_empty(),
+        "{model:?}"
+    );
+
+    f.type_text(cx, "synthetic \"no such text\"");
+    f.wait_idle(cx);
+    let state = f.read(cx, |list, cx| list.empty_state(cx)).unwrap();
+    assert_eq!(state.title, "No matching conversations");
+    assert_eq!(state.description, Some(format!("{text}.")));
+    assert_eq!(state.actions[0], StateAction::SwitchToLexical);
+    assert_eq!(control.passages.load(Ordering::SeqCst), embedded);
+}
+
 /// The setting: off, nothing is embedded or loaded until a semantic search;
 /// switched on, indexing starts at once.
 #[gpui_kit::test]

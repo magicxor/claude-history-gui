@@ -847,22 +847,46 @@ pub fn warnings_summary(warnings: &[AgentWarning]) -> Option<(String, Vec<String
     Some((format!("{total} {noun}: {}", counts.join(", ")), details))
 }
 
-/// The uncached-passages banner (D-006) of a response, if any.
-/// `background`: the list embeds them without being asked.
-pub fn uncached_banner(notices: &[AgentNotice], background: bool) -> Option<String> {
+/// Says that the semantic index leaves out the oldest conversations.
+pub const BEYOND_INDEX_TEXT: &str =
+    "The oldest conversations are not searched by meaning: the semantic index is full.";
+
+/// The uncached-passages banner (D-006).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UncachedBanner {
+    pub text: String,
+    /// Whether Generate semantic cache would add passages.
+    pub can_generate: bool,
+}
+
+/// The banner of a response, if any. `background`: the list embeds what the
+/// index covers without being asked.
+pub fn uncached_banner(notices: &[AgentNotice], background: bool) -> Option<UncachedBanner> {
     notices.iter().rev().find_map(|notice| match notice {
         AgentNotice::UncachedPassages {
             count,
+            beyond_index,
             bounded_top_up: false,
-        } if background => Some(format!(
-            "{count} passage(s) are not indexed yet; they are being indexed in the background."
-        )),
-        AgentNotice::UncachedPassages {
-            count,
-            bounded_top_up: false,
-        } => Some(format!(
-            "{count} passage(s) are not cached. Generate the semantic cache to include them."
-        )),
+        } => {
+            let waiting = count.saturating_sub(*beyond_index);
+            let waiting_text = (waiting > 0).then(|| {
+                if background {
+                    format!(
+                        "{waiting} passage(s) are not indexed yet; they are being indexed in the background."
+                    )
+                } else {
+                    format!(
+                        "{waiting} passage(s) are not cached. Generate the semantic cache to include them."
+                    )
+                }
+            });
+            let beyond_text = (*beyond_index > 0).then(|| BEYOND_INDEX_TEXT.to_string());
+            let texts: Vec<String> = waiting_text.into_iter().chain(beyond_text).collect();
+            (!texts.is_empty()).then(|| UncachedBanner {
+                text: texts.join(" "),
+                can_generate: waiting > 0,
+            })
+        }
         // Within in the panel has no limit; only the CLI reports this.
         AgentNotice::UncachedPassages {
             bounded_top_up: true,
@@ -1087,7 +1111,7 @@ pub struct ResultsView {
     error: Option<ErrorModel>,
     warnings: Option<(String, Vec<String>)>,
     warnings_open: bool,
-    uncached: Option<String>,
+    uncached: Option<UncachedBanner>,
     selectables: Vec<Selectable>,
     selected: Option<usize>,
     expanded: HashSet<usize>,
@@ -1222,7 +1246,7 @@ impl ResultsView {
     }
 
     pub fn uncached_text(&self) -> Option<&str> {
-        self.uncached.as_deref()
+        self.uncached.as_ref().map(|banner| banner.text.as_str())
     }
 
     pub fn text_view(&self) -> &AgentTextView {
@@ -2089,7 +2113,7 @@ impl Render for ResultsView {
             }
             column = column.child(block);
         }
-        if let Some(text) = &self.uncached {
+        if let Some(banner) = &self.uncached {
             column = column.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-uncached")))
@@ -2102,14 +2126,16 @@ impl Render for ResultsView {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(IconName::Info).xsmall())
-                    .child(div().flex_1().child(text.clone()))
-                    .child(
-                        Button::new(SharedString::from(format!("{id}-generate")))
-                            .label("Generate semantic cache…")
-                            .xsmall()
-                            .outline()
-                            .on_click(|_, window, cx| request_generate_cache(window, cx)),
-                    ),
+                    .child(div().flex_1().child(banner.text.clone()))
+                    .when(banner.can_generate, |this| {
+                        this.child(
+                            Button::new(SharedString::from(format!("{id}-generate")))
+                                .label("Generate semantic cache…")
+                                .xsmall()
+                                .outline()
+                                .on_click(|_, window, cx| request_generate_cache(window, cx)),
+                        )
+                    }),
             );
         }
         if let Some(error) = &self.error {

@@ -133,6 +133,10 @@ pub enum AgentNotice {
     /// Passages that are still not embedded after the request.
     UncachedPassages {
         count: usize,
+        /// Of `count`, those of conversations that the semantic index leaves
+        /// out ([`semantic::coverage`]), which nothing will embed. Counted
+        /// only for [`AgentService::with_index_coverage`].
+        beyond_index: usize,
         /// `false` for global search (no new embeddings are computed),
         /// `true` for `within` (a bounded top-up ran).
         bounded_top_up: bool,
@@ -148,6 +152,7 @@ impl fmt::Display for AgentNotice {
             AgentNotice::UncachedPassages {
                 count,
                 bounded_top_up: false,
+                ..
             } => write!(
                 f,
                 "Semantic search: {count} passage(s) are not cached; run claude-history --generate-semantic-cache"
@@ -155,6 +160,7 @@ impl fmt::Display for AgentNotice {
             AgentNotice::UncachedPassages {
                 count,
                 bounded_top_up: true,
+                ..
             } => write!(
                 f,
                 "Semantic search: {count} passage(s) remain uncached after the bounded top-up; rerun this search to cache more"
@@ -173,6 +179,7 @@ pub struct AgentService {
     config: ConfigFile,
     embedder_factory: Option<EmbedderFactory>,
     letter_case: LetterCase,
+    index_coverage: bool,
     notices: RefCell<Vec<AgentNotice>>,
     notice_sink: RefCell<Option<NoticeSink>>,
     transcripts: RefCell<
@@ -281,6 +288,68 @@ impl AgentService {
     pub fn with_letter_case(mut self, letter_case: LetterCase) -> Self {
         self.letter_case = letter_case;
         self
+    }
+
+    /// Tell uncached passages that are only not embedded yet from those the
+    /// semantic index leaves out ([`AgentNotice::UncachedPassages`]). When a
+    /// search of a part of the history misses any, that reads all of it.
+    pub fn with_index_coverage(mut self) -> Self {
+        self.index_coverage = true;
+        self
+    }
+
+    /// How many of the `missing` distinct passages of `candidates` that are
+    /// not in `cache` the semantic index leaves out.
+    fn count_beyond_index(
+        &self,
+        candidates: &[semantic::index::SemanticIndexCandidate],
+        missing: usize,
+        cache: &semantic::types::EmbeddingCache,
+        whole_history: Option<&[history::Conversation]>,
+    ) -> Result<usize> {
+        let limit = self.env.semantic_limits.corpus;
+        let coverage = match whole_history {
+            Some(history) => semantic::coverage::Coverage::of(history, limit),
+            // Which are covered depends on those the search left out too (a
+            // time range, an excluded project).
+            None => {
+                let cancellation = self.semantic_cancellation();
+                let history = crate::store::load_conversations_cancellable(
+                    &self.env,
+                    false,
+                    None,
+                    crate::store::Contents::Full,
+                    &|| cancellation.is_cancelled(),
+                );
+                self.check_cancelled()?;
+                let Ok(history) = history else {
+                    return Ok(0);
+                };
+                semantic::coverage::Coverage::of(&history, limit)
+            }
+        };
+        if coverage.uncovered == 0 {
+            return Ok(0);
+        }
+        if (coverage.keys.iter()).all(|key| cache.entries.contains_key(key)) {
+            return Ok(missing);
+        }
+        let chunks = semantic::chunk::build_chunks_with_sources(
+            candidates.iter().map(|candidate| {
+                (
+                    candidate.index,
+                    candidate.source,
+                    candidate.conversation.as_ref(),
+                )
+            }),
+            Default::default(),
+        );
+        Ok(chunks
+            .iter()
+            .map(|chunk| semantic::cache::embedding_cache_key(&chunk.text))
+            .filter(|key| !cache.entries.contains_key(key) && !coverage.keys.contains(key))
+            .collect::<std::collections::HashSet<_>>()
+            .len())
     }
 
     fn parse_query(&self, query: &str) -> ParsedQuery {
@@ -515,6 +584,9 @@ impl AgentService {
         let time = args.time.resolve()?;
         self.check_cancelled()?;
         let excluded_paths = std::sync::Mutex::new(std::collections::HashSet::new());
+        // Whether conversations with dialogue are left out (those hidden by
+        // default have none that is embedded).
+        let partial = std::sync::atomic::AtomicBool::new(false);
         // Fork: the load may wait for the GUI list's reconcile pass, so a
         // cancel (K7) also ends that wait.
         let cancellation = self.semantic_cancellation();
@@ -525,6 +597,7 @@ impl AgentService {
             crate::store::Contents::Full,
             &|| cancellation.is_cancelled(),
             &|conversation| {
+                let hidden = conversation.provenance.hidden_by_default();
                 if history::path::cwd_is_excluded(conversation.cwd.as_deref(), &exclude_paths)
                     || conversation.project_name.as_deref().is_some_and(|name| {
                         history::path::project_is_excluded(name, &tui_excluded_projects)
@@ -534,17 +607,20 @@ impl AgentService {
                         .lock()
                         .unwrap()
                         .insert(conversation.path.clone());
+                    partial.fetch_or(!hidden, std::sync::atomic::Ordering::Relaxed);
                     return false;
                 }
-                (args.all_kinds || !conversation.provenance.hidden_by_default())
-                    && !project_is_excluded(&conversation.path, &agent_config.exclude_projects)
-                    && time.matches(conversation.timestamp)
+                let kept = !project_is_excluded(&conversation.path, &agent_config.exclude_projects)
+                    && time.matches(conversation.timestamp);
+                partial.fetch_or(!kept && !hidden, std::sync::atomic::Ordering::Relaxed);
+                kept && (args.all_kinds || !hidden)
             },
         );
         self.check_cancelled()?;
         let mut conversations = loaded?;
         let excluded_paths = excluded_paths.into_inner().unwrap();
         conversations.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
+        let whole_history = (!partial.into_inner()).then_some(conversations.as_slice());
         let scope = configured_scope(args, &agent_config);
         // Upstream derived the local scope from the process cwd; core uses
         // the environment's workspace (W1: encoded from the non-canonical
@@ -674,8 +750,14 @@ impl AgentService {
                 ))
             }
             SearchMode::Semantic => {
-                let (mut output, mut warnings) =
-                    run_agent_semantic_search(self, &request, &conversations, &keys, &scoped)?;
+                let (mut output, mut warnings) = run_agent_semantic_search(
+                    self,
+                    &request,
+                    &conversations,
+                    whole_history,
+                    &keys,
+                    &scoped,
+                )?;
                 self.check_cancelled()?;
                 apply_configured_render_policy(&mut output, &agent_config);
                 warnings.splice(0..0, base_warnings);
@@ -716,7 +798,7 @@ impl AgentService {
                 )?;
                 self.check_cancelled()?;
                 let inputs = agent_inputs_for_indices(&conversations, &keys, &scoped)?;
-                match run_agent_semantic_hits(self, &args.query, &inputs) {
+                match run_agent_semantic_hits(self, &args.query, &inputs, whole_history) {
                     Ok((semantic, semantic_warnings)) => {
                         warnings.borrow_mut().extend(semantic_warnings);
                         let mut output = agent::search::run_global_hybrid_search(
@@ -833,6 +915,7 @@ impl AgentService {
                 &request.query,
                 &candidates,
                 semantic::types::MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS,
+                None,
             ),
             Some(partial) => {
                 index_agent_candidates(self, &request.query, &candidates, &mut |hits| {
@@ -1279,11 +1362,13 @@ fn run_agent_semantic_search(
     service: &AgentService,
     request: &agent::search::AgentSearchRequest,
     conversations: &[history::Conversation],
+    whole_history: Option<&[history::Conversation]>,
     keys: &[agent::refs::AgentConversationKey],
     indices: &[usize],
 ) -> Result<(agent::search::AgentSearchOutput, Vec<AgentWarning>)> {
     let inputs = agent_inputs_for_indices(conversations, keys, indices)?;
-    let (semantic, warnings) = run_agent_semantic_hits(service, &request.query, &inputs)?;
+    let (semantic, warnings) =
+        run_agent_semantic_hits(service, &request.query, &inputs, whole_history)?;
     let mut output = agent::search::run_global_semantic_search(request, &inputs, &semantic);
     attach_input_transcript_metadata(service, &mut output, &inputs);
     Ok((output, warnings))
@@ -1310,10 +1395,12 @@ fn attach_input_transcript_metadata(
     }
 }
 
+/// `whole_history`: every conversation, if the search loaded them all.
 fn run_agent_semantic_hits(
     service: &AgentService,
     query: &str,
     inputs: &[agent::search::AgentConversationInput<'_>],
+    whole_history: Option<&[history::Conversation]>,
 ) -> Result<(Vec<semantic::types::SemanticHit>, Vec<AgentWarning>)> {
     let mut candidates = Vec::with_capacity(inputs.len().saturating_mul(2));
     for input in inputs {
@@ -1342,6 +1429,7 @@ fn run_agent_semantic_hits(
         query,
         &candidates,
         semantic::types::MAX_GLOBAL_INTERACTIVE_PASSAGE_EMBEDDINGS,
+        whole_history,
     )
     .map(|hits| (hits, Vec::new()))
 }
@@ -1420,6 +1508,7 @@ fn run_agent_semantic_hits_for_candidates(
     query: &str,
     candidates: &[semantic::index::SemanticIndexCandidate],
     max_new_embeddings: usize,
+    whole_history: Option<&[history::Conversation]>,
 ) -> Result<Vec<semantic::types::SemanticHit>> {
     let parsed = service.parse_query(query);
     let request = semantic::index::SemanticIndexRequest {
@@ -1433,7 +1522,7 @@ fn run_agent_semantic_hits_for_candidates(
     };
     service.check_cancelled()?;
     let cache_path = service.env.embedding_cache_file();
-    let mut state = semantic::index::SemanticIndexState::load(cache_path.as_deref());
+    let mut state = semantic::index::SemanticIndexState::of_env(&service.env);
     let mut embedder = service.create_embedder().map_err(|error| {
         AgentError::semantic_unavailable(format!("failed to initialize semantic search: {error}"))
     })?;
@@ -1455,8 +1544,15 @@ fn run_agent_semantic_hits_for_candidates(
             }
         })?;
     if response.missing_chunk_count > 0 {
+        let beyond_index = if service.index_coverage && max_new_embeddings == 0 {
+            let missing = response.missing_chunk_count;
+            service.count_beyond_index(candidates, missing, &state.cache, whole_history)?
+        } else {
+            0
+        };
         service.notify(AgentNotice::UncachedPassages {
             count: response.missing_chunk_count,
+            beyond_index,
             bounded_top_up: max_new_embeddings != 0,
         });
     }
@@ -1817,7 +1913,7 @@ fn index_agent_candidates(
     };
     service.check_cancelled()?;
     let cache_path = service.env.embedding_cache_file();
-    let mut state = semantic::index::SemanticIndexState::load(cache_path.as_deref());
+    let mut state = semantic::index::SemanticIndexState::of_env(&service.env);
     let mut embedder = service.create_embedder().map_err(|error| {
         AgentError::semantic_unavailable(format!("failed to initialize semantic search: {error}"))
     })?;
@@ -3121,6 +3217,178 @@ mode = "hybrid"
         assert_eq!(cache.entries.len(), LONG_PASSAGES + 2);
     }
 
+    /// Fork: the list's indexing over several starts, with searches within a
+    /// long conversation in between that need more room than the index leaves
+    /// them. Those end, and evict nothing of the index.
+    #[test]
+    fn within_searches_do_not_make_the_list_index_again() {
+        use crate::browser::{BackgroundIndexing, Browser, BrowserOptions, ListSearchMode};
+        use crate::semantic::test_fixtures::SemanticConversationFixture;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        const ROOM: usize = LONG_PASSAGES - 9;
+        const COVERED: usize = 10;
+        let (_home, mut env) = long_sandbox();
+        env.semantic_limits = semantic::types::CacheLimits {
+            entries: 2 * COVERED + ROOM,
+            corpus: 2 * COVERED + 1,
+        };
+        // A passage of dialogue and an overview each, newest first.
+        let history = |from: i64| -> Vec<history::Conversation> {
+            (from..15)
+                .map(|age| {
+                    let path = format!("/projects/-p/{age}.jsonl");
+                    let turns = [format!("dialogue {age}")];
+                    let mut conversation = SemanticConversationFixture::new(path, turns).build();
+                    conversation.timestamp = chrono::Local::now() - chrono::Duration::hours(age);
+                    conversation.semantic_route_text = format!("overview {age}").into();
+                    conversation
+                })
+                .collect()
+        };
+        struct Counting(Arc<AtomicUsize>);
+        impl SemanticEmbedder for Counting {
+            fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>> {
+                self.0.fetch_add(passages.len(), Ordering::SeqCst);
+                Ok(passages.iter().map(|_| vec![1.0, 0.1]).collect())
+            }
+            fn embed_query(&mut self, _: &str) -> Result<Option<Vec<f32>>> {
+                Ok(Some(vec![1.0, 0.1]))
+            }
+        }
+        // The passages one start embeds: background indexing, then a search
+        // in Semantic mode.
+        let start = |from: i64| {
+            let embedded = Arc::new(AtomicUsize::new(0));
+            let counter = embedded.clone();
+            let mut app = Browser::new(
+                history(from),
+                BrowserOptions::new(Arc::new(env.clone()))
+                    .with_embedder_factory(Arc::new(move || {
+                        Ok(Box::new(Counting(counter.clone())) as Box<dyn SemanticEmbedder>)
+                    }))
+                    .with_background_indexing(BackgroundIndexing::Always),
+            );
+            let poll = |app: &mut Browser, done: &dyn Fn(&Browser) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !done(app) {
+                    assert!(Instant::now() < deadline, "timed out");
+                    app.poll();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            poll(&mut app, &Browser::is_background_index_complete);
+            assert_eq!(app.semantic_uncovered(), 0, "said in Semantic mode only");
+            app.set_list_search_mode(ListSearchMode::Semantic);
+            app.set_query("dialogue");
+            poll(&mut app, &|app| {
+                !app.has_search_work_in_flight() && !app.semantic_worker_busy()
+            });
+            assert_eq!(app.filtered().len(), COVERED);
+            assert_eq!(app.semantic_uncovered(), history(from).len() - COVERED);
+            assert_eq!(app.semantic_activity_status_text(), None);
+            // Waits for the worker's last write.
+            app.suspend_semantic().join();
+            embedded.load(Ordering::SeqCst)
+        };
+        let within = || {
+            let embedder = TopicEmbedder::default();
+            let response = AgentService::new(env.clone(), ConfigFile::default())
+                .with_embedder_factory(embedder.factory())
+                .respond_within_indexing(long_within(false), &mut |_| {});
+            assert_eq!(within_hits(&response)[0], 90);
+            embedder.passages.get()
+        };
+
+        assert_eq!(start(1), 2 * COVERED);
+        assert_eq!(start(1), 0);
+        assert_eq!(within(), LONG_PASSAGES, "more than there is room for");
+        assert_eq!(start(1), 0);
+        // Only what found no room is embedded again.
+        assert_eq!(within(), LONG_PASSAGES - ROOM);
+        assert_eq!(start(1), 0);
+        assert_eq!(start(0), 2, "a new conversation");
+        assert_eq!(start(0), 0);
+        let cache = semantic::index::SemanticIndexState::of_env(&env).cache;
+        assert_eq!(cache.entries.len(), env.semantic_limits.entries);
+    }
+
+    /// Fork: a search tells the passages that wait for indexing from those
+    /// the index leaves out, also when a time range hides the conversations
+    /// that fill it. The CLI's text does not change.
+    #[test]
+    fn uncached_passages_beyond_the_index_are_counted_apart() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".claude/projects/-tmp-p");
+        std::fs::create_dir_all(&project).unwrap();
+        for day in 1..=4 {
+            let line = serde_json::json!({
+                "type": "user",
+                "timestamp": format!("2024-01-0{day}T12:00:00Z"),
+                "message": {"role": "user", "content": format!("volcano notes of day {day}")},
+            });
+            let name = format!("{day}{}.jsonl", &SEMANTIC_UUID[1..]);
+            let path = project.join(name);
+            std::fs::write(&path, line.to_string()).unwrap();
+            let modified = std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_704_110_400 + 86_400 * (day - 1));
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        let mut env = HistoryEnv::sandbox(home.path());
+        let notice = |env: &HistoryEnv, coverage: bool, before: Option<&str>| {
+            let embedder = TopicEmbedder::default();
+            let mut service = AgentService::new(env.clone(), ConfigFile::default())
+                .with_embedder_factory(embedder.factory());
+            if coverage {
+                service = service.with_index_coverage();
+            }
+            let mut args = AgentSearchArgs::new("volcano");
+            args.search_mode.semantic = true;
+            args.time.before = before.map(|before| before.parse().unwrap());
+            let response = service.respond(AgentRequest::Search(args));
+            assert_eq!(embedder.passages.get(), 0);
+            let notice = response.notices.iter().find_map(|notice| match notice {
+                AgentNotice::UncachedPassages {
+                    count,
+                    beyond_index,
+                    ..
+                } => Some((*count, *beyond_index)),
+                _ => None,
+            });
+            (notice.unwrap(), response.stderr)
+        };
+        let ((count, beyond), text) = notice(&env, true, None);
+        assert_eq!((count % 4, beyond), (0, 0), "everything fits");
+        let each = count / 4;
+        env.semantic_limits.corpus = 2 * each;
+        assert_eq!(notice(&env, true, None), ((count, 2 * each), text.clone()));
+        assert_eq!(notice(&env, false, None), ((count, 0), text));
+        let old = notice(&env, true, Some("2024-01-02")).0;
+        assert_eq!(old, (2 * each, 2 * each));
+
+        // Once the index is complete, only those are left.
+        let history =
+            crate::maintenance::load_sorted_conversations(&env, false, None, &Default::default())
+                .unwrap();
+        crate::semantic_ops::generate_semantic_cache(
+            &env,
+            &history,
+            None,
+            &Default::default(),
+            &mut || Ok(Box::new(TopicEmbedder::default())),
+            &mut |_| {},
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(notice(&env, true, None).0, (2 * each, 2 * each));
+    }
+
     #[test]
     fn d017_agent_exclude_projects_narrows_search_but_not_read_or_outline() {
         // `[agent] exclude_projects` holds encoded project directory names
@@ -3330,6 +3598,7 @@ mode = "hybrid"
         assert_eq!(
             AgentNotice::UncachedPassages {
                 count: 3,
+                beyond_index: 1,
                 bounded_top_up: false
             }
             .to_string(),
@@ -3338,6 +3607,7 @@ mode = "hybrid"
         assert_eq!(
             AgentNotice::UncachedPassages {
                 count: 2,
+                beyond_index: 0,
                 bounded_top_up: true
             }
             .to_string(),

@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod chunk;
+pub mod coverage;
 pub mod embed;
 pub mod evidence;
 pub mod fastembed;

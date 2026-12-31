@@ -104,6 +104,8 @@ pub(super) struct SemanticSearchState {
     /// Progress of embedding the conversations the worker has no
     /// embeddings for, while it does.
     pub(super) indexing: Option<SemanticIndexing>,
+    /// The conversations the index leaves out, as the worker reported last.
+    pub(super) uncovered: usize,
     /// Generation of the newest search sent to the worker until the worker
     /// reports it has nothing left to do for it (upstream 4e9b8f6).
     pub(super) busy_generation: Option<u64>,
@@ -1082,6 +1084,7 @@ impl Browser {
         // The replaced worker's indexing reports no longer arrive, nor does
         // its Idle.
         self.semantic_search.indexing = None;
+        self.semantic_search.uncovered = 0;
         self.semantic_search.busy_generation = None;
     }
 
@@ -1190,8 +1193,19 @@ impl Browser {
         self.index_in_background();
     }
 
-    /// Whether every conversation of the list's corpus is embedded, as far
-    /// as background indexing has checked.
+    /// How many of the oldest conversations semantic search leaves out
+    /// because the index is full ([`crate::semantic::coverage`]): 0 in
+    /// lexical mode, and until the semantic worker has looked at the corpus.
+    pub fn semantic_uncovered(&self) -> usize {
+        if self.list_search_mode == ListSearchMode::Semantic {
+            self.semantic_search.uncovered
+        } else {
+            0
+        }
+    }
+
+    /// Whether every conversation of the list's corpus that the index covers
+    /// is embedded, as far as background indexing has checked.
     pub fn is_background_index_complete(&self) -> bool {
         self.semantic_search.background.done == Some(self.corpus_id())
     }
@@ -1683,6 +1697,10 @@ impl Browser {
                                 applied = true;
                             }
                         }
+                    }
+                    SemanticSearchMessage::Coverage { uncovered } => {
+                        self.semantic_search.uncovered = uncovered;
+                        applied = true;
                     }
                     SemanticSearchMessage::IndexingFailed { error } => {
                         if self.semantic_search.policy == BackgroundIndexing::Always {

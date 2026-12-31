@@ -266,7 +266,7 @@ impl Render for GenerateDialog {
             .w_full()
             .gap_3()
             .child(div().text_sm().child(
-                "Embeds every conversation so semantic search and Deep search are fast. The model (~90 MB) is downloaded on first use.",
+                "Embeds your conversations, newest first, so semantic search and Deep search are fast. The model (~90 MB) is downloaded on first use.",
             ))
             .child(scope_control(
                 "generate-scope",

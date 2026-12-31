@@ -71,6 +71,13 @@ impl SemanticIndexState {
         Self::load_with_chunk_config(cache_path, ChunkConfig::default())
     }
 
+    /// The state over the embedding cache of `env`.
+    pub fn of_env(env: &crate::env::HistoryEnv) -> Self {
+        let mut state = Self::load(env.embedding_cache_file().as_deref());
+        state.cache.limits = env.semantic_limits;
+        state
+    }
+
     pub fn load_with_chunk_config(
         cache_path: Option<&std::path::Path>,
         chunk_config: ChunkConfig,

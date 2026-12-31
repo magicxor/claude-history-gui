@@ -612,6 +612,7 @@ fn run_job(inner: &Inner, pending: Pending) {
             // The one difference from the headless subcommand: in the app
             // letter case never matters, and the transcript highlights that.
             .with_letter_case(LetterCase::Ignore)
+            .with_index_coverage()
             .with_notice_sink(Box::new(move |notice| {
                 let _ = progress_sender.try_send(AgentReply::Progress {
                     kind: progress_kind.clone(),

@@ -290,6 +290,11 @@ later; everything else works meanwhile.
 * To turn this off, use Settings > Search > Index in the background (`[gui] background_indexing = false` in
   `gui.toml`). The model is then downloaded, and conversations are embedded, when you first search semantically.
 
+**Very large histories.** The index holds 40,000 passages (a passage is up to 2,400 characters of a conversation). A
+larger history is covered from the newest conversation backwards, and each new conversation displaces the oldest one.
+Semantic mode then shows an icon beside the count that says how many conversations are left out; Lexical mode finds
+them. Another 10,000 passages are kept for the tool output and thinking of conversations you search in the Within tab.
+
 Background embedding only runs while the app is open. To embed everything at once, use Tools > Generate semantic
 cache (or start with `--generate-semantic-cache`, which opens that dialog). Run it again any time; it only embeds
 what is new. After an update that changes the embedding model, the history is re-embedded in the background and the
@@ -301,7 +306,8 @@ deployment whose matching passage also contains `DEPLOYMENT_TOKEN`, in any lette
 returns exact matches, newest first.
 
 **Deep search.** Its semantic and hybrid modes rank what is already embedded and never start embedding themselves,
-so indexing never slows a search down. Run Generate semantic cache first to make sure everything is covered.
+so indexing never slows a search down. Run Generate semantic cache first to make sure that everything the index has
+room for is covered.
 
 **Within one conversation.** Semantic and Hybrid in the Within tab also search thinking, tool calls and results, and
 subagents, which are embedded when you search the conversation: what is found so far shows at once and the results
