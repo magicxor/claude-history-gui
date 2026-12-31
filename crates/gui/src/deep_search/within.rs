@@ -50,7 +50,7 @@ use crate::deep_search::tips;
 use crate::deep_search::worker::{AgentJob, AgentJobKind};
 use crate::globals::{app_state, same_path, update_app_state};
 use crate::keymap::CTX_WORKSPACE;
-use crate::model::AgentTab;
+use crate::model::{AgentTab, HitOrigin};
 use crate::notify;
 use crate::persist::RememberedWithinMode;
 use crate::qa_ext::QaExt as _;
@@ -132,8 +132,14 @@ pub struct WithinTab {
     /// The current position of a live set: `(row, match of the row)`.
     cursor: (usize, usize),
     /// The current match or row was shown in the transcript: the next step
-    /// goes on from it instead of showing it.
+    /// goes on from it instead of showing it, also while another search's hit
+    /// covers it there ([`AgentPanel::is_position_shown`]).
     pub(super) placed: bool,
+    /// The messages of the Semantic or Hybrid hit shown last.
+    opened: Option<(usize, usize)>,
+    /// The search hit whose highlights the viewer shows instead of a live
+    /// search's matches.
+    viewer_hit: Option<HitOrigin>,
     companion: Option<Companion>,
     /// The running semantic search has shown rows.
     pub(super) answered: bool,
@@ -171,6 +177,8 @@ impl WithinTab {
             live: None,
             cursor: (0, 0),
             placed: false,
+            opened: None,
+            viewer_hit: None,
             companion: None,
             answered: false,
             interrupted: None,
@@ -297,6 +305,9 @@ impl AgentPanel {
             within.run.running = None;
         }
         let first = !std::mem::replace(&mut within.answered, true);
+        if first {
+            within.opened = None;
+        }
         let placed = within.placed && !first;
         let kept = within
             .run
@@ -445,7 +456,7 @@ impl AgentPanel {
             (true, false) => (current + count - 1) % count,
         };
         results.update(cx, |results, cx| results.select(next, cx));
-        self.within.placed = true;
+        self.within_hit_opened(cx);
         let reveal = results.read(cx).selected_reveal();
         if let Some(reveal) = reveal {
             let (target, reveal) = reveal.request();
@@ -476,16 +487,48 @@ impl AgentPanel {
     }
 
     /// A row of the results was selected: the position follows it (F3 then
-    /// shows its first match).
+    /// shows its first match, or the hit).
     pub(super) fn within_row_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.within.run.results.read(cx).selected() else {
+        let results = self.within.run.results.read(cx);
+        let Some(row) = results.selected() else {
             return;
         };
-        if self.within.live.is_some() && self.within.cursor.0 != row {
+        if self.within.live.is_none() {
+            let hit = results.selected_hit().map(|hit| hit.focus);
+            self.within.placed = hit.is_some() && hit == self.within.opened;
+            cx.notify();
+        } else if self.within.cursor.0 != row {
             self.within.cursor = (row, 0);
             self.within.placed = false;
             cx.notify();
         }
+    }
+
+    /// The transcript goes to the selected Semantic or Hybrid hit.
+    pub(super) fn within_hit_opened(&mut self, cx: &mut Context<Self>) {
+        let hit = self.within.run.results.read(cx).selected_hit();
+        self.within.opened = hit.map(|hit| hit.focus);
+        self.within.placed = true;
+        cx.notify();
+    }
+
+    /// The viewer shows a search hit of `origin`, or none.
+    pub fn set_viewer_hit(&mut self, origin: Option<HitOrigin>, cx: &mut Context<Self>) {
+        if self.within.viewer_hit != origin {
+            self.within.viewer_hit = origin;
+            cx.notify();
+        }
+    }
+
+    /// Whether the highlights in the transcript are the ones of the current
+    /// position: a live search's while no hit covers them, a Semantic or
+    /// Hybrid hit's while the viewer shows it.
+    fn is_position_shown(&self) -> bool {
+        let shown = match self.within.live {
+            Some(_) => None,
+            None => Some(HitOrigin::Within),
+        };
+        self.within.placed && self.within.viewer_hit == shown
     }
 
     /// A row was opened (a click, Enter): show its first match, or the
@@ -505,8 +548,8 @@ impl AgentPanel {
         self.show_cursor(true, cx);
     }
 
-    /// `3/57` once a match was gone to, else `57 matches` (`20 results` in
-    /// the semantic modes); empty without a search.
+    /// `3/57` while the transcript shows the match gone to, else `57 matches`
+    /// (`20 results` in the semantic modes); empty without a search.
     pub fn match_counter(&self) -> String {
         let counted = |at: Option<usize>, count: usize, one: &str, many: &str| match (at, count) {
             (_, 0) => format!("No {many}"),
@@ -517,7 +560,7 @@ impl AgentPanel {
         match &self.within.live {
             Some(live) => {
                 let (row, nth) = self.within.cursor;
-                let at = self.within.placed.then(|| live.before[row] + nth + 1);
+                let at = self.is_position_shown().then(|| live.before[row] + nth + 1);
                 counted(at, live.total(), "match", "matches")
             }
             None => String::new(),
@@ -525,13 +568,13 @@ impl AgentPanel {
     }
 
     /// [`Self::match_counter`], for agent results as well.
-    fn position_text(&self, cx: &Context<Self>) -> String {
+    pub(super) fn position_text(&self, cx: &App) -> String {
         let results = self.within.run.results.read(cx);
         match results.body() {
             Body::Search(_) => {
                 let count = results.selectable_count();
                 match results.selected() {
-                    Some(row) if self.within.placed => format!("{}/{count}", row + 1),
+                    Some(row) if self.is_position_shown() => format!("{}/{count}", row + 1),
                     _ if count == 1 => "1 result".to_string(),
                     _ => format!("{count} results"),
                 }
@@ -678,7 +721,14 @@ impl AgentPanel {
             Ok(args) => {
                 self.within.run.error = None;
                 self.within.answered = false;
-                self.within.interrupted = None;
+                // The hit shown is of the rows this search replaces, unless a
+                // stopped search goes on.
+                if self.within.interrupted.take().is_none() {
+                    cx.emit(AgentPanelEvent::Find {
+                        request: None,
+                        typed: true,
+                    });
+                }
                 self.within
                     .run
                     .results

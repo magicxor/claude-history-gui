@@ -6,11 +6,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use claude_history_core::browser::ListHit;
 use claude_history_core::display_format::HighlightQuery;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px};
 
 use super::{probe, render, viewer_of};
 use crate::list::rows::{RowContext, build_row_model, literal_mode};
+use crate::model::{HitOrigin, OpenRequest, RevealHit, RevealKind, RevealRequest};
 use crate::test_support::TestWorld;
 use crate::test_support::fixtures_list::{ListFixture, SessionSpec, install_fake_embedder};
 use crate::test_support::fixtures_viewer::wait_viewer_ready;
@@ -350,6 +352,85 @@ fn l109_a_search_within_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext
     });
 }
 
+/// §9.8a: the list's hit covers the counter of a Within search together with
+/// its matches; F3 goes on with the search, and erasing the list's query
+/// brings the matches back but leaves a hit Deep search opened.
+#[gpui_kit::test]
+fn the_lists_hit_covers_the_within_counter(cx: &mut TestAppContext) {
+    let (world, path) = dialogue_world(30);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    let viewer = preview(cx, &f);
+    f.press(cx, "secondary-f");
+    cx.simulate_input(f.handle, "tunnel");
+    // The status bar's counter, the panel's, the hit's query.
+    let state = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        render(cx, f.handle);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            (
+                v.qa_probe("viewer.search.counter", cx).unwrap(),
+                v.agent_panel().read(cx).match_counter(),
+                v.list_hit().map(|hit| hit.query.clone()),
+            )
+        })
+    };
+    let at = |status: &str, panel: &str, hit: Option<&str>| {
+        (status.to_string(), panel.to_string(), hit.map(String::from))
+    };
+    preview(cx, &f);
+    assert_eq!(state(cx), at("1/2", "1/2", None));
+
+    f.press(cx, "secondary-1");
+    f.type_text(cx, "token");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("", "2 matches", Some("token")));
+    f.press(cx, "f3");
+    assert_eq!(state(cx), at("2/2", "2/2", None));
+
+    // The list's hit again, then its query erased.
+    f.press(cx, "secondary-1");
+    f.press(cx, "escape");
+    f.type_text(cx, "rotate");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("", "2 matches", Some("rotate")));
+    f.press(cx, "escape");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("2/2", "2/2", None));
+
+    // A Deep search hit does not go with the list's query.
+    f.type_text(cx, "token");
+    preview(cx, &f);
+    let target = cx.read(|cx| viewer.read(cx).target().cloned()).unwrap();
+    let reveal = RevealRequest {
+        path,
+        full_ref: None,
+        kind: RevealKind::AgentOrdinal {
+            ordinal: 34,
+            hint: Default::default(),
+        },
+        hit: Some(RevealHit {
+            hit: ListHit {
+                query: "restarted".to_string(),
+                evidence: None,
+            },
+            last_ordinal: 34,
+            origin: HitOrigin::DeepSearch,
+        }),
+    };
+    cx.update_window(f.handle, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            let req = OpenRequest::new(target, false).with_reveal(reveal);
+            ws.open_request(req, true, window, cx)
+        })
+    })
+    .unwrap();
+    assert_eq!(state(cx), at("", "2 matches", Some("restarted")));
+    f.press(cx, "escape");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("", "2 matches", Some("restarted")));
+}
+
 /// L-109: a double-click on the row of the conversation shown, within the
 /// debounce of a cleared query, leaves no stale hit (the open is not a
 /// captured action, so nothing flushes the pending hit first).
@@ -470,7 +551,9 @@ fn a_click_on_the_shown_row_brings_its_hit_back(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| viewer.read(cx).list_state().logical_scroll_top().item_ix) > 0);
     assert_hit_in_view(cx, &f, &viewer);
     // Erasing a Deep search query drops only a hit a Deep search opened.
-    viewer.update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+    viewer.update(cx, |viewer, cx| {
+        viewer.drop_hit_of(HitOrigin::DeepSearch, cx)
+    });
     assert!(cx.read(|cx| viewer.read(cx).list_hit().is_some()));
 }
 

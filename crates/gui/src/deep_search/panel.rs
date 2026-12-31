@@ -818,7 +818,7 @@ impl AgentPanel {
             }
             ResultsEvent::Open { target, reveal, .. } => {
                 if self.results_of(AgentTab::Within) == results {
-                    self.within.placed = true;
+                    self.within_hit_opened(cx);
                 }
                 cx.emit(AgentPanelEvent::Reveal {
                     target: target.clone(),
@@ -1034,7 +1034,7 @@ impl AgentPanel {
             "agent.within_sort" => format!("{:?}", self.within.sort).to_lowercase(),
             "agent.within_options" => self.within.options_open.to_string(),
             "agent.query" => self.within.query.read(cx).value().to_string(),
-            "agent.counter" => self.match_counter(),
+            "agent.counter" => self.position_text(cx),
             "agent.within_top_placeholder" => default_placeholder(self.applied.within_top),
             "agent.rows" | "agent.hits" => results.selectable_count().to_string(),
             "agent.status" => results.status_text(),

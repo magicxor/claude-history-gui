@@ -17,7 +17,7 @@ use crate::deep_search::results::{
     SearchRow, UncachedBanner, format_chars, progress_text, range_label, uncached_banner,
     warnings_summary,
 };
-use crate::model::{ContentVisibilityHint, RevealKind};
+use crate::model::{ContentVisibilityHint, HitOrigin, RevealKind};
 use crate::test_support::TestWorld;
 use crate::test_support::fixtures_agent::{agent_corpus, duplicate_uuid_sessions};
 
@@ -350,7 +350,9 @@ fn a_hit_reveals_its_focus_ordinal_in_its_conversation() {
             SearchRow::Group(_) => None,
         })
         .expect("a hit");
-    let spec = hit.reveal(&model.query).expect("its conversation is known");
+    let spec = hit
+        .reveal(&model.query, HitOrigin::DeepSearch)
+        .expect("its conversation is known");
     // The hit travels with the reveal: the query, the row's snippet as the
     // evidence that picks the line (§9.8a).
     let carried = spec.hit.clone().expect("a non-blank query carries its hit");
@@ -360,7 +362,12 @@ fn a_hit_reveals_its_focus_ordinal_in_its_conversation() {
         carried.last_ordinal, hit.focus.1,
         "the anchor stays in the focus"
     );
-    assert!(hit.reveal("  ").unwrap().hit.is_none());
+    assert!(
+        hit.reveal("  ", HitOrigin::DeepSearch)
+            .unwrap()
+            .hit
+            .is_none()
+    );
     let (target, reveal) = spec.request();
     assert_eq!(target.path, corpus.retry);
     assert_eq!(

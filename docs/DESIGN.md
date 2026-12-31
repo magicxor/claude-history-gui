@@ -2463,8 +2463,8 @@ The Lexical and Exact modes of the agent panel's Within tab. They replaced upstr
   (expanding a collapsed output, as `/` did); it never changes the display toggles. If all are hidden it stays, the
   counter reads `<n> matches`, and the first step shows the first one. A search that was not typed (another
   conversation, the panel shown again) does not move the transcript either.
-* Closing the panel ends the highlights and keeps the query; Esc in the transcript clears it after leaving message
-  navigation, before leaving the viewer (V-077).
+* Closing the panel ends the highlights (a Semantic or Hybrid hit's too) and keeps the query; Esc in the transcript
+  clears it after leaving message navigation, before leaving the viewer (V-077), unless a hit covers the search (§9.8a).
 * Targets: UI time ≤ 60 ms per search on a 10k-message transcript, the first one included (`viewer.search_ms`;
   `viewer.search_background_ms` reports the background part).
 
@@ -2496,27 +2496,37 @@ The Lexical and Exact modes of the agent panel's Within tab. They replaced upstr
 * A new hit for the conversation shown (`ListPaneEvent::HitChanged`, debounced like a preview, list focus only) is
   found again in the installed items on a background task, without a rebuild; the viewport moves only when the
   anchor line changed. Rebuilds (t / T / i, width, expansion) find the hit again in the new items and keep the
-  viewport (anchored rebuild). A cleared query (`set_list_hit(None)`) drops the highlights and keeps the viewport.
+  viewport (anchored rebuild). A cleared query (`set_list_hit(None)`) drops the list hit's highlights and keeps the
+  viewport.
 * A hit change previews only the conversation the viewer already shows: with another conversation shown and no preview
   of the selected row pending, the row opens on the next selection change (PD2), not on a query edit. An open from the
-  list (double-click, Enter) for the conversation shown makes the request's hit authoritative, `None` included.
+  list (double-click, Enter) for the conversation shown makes the request's hit authoritative, `None` included (no
+  list hit; a Deep search or Within hit stays).
 * Bringing the hit back (fork): a click on the row already shown (`SelectionChanged { user: true }` with the viewer's
   hit) and an open whose hit equals the shown one place the hit again (`ViewerPane::replace_hit`), wherever the
   viewer was scrolled to.
 * Deep search hits (fork): a hit row's reveal carries `RevealRequest::hit` (`RevealHit { hit: ListHit { query: the
-  search's query, evidence: the row's snippet }, last_ordinal: the end of the hit's focus range }`,
-  `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals the message as before
+  search's query, evidence: the row's snippet }, last_ordinal: the end of the hit's focus range, origin }`,
+  `HitModel::reveal(query, origin)`; a Semantic or Hybrid row of Within reveals the same way); outline and read reveals carry none. The viewer reveals the message as before
   (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and covers a Within search) with
   the entries of the focus range as its scope (to the last record of the last message: `last_entry_for_agent_ordinal`) (`hit_scope`, passed to every `hit::find`: the build worker's and the
   re-find task's), finds it in the background and places it like the list's hit. Only lines of the scope may be the
   anchor, so an earlier message that matches just as well never takes it; matches elsewhere stay highlighted as
   secondary. Without a matching line in the scope the message's top stays in view. Erasing the Deep search query
   (typed away, or ✕, which clears it the same way) emits `DeepSearchEvent::QueryCleared`; the workspace calls
-  `ViewerPane::clear_reveal_hit`, which drops the highlights of a hit a reveal brought (`hit_from_reveal`) and leaves
-  a list hit and the viewport alone.
-* The hit's overlay and the Within search's are never drawn together (one overlay of disjoint matches per segment,
-  §9.4): typing a search, stepping to a match or Ctrl+F with a query still in the Within tab drops the hit; a new hit
-  covers the search until then.
+  `ViewerPane::drop_hit_of(HitOrigin::DeepSearch)`, which leaves another search's hit and the viewport alone.
+* **One search owns the transcript** (fork): the search of the viewer's hit (`HitOrigin::{List, DeepSearch, Within}`,
+  set only by `ViewerPane::put_hit`), or without a hit the Lexical or Exact search of Within. Never two overlays (one
+  overlay of disjoint matches per segment, §9.4), and what tells about matches goes with the highlights:
+  * A new hit covers the Within search, which keeps its results, position and selected row. Meanwhile the status bar has
+    its ordinary hints, the panel's counter has no position (`57 matches`, `20 results`; `put_hit` tells the panel:
+    `AgentPanel::set_viewer_hit`), and Esc in the transcript does not clear the unseen search but leaves.
+  * F3 / Shift+F3 drop the hit and go on from the search's position; a click on a row drops it and shows that row's
+    match; typing a search and Ctrl+F with a query still in the Within tab drop it.
+  * A hit goes when the query of its own search is erased, no other's; the Within matches it covered show again, at
+    their position. A Semantic or Hybrid hit also goes when the panel closes or another search starts.
+  * The panel counts a position in Semantic and Hybrid results (`2/20`) while the viewer shows that hit; a row only
+    selected is shown by the next F3, as in the live modes. The status bar has no counter for them.
 * Hidden tool output is neither searched nor expanded (upstream renders the preview with nothing expanded); an
   unreadable file shows the viewer's `Failed to open` view (upstream's pane: `Cannot preview`).
 
@@ -2583,7 +2593,9 @@ The Lexical and Exact modes of the agent panel's Within tab. They replaced upstr
   items Rename… and Delete… of a Copilot session are disabled too; the Fork button's tooltip is
   `Forking CP sessions is not supported`).
 * Status bar (status.rs): `[i/N]` (mono), `tools·off|sum|cal|trn|all  think·on|off  info·on|off` (`ToolDisplayMode::
-  status_label`; key letter accent, rest muted — clickable), `│`, hints (§8.7, focus-dependent, priority-trimmed).
+  status_label`; key letter accent, rest muted — clickable), `│`, hints (§8.7, focus-dependent, priority-trimmed);
+  while the matches of a Lexical or Exact Within search are highlighted, the search strip with its counter instead (not
+  while a hit covers them, §9.8a).
 
 ---
 

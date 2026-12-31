@@ -50,7 +50,8 @@ use crate::actions::{
 use crate::deep_search::agent_text::{AgentTextView, toggle_bar};
 use crate::deep_search::errors;
 use crate::model::{
-    AgentTab, ContentVisibilityHint, ConversationTarget, RevealHit, RevealKind, RevealRequest,
+    AgentTab, ContentVisibilityHint, ConversationTarget, HitOrigin, RevealHit, RevealKind,
+    RevealRequest,
 };
 use crate::notify;
 use crate::qa_ext::QaExt as _;
@@ -265,14 +266,16 @@ impl HitModel {
     }
 
     /// The reveal of the hit's message, showing the hit of `query` in it
-    /// (the row's snippet picks the line, §9.8a).
-    pub fn reveal(&self, query: &str) -> Option<RevealSpec> {
+    /// (the row's snippet picks the line, §9.8a); `origin`: the search the
+    /// row belongs to.
+    pub fn reveal(&self, query: &str, origin: HitOrigin) -> Option<RevealSpec> {
         let hit = (!query.trim().is_empty()).then(|| RevealHit {
             hit: ListHit {
                 query: query.to_string(),
                 evidence: (!self.preview.trim().is_empty()).then(|| self.preview.clone()),
             },
             last_ordinal: self.focus.1,
+            origin,
         });
         Some(RevealSpec {
             info: self.info.clone()?,
@@ -1682,11 +1685,15 @@ impl ResultsView {
                 let mut hit_index = 0;
                 // The within target line comes before the rows.
                 let offset = usize::from(model.target_line.is_some());
+                let origin = match self.deep {
+                    true => HitOrigin::DeepSearch,
+                    false => HitOrigin::Within,
+                };
                 for (child, row) in model.rows.iter().enumerate() {
                     if let SearchRow::Hit(hit) = row {
                         selectables.push(Selectable {
                             child: child + offset,
-                            reveal: hit.reveal(&model.query),
+                            reveal: hit.reveal(&model.query, origin),
                             hit: Some(hit_index),
                         });
                         hit_index += 1;

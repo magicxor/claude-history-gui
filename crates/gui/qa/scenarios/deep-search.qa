@@ -80,6 +80,34 @@ key ctrl-enter
 expect focus == viewer
 shot deep-hit-opened-light
 
+# A search within it, then the Deep search hit again: the counters go with the highlights, F3 brings
+# the search back and goes on from its position.
+key ctrl-f
+type "remove"
+wait-for viewer.search.running == false 10s
+expect viewer.hit == ""
+expect viewer.search.counter == "1/2"
+expect deep.agent.counter == "1/2"
+shot deep-within-search-light
+key ctrl-2
+key down
+key enter
+wait-for viewer.hit == "stale worktrees" 10s
+expect viewer.search.counter == ""
+expect deep.agent.counter == "2 matches"
+shot deep-hit-over-search-light
+set-theme dark
+shot deep-hit-over-search-dark
+set-theme light
+key f3
+expect viewer.hit == ""
+expect viewer.search.counter == "2/2"
+expect deep.agent.counter == "2/2"
+shot deep-search-goes-on-light
+key ctrl-f
+key escape
+expect viewer.search.counter == ""
+
 # Back to Deep search: Esc clears the query, a query without hits says so.
 key ctrl-2
 expect focus == deep

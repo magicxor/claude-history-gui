@@ -28,7 +28,7 @@ use super::search::{self, FindRequest, Found, IndexSlot, Located, MatchPlace, Ma
 use super::{AfterRebuild, PendingBuild, PendingKind, RevealTarget, ViewerPane, nav};
 use crate::deep_search::panel::{AgentPanel, AgentPanelEvent};
 use crate::globals::same_path;
-use crate::model::{OpenRequest, ViewerMode};
+use crate::model::{HitOrigin, OpenRequest, ViewerMode};
 
 /// Rebuilds one step may take to show its match (switch the view, expand the
 /// output) before it settles for the match's block.
@@ -141,7 +141,7 @@ impl ViewerPane {
         match request {
             Some(request) => {
                 if typed {
-                    self.forget_list_hit();
+                    self.forget_hit(cx);
                 }
                 // The old matches stay highlighted until the new ones are
                 // there.
@@ -161,10 +161,17 @@ impl ViewerPane {
                 });
                 self.run_find(cx);
             }
-            // The query was erased: its semantic hit's highlights go too.
-            None if typed => self.clear_reveal_hit(cx),
-            // The panel was closed: nothing needs the index now.
-            None => self.drop_find_index(),
+            None => {
+                // The query was erased or the panel closed: the highlights of
+                // its Semantic or Hybrid hit go too, no other search's.
+                if typed || !self.agent_panel.read(cx).is_visible() {
+                    self.drop_hit_of(HitOrigin::Within, cx);
+                }
+                // Not searching any more: nothing needs the index now.
+                if !typed {
+                    self.drop_find_index();
+                }
+            }
         }
         self.perf.last_search_ms = started.elapsed().as_secs_f64() * 1000.0;
         cx.notify();
@@ -296,8 +303,8 @@ impl ViewerPane {
 
     /// Make `target` the current match and go to it.
     fn show_match(&mut self, target: MatchRef, cx: &mut Context<Self>) {
-        // The search replaces the list hit's overlay (§9.8a).
-        self.forget_list_hit();
+        // The search replaces the hit's overlay (§9.8a).
+        self.forget_hit(cx);
         let Some(find) = self.find.as_mut() else {
             return;
         };
@@ -410,9 +417,19 @@ impl ViewerPane {
         self.find.as_ref().and_then(FindState::found)
     }
 
+    /// Whether the transcript belongs to the search: it runs and no hit of
+    /// another one covers its matches (§9.8a). The highlights, the counter
+    /// and Esc go by it.
+    pub(super) fn is_find_shown(&self) -> bool {
+        self.find.is_some() && self.list_hit.is_none()
+    }
+
     /// Where the current match is highlighted: `(item, segment, range)`.
     pub fn current_match(&self) -> Option<(usize, usize, std::ops::Range<usize>)> {
-        self.find.as_ref().and_then(FindState::current_place)
+        self.find
+            .as_ref()
+            .filter(|_| self.is_find_shown())
+            .and_then(FindState::current_place)
     }
 
     /// Whether the lazy search index exists (V-102).

@@ -55,7 +55,7 @@ use crate::globals::{
     ActivePane, CorpusBus, CorpusNotice, MainPanes, app_state, same_path, update_app_state,
 };
 use crate::list::{ListPane, ListPaneEvent};
-use crate::model::{ConversationTarget, LeftTab, OpenRequest, PaneFocus, ViewerMode};
+use crate::model::{ConversationTarget, HitOrigin, LeftTab, OpenRequest, PaneFocus, ViewerMode};
 use crate::viewer::{ViewerPane, ViewerPaneEvent};
 use crate::{exit, keymap, menus, persist, theme_tokens};
 
@@ -784,8 +784,9 @@ impl Workspace {
                 agent_tab,
             } => (target, reveal, focus_viewer, agent_tab),
             DeepSearchEvent::QueryCleared => {
-                self.viewer
-                    .update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+                self.viewer.update(cx, |viewer, cx| {
+                    viewer.drop_hit_of(HitOrigin::DeepSearch, cx)
+                });
                 return;
             }
         };

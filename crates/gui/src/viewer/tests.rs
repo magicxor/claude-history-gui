@@ -4487,7 +4487,7 @@ mod gui {
     /// line in view and highlighted, even near the end of a long message.
     #[gpui_kit::test]
     fn a_reveal_with_a_hit_shows_it_deep_in_its_message(cx: &mut TestAppContext) {
-        use crate::model::RevealHit;
+        use crate::model::{HitOrigin, RevealHit};
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let mut lines = long_conversation(30);
@@ -4510,6 +4510,7 @@ mod gui {
                     evidence: Some("the rare needle sits here".to_string()),
                 },
                 last_ordinal: 31,
+                origin: HitOrigin::DeepSearch,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4551,7 +4552,7 @@ mod gui {
     /// cannot tell them apart).
     #[gpui_kit::test]
     fn a_reveal_hit_anchors_in_its_own_message(cx: &mut TestAppContext) {
-        use crate::model::RevealHit;
+        use crate::model::{HitOrigin, RevealHit};
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let mut lines = long_conversation(30);
@@ -4572,6 +4573,7 @@ mod gui {
                     evidence: Some("try the retry".to_string()),
                 },
                 last_ordinal: 33,
+                origin: HitOrigin::DeepSearch,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4604,7 +4606,7 @@ mod gui {
     /// not installed when the open completes.
     #[gpui_kit::test]
     fn an_erased_query_drops_the_hit_of_a_pending_reveal(cx: &mut TestAppContext) {
-        use crate::model::RevealHit;
+        use crate::model::{HitOrigin, RevealHit};
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let (handle, _ws, viewer, _) = open_main_viewer(cx, &world, &long_conversation(3), &[]);
@@ -4624,6 +4626,7 @@ mod gui {
                     evidence: None,
                 },
                 last_ordinal: 31,
+                origin: HitOrigin::DeepSearch,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4634,7 +4637,7 @@ mod gui {
                     window,
                     cx,
                 );
-                viewer.clear_reveal_hit(cx);
+                viewer.drop_hit_of(HitOrigin::DeepSearch, cx);
             })
         })
         .unwrap();

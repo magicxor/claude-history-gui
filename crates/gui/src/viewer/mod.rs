@@ -96,8 +96,8 @@ use crate::deep_search::panel::AgentPanel;
 use crate::globals::{ActivePane, app_state, same_path, update_app_state};
 use crate::keymap::CTX_VIEWER;
 use crate::model::{
-    AgentTab, ConversationTarget, DebugLogTab, HeaderInfo, OpenRequest, PaneFocus, RevealKind,
-    RevealRequest, ViewerMode,
+    AgentTab, ConversationTarget, DebugLogTab, HeaderInfo, HitOrigin, OpenRequest, PaneFocus,
+    RevealHit, RevealKind, RevealRequest, ViewerMode,
 };
 use crate::notify::{self, Toast};
 use crate::qa_ext::QaExt as _;
@@ -357,15 +357,15 @@ pub struct ViewerPane {
     hovered_link: Option<SharedString>,
     reveal: Option<RevealTarget>,
     reveal_y: Rc<Cell<Option<Point<Pixels>>>>,
-    /// The search hit came with a reveal (a Deep search hit), not from the
-    /// list: only that one goes when the Deep search query is erased.
-    hit_from_reveal: bool,
+    /// The search `list_hit` is of: it goes when that one's query is erased.
+    hit_origin: HitOrigin,
     /// The entries (messages) the hit's anchor may be in: a Deep search hit's
     /// focus range; `None` for the list's hit (the whole conversation).
     hit_scope: Option<RangeInclusive<usize>>,
-    /// The list's search hit the conversation is shown at (upstream 411e227
-    /// list preview, L-109): kept until another conversation opens without
-    /// one, the list's query is cleared or the user searches within it.
+    /// The search hit the conversation is shown at, the list's (upstream
+    /// 411e227 list preview, L-109) or a reveal's: kept until another
+    /// conversation opens without one, its search's query is erased or the
+    /// user searches within it. Only [`ViewerPane::put_hit`] sets it.
     list_hit: Option<ListHit>,
     /// What was found for `list_hit` in the installed items.
     hit_view: Option<HitView>,
@@ -483,7 +483,7 @@ impl ViewerPane {
             hovered_link: None,
             reveal: None,
             reveal_y: Rc::new(Cell::new(None)),
-            hit_from_reveal: false,
+            hit_origin: HitOrigin::List,
             hit_scope: None,
             list_hit: None,
             hit_view: None,
@@ -534,9 +534,7 @@ impl ViewerPane {
             self.header = None;
             self.file_error = None;
             self.prefs = app_state(cx).view_defaults;
-            self.list_hit = req.list_hit.clone();
-            self.hit_from_reveal = false;
-            self.hit_scope = None;
+            self.put_hit(req.list_hit.clone(), HitOrigin::List, None, cx);
             self.start_open(req.reveal.clone(), cx);
             self.agent_panel.update(cx, |panel, cx| {
                 panel.set_viewer_target(Some(req.target.clone()), cx)
@@ -578,9 +576,7 @@ impl ViewerPane {
         self.status = LoadStatus::Empty;
         self.file_error = None;
         self.back_stack.clear();
-        self.list_hit = None;
-        self.hit_from_reveal = false;
-        self.hit_scope = None;
+        self.put_hit(None, HitOrigin::List, None, cx);
         self._hit_task = Task::ready(());
         if self.target.take().is_some() {
             self.header = None;
@@ -814,10 +810,10 @@ impl ViewerPane {
     }
 
     /// Show the agent panel on `tab` and focus it. A search the Within tab
-    /// still has replaces the list's hit (§9.8a).
+    /// still has replaces another search's hit (§9.8a).
     pub fn open_agent_panel(&mut self, tab: AgentTab, window: &mut Window, cx: &mut Context<Self>) {
         if tab == AgentTab::Within && self.agent_panel.read(cx).has_live_query(cx) {
-            self.forget_list_hit();
+            self.forget_hit(cx);
         }
         self.agent_panel
             .update(cx, |panel, cx| panel.show_tab(tab, window, cx));
@@ -967,6 +963,8 @@ impl ViewerPane {
                 .unwrap_or_default(),
             "viewer.indicator" => self.indicator(),
             "viewer.search.count" => self.found().map_or(0, |found| found.total).to_string(),
+            // The counter of the status bar (empty: it shows none).
+            "viewer.search.counter" => self.match_counter(cx).unwrap_or_default(),
             "viewer.search.running" => self.is_finding().to_string(),
             // The text the current match highlights (empty: none is shown).
             "viewer.search.current_text" => self.current_match_text().unwrap_or_default(),
@@ -1151,10 +1149,11 @@ impl ViewerPane {
             .collect()
     }
 
-    /// The Within search's position and count while it has matches (`3/57`).
+    /// The Within search's position and count while its matches are the ones
+    /// highlighted (`3/57`).
     fn match_counter(&self, cx: &App) -> Option<String> {
         self.found()
-            .filter(|found| found.total > 0)
+            .filter(|found| found.total > 0 && self.is_find_shown())
             .map(|_| self.agent_panel.read(cx).match_counter())
     }
 
@@ -1784,7 +1783,7 @@ impl ViewerPane {
         };
         let place_hit = match reveal.hit {
             Some(hit) => {
-                self.take_reveal_hit(hit.hit, scope);
+                self.take_reveal_hit(hit, scope, cx);
                 true
             }
             None => false,
@@ -1821,17 +1820,20 @@ impl ViewerPane {
     /// Make `hit` the viewer's search hit (a reveal that carries one): it
     /// replaces the list's hit and covers the matches of a Within search; its
     /// highlights appear once it is found.
-    fn take_reveal_hit(&mut self, hit: ListHit, scope: Option<RangeInclusive<usize>>) {
-        self.list_hit = Some(hit);
-        self.hit_from_reveal = true;
-        self.hit_scope = scope;
+    fn take_reveal_hit(
+        &mut self,
+        hit: RevealHit,
+        scope: Option<RangeInclusive<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_hit(Some(hit.hit), hit.origin, scope, cx);
         self.hit_view = None;
         self._hit_task = Task::ready(());
     }
 
-    /// Drop the highlights of a hit a reveal brought (the Deep search query
-    /// was erased); a list hit stays. The viewport stays.
-    pub fn clear_reveal_hit(&mut self, cx: &mut Context<Self>) {
+    /// Drop the highlights of a hit of `origin` (that search's query was
+    /// erased); another search's hit stays. The viewport stays.
+    pub fn drop_hit_of(&mut self, origin: HitOrigin, cx: &mut Context<Self>) {
         // A reveal still waiting for its conversation to open: it keeps its
         // message and loses its hit.
         if let Some(PendingBuild {
@@ -1841,10 +1843,10 @@ impl ViewerPane {
             ..
         }) = self.pending.as_mut()
         {
-            reveal.hit = None;
+            reveal.hit.take_if(|hit| hit.origin == origin);
         }
-        if self.hit_from_reveal && self.list_hit.is_some() {
-            self.forget_list_hit();
+        if self.hit_origin == origin && self.list_hit.is_some() {
+            self.forget_hit(cx);
             cx.notify();
         }
     }
@@ -1885,28 +1887,25 @@ impl ViewerPane {
 
     // ----- list hit (§9.8a) ----------------------------------------------------------
 
-    /// The list's search hit the conversation is shown at (L-109).
+    /// The search hit the conversation is shown at (L-109).
     pub fn list_hit(&self) -> Option<&ListHit> {
         self.list_hit.as_ref()
     }
 
     /// Show the open conversation at `hit`, the list's new search hit in it
     /// (its query changed while the list kept the row selected), or drop
-    /// the hit's highlights (`None`: the query was cleared). A new hit
+    /// the list hit's highlights (`None`: the query was cleared). A new hit
     /// covers the matches of a Within search; the viewport moves only when
     /// the hit's line does.
     pub fn set_list_hit(&mut self, hit: Option<ListHit>, cx: &mut Context<Self>) {
-        if hit == self.list_hit {
-            return;
-        }
         if hit.is_none() {
-            self.forget_list_hit();
-            cx.notify();
+            self.drop_hit_of(HitOrigin::List, cx);
             return;
         }
-        self.list_hit = hit;
-        self.hit_from_reveal = false;
-        self.hit_scope = None;
+        if hit == self.list_hit && self.hit_origin == HitOrigin::List {
+            return;
+        }
+        self.put_hit(hit, HitOrigin::List, None, cx);
         // A build in flight carries the old hit; its install finds this one.
         if self.pending.is_none() {
             self.refind_hit(cx);
@@ -1914,11 +1913,28 @@ impl ViewerPane {
         cx.notify();
     }
 
-    /// Drop the list hit and its highlights (the viewport stays).
-    fn forget_list_hit(&mut self) {
-        self.list_hit = None;
-        self.hit_from_reveal = false;
-        self.hit_scope = None;
+    /// Set the search hit. One search owns the transcript: the hit's, or
+    /// without a hit the Within search. The panel is told, so its counter
+    /// goes with the highlights.
+    fn put_hit(
+        &mut self,
+        hit: Option<ListHit>,
+        origin: HitOrigin,
+        scope: Option<RangeInclusive<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = hit.is_some().then_some(origin);
+        self.list_hit = hit;
+        self.hit_origin = origin;
+        self.hit_scope = scope;
+        self.agent_panel
+            .update(cx, |panel, cx| panel.set_viewer_hit(shown, cx));
+    }
+
+    /// Drop the search hit and its highlights, whatever search it is of (the
+    /// viewport stays): the Within search's matches show again.
+    fn forget_hit(&mut self, cx: &mut Context<Self>) {
+        self.put_hit(None, HitOrigin::List, None, cx);
         self.hit_view = None;
         self._hit_task = Task::ready(());
         if self.hit_scroll.take().is_some() {
@@ -1926,12 +1942,12 @@ impl ViewerPane {
         }
     }
 
-    /// The matches drawn: the list hit's while there is one, else the Within
+    /// The matches drawn: the hit's while there is one, else the Within
     /// search's (never both, §9.8a; searching or stepping drops the hit).
     fn shown_matches(&self) -> Arc<MatchesByItem> {
         match (&self.hit_view, &self.find) {
             (Some(view), _) => view.matches.clone(),
-            (None, Some(find)) if self.list_hit.is_none() => find
+            (None, Some(find)) if self.is_find_shown() => find
                 .located()
                 .map(|located| located.matches.clone())
                 .unwrap_or_default(),
@@ -2081,8 +2097,9 @@ impl ViewerPane {
         segment.text.get(anchor.line.clone()).map(str::to_string)
     }
 
-    /// Esc in the viewer (PD2): navigation, then the Within search, then
-    /// leave (V-077; the order of upstream's viewer).
+    /// Esc in the viewer (PD2): navigation, then the Within search (not one
+    /// whose matches a hit covers: nothing of it is seen), then leave (V-077;
+    /// the order of upstream's viewer).
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.select_all {
@@ -2092,7 +2109,7 @@ impl ViewerPane {
         if self.nav.deactivate() {
             return;
         }
-        if self.find.is_some() {
+        if self.is_find_shown() {
             self.agent_panel
                 .update(cx, |panel, cx| panel.clear_within_query(window, cx));
             return;
@@ -3156,11 +3173,7 @@ impl ViewerPane {
             focused_message: self.nav_marker.then(|| self.nav.highlighted()).flatten(),
             hovered: self.hovered.clone(),
             matches: self.shown_matches(),
-            current_match: self
-                .find
-                .as_ref()
-                .filter(|_| self.list_hit.is_none())
-                .and_then(FindState::current_place),
+            current_match: self.current_match(),
             handles: self.handles.clone(),
             tokens: self.tokens.clone(),
             reveal: self.reveal.map(|r| (r.item, r.segment, r.byte)),

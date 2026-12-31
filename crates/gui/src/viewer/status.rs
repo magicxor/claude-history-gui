@@ -9,8 +9,8 @@
 //! (single-file: `q close`, no Resume, Fork or
 //! Delete; V-011 quirk 9 fixed), `F1 help` — trimmed from the lowest
 //! priority when they do not fit; `F1 help` always stays. While the Within
-//! search has matches the hints are `F3 next  Shift+F3 prev  <i>/<n>  Esc
-//! clear`.
+//! search's matches are highlighted (no other search's hit covers them) the
+//! hints are `F3 next  Shift+F3 prev  <i>/<n>  Esc clear`.
 
 use claude_history_core::view::{ToolDisplayMode, ViewPrefs};
 use gpui_kit::{Action, AsKeystroke as _, KeyContext, Keystroke, Window};
