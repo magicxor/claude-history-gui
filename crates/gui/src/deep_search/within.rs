@@ -160,6 +160,9 @@ impl WithinTab {
             .ui
             .within_sort
             .map_or(ListSortOrder::Relevance, ListSortOrder::from);
+        let run = TabRun::new("agent-within", cx);
+        run.results
+            .update(cx, |results, cx| results.set_sort(sort, cx));
         WithinTab {
             form,
             sort,
@@ -173,7 +176,7 @@ impl WithinTab {
             budget: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(default_placeholder(defaults.budget))
             }),
-            run: TabRun::new("agent-within", cx),
+            run,
             live: None,
             cursor: (0, 0),
             placed: false,

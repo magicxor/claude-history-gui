@@ -327,6 +327,36 @@ fn the_mode_and_the_order_are_remembered(cx: &mut TestAppContext) {
         assert_eq!(panel.within_mode(), ModeChoice::Hybrid);
         assert_eq!(panel.within.sort, ListSortOrder::Oldest);
     });
+    // Its first agent search has the remembered order, not only the control.
+    cx.update_window(again, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.show_tab(AgentTab::Within, window, cx);
+            let query = panel.within.query.clone();
+            query.update(cx, |query, cx| query.set_value("retry", window, cx));
+            panel.run_within(cx);
+        })
+    })
+    .unwrap();
+    let probe = |cx: &TestAppContext, key: &str| cx.read(|cx| panel.read(cx).qa_probe(key, cx));
+    let deadline = std::time::Instant::now() + super::WAIT;
+    while probe(cx, "agent.rows") == Some("0".into())
+        || probe(cx, "agent.status") != Some(String::new())
+    {
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        assert!(std::time::Instant::now() < deadline, "no results");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    let results = cx.read(|cx| panel.read(cx).results_of(AgentTab::Within).clone());
+    assert_eq!(
+        cx.read(|cx| match results.read(cx).body() {
+            Body::Search(model) => (0..model.hits)
+                .map(|ix| model.hit(ix).unwrap().focus.0)
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        }),
+        rows
+    );
 }
 
 fn single_panel(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Entity<AgentPanel> {
