@@ -28,6 +28,7 @@ key enter
 wait-for viewer.items > 0 15s
 key ctrl-f
 expect deep.agent.tab == within
+wait 500ms
 click within-mode:semantic
 expect deep.agent.within_mode == semantic
 type "logging in again after the session expired"
