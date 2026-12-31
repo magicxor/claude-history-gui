@@ -2095,7 +2095,7 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     mode; accent/bold, upstream's `^V·you only`; never dropped), `Ctrl+T lex|sem`
     (only when ToggleSearchMode is bound; active value accent/bold), `F1 help`; picker mode puts `Esc cancel` first.
     Semantic activity or the refresh indicator replaces the hints (TUI parity).
-  * Viewer status (priority order, search inactive): `Ctrl+F search`, `e export`, `y yank`, Resume `resume`, Fork `fork`,
+  * Viewer status (priority order, search inactive): `Ctrl+F search`, `e export`, `y copy`, Resume `resume`, Fork `fork`,
     Delete `del` (only with a key set), `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. A Within
     search with matches: `F3 next`, `Shift+F3 prev`, `<i>/<n>` (`<n> matches` before the first step), `Esc clear`; in a narrow
     pane first the previous, then the clear hint goes.

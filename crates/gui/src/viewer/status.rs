@@ -4,7 +4,7 @@
 //! Left: the scroll indicator `[i/N]` (mono) and the toggle indicators
 //! `tools·off|sum|cal|trn|all  think·on|off  info·on|off` (key letter accent, rest
 //! muted, each clickable). Right: key hints for the focused viewer only, in
-//! priority order — `Ctrl+F search`, `e export`, `y yank`, Resume `resume`, Fork
+//! priority order — `Ctrl+F search`, `e export`, `y copy`, Resume `resume`, Fork
 //! `fork`, Delete `del` (only when it has a key; none by default), `q back`
 //! (single-file: `q close`, no Resume, Fork or
 //! Delete; V-011 quirk 9 fixed), `F1 help` — trimmed from the lowest
@@ -90,7 +90,7 @@ fn specs(mode: ViewerMode) -> Vec<(Box<dyn Action>, &'static str, &'static str)>
             "search",
         ),
         (Box::new(ExportConversation), CTX_VIEWER, "export"),
-        (Box::new(YankOrCopyMessage), CTX_VIEWER, "yank"),
+        (Box::new(YankOrCopyMessage), CTX_VIEWER, "copy"),
     ];
     if mode == ViewerMode::Main {
         specs.push((Box::new(Resume), CTX_VIEWER, "resume"));

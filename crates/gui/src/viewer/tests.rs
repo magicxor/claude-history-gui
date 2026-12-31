@@ -1686,11 +1686,20 @@ mod pure {
         let hints = vec![
             hint("Ctrl+F", "search", false),
             hint("e", "export", false),
-            hint("y", "yank", false),
+            hint("y", "copy", false),
             hint("F1", "help", true),
         ];
         let all = status::trim(hints.clone(), 200);
         assert_eq!(all.len(), 4);
+        // `y copy` stays while everything fits and is the first to go.
+        assert_eq!(status::trim(hints.clone(), 42).len(), 4);
+        assert_eq!(
+            status::trim(hints.clone(), 41)
+                .iter()
+                .map(status::Hint::text)
+                .collect::<Vec<_>>(),
+            ["Ctrl+F search", "e export", "F1 help"]
+        );
         let trimmed = status::trim(hints, 24);
         assert_eq!(
             trimmed.iter().map(status::Hint::text).collect::<Vec<_>>(),
@@ -2433,6 +2442,7 @@ mod gui {
                 viewer.read(cx).status_hint_texts(window, cx)
             })
             .unwrap();
+        assert!(hints.iter().any(|h| h == "y copy"), "{hints:?}");
         assert!(hints.iter().any(|h| h == "q close"), "{hints:?}");
         assert!(
             !hints
