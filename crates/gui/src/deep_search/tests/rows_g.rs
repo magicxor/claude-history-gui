@@ -1,7 +1,8 @@
 //! G tests of the result rows' look: the selected row keeps the selected
 //! colour whatever has the focus and under the mouse, in every kind of row;
 //! the row list's focus is an outline; text stays legible on the row's fill;
-//! a semantic hit's preview has room in a narrow panel (DESIGN §5.4).
+//! a semantic hit's preview has room in a narrow panel; only rows of several
+//! conversations name theirs (DESIGN §5.4).
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
@@ -11,8 +12,8 @@ use gpui_kit::{
 
 use super::{DeepFixture, PanelFixture, render};
 use crate::deep_search::form::ModeChoice;
-use crate::deep_search::results::{Body, ResultsView, hit_element_id, match_style};
-use crate::model::AgentTab;
+use crate::deep_search::results::{Body, HitModel, ResultsView, hit_element_id, match_style};
+use crate::model::{AgentTab, ConversationTarget, OpenRequest};
 use crate::test_support::fixtures_agent::{agent_corpus, install_agent_embedder};
 use crate::test_support::{TestWorld, open_main};
 use crate::theme_tokens::{MIN_CONTRAST, contrast_ratio, flatten, roles};
@@ -203,6 +204,102 @@ fn a_clicked_hit_of_deep_search_keeps_the_selected_color(cx: &mut TestAppContext
     f.search(cx, "retry");
     let rows = hit_ids(cx, &f.results, "deep-results");
     check_rows(cx, f.handle, &f.results, &rows[0], &rows[1]);
+}
+
+/// The first two hits of `results`, and whether each row shows a title.
+fn titled(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    results: &Entity<ResultsView>,
+    id: &str,
+) -> [(HitModel, bool); 2] {
+    render(cx, handle);
+    let hits = cx.read(|cx| match results.read(cx).body() {
+        Body::Search(model) => [0, 1].map(|ix| model.hit(ix).unwrap().clone()),
+        other => panic!("search rows, not {other:?}"),
+    });
+    hits.map(|hit| {
+        let row = hit_element_id(id, &hit);
+        let title = cx
+            .update_window(handle, |_, window, _| {
+                window.find(row.clone());
+                window.try_find(SharedString::from(format!("{row}-title")))
+            })
+            .unwrap();
+        (hit, title.is_some())
+    })
+}
+
+/// Within's rows do not repeat the conversation the panel names once, on
+/// screen, in the tooltip or in the accessible name. That name stays the
+/// title when another conversation is shown, or none that has one.
+#[gpui_kit::test]
+fn within_rows_do_not_name_the_conversation(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let f = PanelFixture::open(cx, &world, &[], &corpus.login, AgentTab::Within);
+    install_agent_embedder(cx);
+    // Opened from a read card: the target has no title.
+    let retry = ConversationTarget::from_parsed_file(&corpus.retry, None);
+    assert_eq!(*retry.title, *retry.file_stem);
+    cx.update_window(f.handle, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            ws.open_request(OpenRequest::new(retry, false), true, window, cx)
+        })
+    })
+    .unwrap();
+    f.wait_idle(cx);
+    let results = f.results(cx, AgentTab::Within);
+    for mode in [ModeChoice::Semantic, ModeChoice::Hybrid] {
+        f.with(cx, |panel, window, cx| {
+            panel.set_within_mode(mode, cx);
+            panel
+                .within
+                .query
+                .update(cx, |query, cx| query.set_value("retry", window, cx));
+            panel.run_within(cx);
+        });
+        f.wait_idle(cx);
+        for (hit, titled) in titled(cx, f.handle, &results, "agent-within") {
+            assert!(!titled, "{mode:?}: {}", hit.title);
+            assert_eq!(
+                hit.tooltip(true),
+                format!("score {}", hit.score_text()),
+                "{mode:?}"
+            );
+            let label = hit.accessibility_label(true);
+            assert!(
+                label.starts_with(hit.source)
+                    && label.contains(&hit.focus_label())
+                    && !label.contains(&hit.title),
+                "{label}"
+            );
+        }
+        assert_eq!(f.probe(cx, "agent.set"), "Token refresh retry");
+    }
+
+    f.open_conversation(cx, &corpus.outline12, None);
+    assert_eq!(f.probe(cx, "agent.stale"), "true");
+    assert_eq!(f.probe(cx, "agent.set"), "Token refresh retry");
+}
+
+/// Deep search tells the conversations apart: flat rows have the title, a
+/// group's rows are below it.
+#[gpui_kit::test]
+fn flat_rows_of_deep_search_name_their_conversation(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    agent_corpus(&world);
+    let f = DeepFixture::open(cx, &world, &[]);
+    cx.simulate_keystrokes(f.handle, "ctrl-2");
+    for flat in [true, false] {
+        f.with(cx, |pane, _, cx| pane.set_flat(flat, cx));
+        f.search(cx, "alpha");
+        for (hit, titled) in titled(cx, f.handle, &f.results, "deep-results") {
+            assert_eq!(titled, flat, "{}", hit.title);
+            assert!(hit.tooltip(false).starts_with(&hit.full_ref));
+            assert!(hit.accessibility_label(false).starts_with(&hit.title));
+        }
+    }
 }
 
 /// The texts of a row reach 4.5:1 on the fill of a selected and of a hovered

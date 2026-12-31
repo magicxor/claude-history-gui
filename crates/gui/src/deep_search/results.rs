@@ -238,21 +238,29 @@ impl HitModel {
         }
     }
 
-    /// The row's tooltip: the full ref handle and the score.
-    pub fn tooltip(&self) -> String {
-        format!("{}\nscore {}", self.full_ref, self.score_text())
+    /// The row's tooltip: the full ref handle and the score. `within`: a hit
+    /// of a search in one conversation, which the panel names once above the
+    /// rows; it leaves out what is the same for every row.
+    pub fn tooltip(&self, within: bool) -> String {
+        let score = format!("score {}", self.score_text());
+        match within {
+            true => score,
+            false => format!("{}\n{score}", self.full_ref),
+        }
     }
 
-    /// The row's accessible name.
-    pub fn accessibility_label(&self) -> String {
-        format!(
-            "{} \u{b7} {} \u{b7} {} {} \u{b7} score {}",
-            self.title,
-            self.project,
+    /// The row's accessible name (`within` as for [`Self::tooltip`]).
+    pub fn accessibility_label(&self, within: bool) -> String {
+        let hit = format!(
+            "{} {} \u{b7} score {}",
             self.source,
             self.focus_label(),
             self.score_text()
-        )
+        );
+        match within {
+            true => hit,
+            false => format!("{} \u{b7} {} \u{b7} {hit}", self.title, self.project),
+        }
     }
 
     /// The reveal of the hit's message, showing the hit of `query` in it
@@ -509,6 +517,13 @@ impl SearchModel {
         if order == ListSortOrder::Newest {
             self.rows.reverse();
         }
+    }
+
+    /// Whether a hit row names its conversation: flat output mixes the
+    /// conversations. A group card names it above its hits, and the hits of
+    /// a within result are all in the conversation the agent panel names.
+    pub fn titled_hits(&self) -> bool {
+        self.flat && !self.within
     }
 
     pub fn hit(&self, hit_index: usize) -> Option<&HitModel> {
@@ -2373,7 +2388,7 @@ impl ResultsView {
                                 hit_index,
                                 selectable,
                                 hit,
-                                model.flat || model.within,
+                                model.titled_hits(),
                                 self.deep,
                                 is_selected,
                                 focused,
@@ -2643,9 +2658,10 @@ fn hit_row(
         .id(SharedString::from(format!("{id}-hit-{key}")))
         .qa_id(format!("{id}:hit:{hit_index}"))
         .role(gpui_kit::Role::ListItem)
-        .aria_label(hit.accessibility_label())
+        // The agent panel's hits are those of a within result.
+        .aria_label(hit.accessibility_label(!deep))
         .tooltip({
-            let tip = hit.tooltip();
+            let tip = hit.tooltip(!deep);
             move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             }
@@ -2658,6 +2674,8 @@ fn hit_row(
         .when(show_title, |this| {
             this.child(
                 div()
+                    .id(SharedString::from(format!("{id}-hit-{key}-title")))
+                    .test_support()
                     .text_xs()
                     .font_medium()
                     .truncate()

@@ -860,6 +860,10 @@ Inverted range → inline `Invalid time range: lower bound … is later than upp
   also has a 1px `accent` outline; the fill never tells the focus.
 * A hit with semantic scores, and every hit in the agent panel, shows its preview (two lines) below the
   source, range and scores; a lexical hit in Deep search shows it beside them.
+* A hit row names its conversation (`title · project` above the hit) only in flat output; a group card names it for
+  its hits. Rows in Within never do: all are in the conversation "For:" names (and the stale banner, when the viewer
+  shows another one). Their tooltip is the score and their accessible name starts with the source; in Deep search the
+  tooltip also has the full ref and the accessible name starts with title and project.
 
 Viewer agent panel (right of the transcript, Ctrl+F for Within, `o` / toolbar "Outline", own key context `AgentPanel`):
 ```
@@ -887,7 +891,7 @@ Within tab: the one search of the open conversation. Modes Lexical (first launch
   sort order are remembered (state.json). Lexical and Exact search while typing, the transcript shown (§9.8): every
   match, no Top, no length limit, files outside the history folders included. Semantic and Hybrid run core's `agent
   within` on Enter with Top (20) for the viewer's conversation at the moment of the run (target line "conversation
-  project=pr_… uuid=… ref=ch_…", hits as in Deep search). Passages of the conversation that have no embedding yet are
+  project=pr_… uuid=… ref=ch_…", hits as in Deep search but without title and project). Passages of the conversation that have no embedding yet are
   embedded as part of the search, without a limit: the rows found so far show at once and are updated, with the status
   `Results so far · 120/300 passages indexed`, a progress bar and [Cancel] (§11.14). They are disabled for a file outside the history folders,
   where a remembered one searches in Lexical mode.

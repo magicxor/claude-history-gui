@@ -773,9 +773,9 @@ fn hit_rows_carry_score_ref_and_accessible_name(cx: &mut TestAppContext) {
         })
         .expect("a hit row");
     assert!(hit.score_text().starts_with(&format!("{:.6}", hit.score)));
-    assert!(hit.tooltip().starts_with(&hit.full_ref));
-    assert!(hit.tooltip().contains(&hit.score_text()));
-    let label = hit.accessibility_label();
+    assert!(hit.tooltip(false).starts_with(&hit.full_ref));
+    assert!(hit.tooltip(false).contains(&hit.score_text()));
+    let label = hit.accessibility_label(false);
     assert!(
         label.contains(&hit.title) && label.contains(&hit.project),
         "{label}"

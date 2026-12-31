@@ -51,7 +51,7 @@ use crate::deep_search::controls::checkbox;
 use crate::deep_search::form::{Defaults, Flag, OutputForm, default_placeholder};
 use crate::deep_search::outline::{FormTab, OutlineTab};
 use crate::deep_search::read::ReadTab;
-use crate::deep_search::results::{ResultsEvent, ResultsView, progress_text};
+use crate::deep_search::results::{Body, ResultsEvent, ResultsView, progress_text};
 use crate::deep_search::tips;
 use crate::deep_search::within::WithinTab;
 use crate::deep_search::worker::{
@@ -488,6 +488,23 @@ impl AgentPanel {
             AgentTab::Within => &self.within.run.results,
             AgentTab::Read => &self.read.run.results,
         }
+    }
+
+    /// The title of the conversation the rows of `tab` belong to: the only
+    /// place that names it, as Within's rows do not. A conversation opened
+    /// from a read card is known by its file name only; the hits have its
+    /// title.
+    fn set_title(&self, tab: AgentTab, cx: &App) -> Option<String> {
+        let target = &self.set_of(tab)?.target;
+        let hit = match self.results_of(tab).read(cx).body() {
+            Body::Search(model) if *target.title == *target.file_stem => model.hit(0),
+            _ => None,
+        };
+        let titled = hit
+            .and_then(|hit| Some((hit.info.as_ref()?, hit.title.as_str())))
+            .filter(|(info, _)| same_path(&info.path, &target.path))
+            .map(|(info, title)| ConversationTarget::from_agent_info(info, Some(title)));
+        Some(titled.as_ref().unwrap_or(target).title.to_string())
     }
 
     /// Whether `set` belongs to another conversation than the viewer's.
@@ -1007,11 +1024,7 @@ impl AgentPanel {
                 KeyState::Failed(..) => "failed",
             }
             .to_string(),
-            "agent.set" => run
-                .set
-                .as_ref()
-                .map(|set| set.target.title.to_string())
-                .unwrap_or_default(),
+            "agent.set" => self.set_title(self.tab, cx).unwrap_or_default(),
             "agent.stale" => run
                 .set
                 .as_ref()
@@ -1037,9 +1050,9 @@ impl AgentPanel {
                 .map(|ix| ix.to_string())
                 .unwrap_or_else(|| "none".to_string()),
             "agent.summary" => match results.body() {
-                crate::deep_search::results::Body::Outline(model) => model.summary(),
-                crate::deep_search::results::Body::Search(model) => model.stats_line(),
-                crate::deep_search::results::Body::Matches(model) => model.stats_line(),
+                Body::Outline(model) => model.summary(),
+                Body::Search(model) => model.stats_line(),
+                Body::Matches(model) => model.stats_line(),
                 _ => String::new(),
             },
             _ => return None,
@@ -1235,7 +1248,10 @@ impl AgentPanel {
 
         // "For: <title> (ch_… ⧉)": the conversation of the shown result set.
         let (for_title, for_ref) = match self.set_of(tab) {
-            Some(set) => (set.target.title.to_string(), Some(set.full_ref.clone())),
+            Some(set) => (
+                self.set_title(tab, cx).unwrap_or_default(),
+                Some(set.full_ref.clone()),
+            ),
             None => (
                 self.viewer_target
                     .as_ref()
@@ -1294,7 +1310,7 @@ impl AgentPanel {
             .as_ref()
             .filter(|_| tab != AgentTab::Outline)
             .filter(|set| self.is_stale(set))
-            .map(|set| set.target.title.to_string());
+            .and_then(|_| self.set_title(tab, cx));
         let results = run.results.clone();
 
         v_flex()
