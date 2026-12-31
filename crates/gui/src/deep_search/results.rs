@@ -430,8 +430,6 @@ pub struct SearchModel {
     pub mode: SearchMode,
     pub flat: bool,
     pub within: bool,
-    /// Within: `conversation project=… uuid=… ref=…` (also with 0 hits).
-    pub target_line: Option<String>,
     pub query: String,
     /// Quoted-only query: the exact mode was forced.
     pub exact_forced: bool,
@@ -503,12 +501,6 @@ impl SearchModel {
             mode: output.mode,
             flat: output.flat,
             within,
-            target_line: output.target.as_ref().map(|target| {
-                format!(
-                    "conversation project={} uuid={} ref={}",
-                    target.project_id, target.conversation_uuid, target.conversation_ref
-                )
-            }),
             query: output.query.clone(),
             exact_forced,
             groups: if grouped { output.groups.len() } else { 0 },
@@ -1716,8 +1708,6 @@ impl ResultsView {
             }
             Body::Search(model) => {
                 let mut hit_index = 0;
-                // The within target line comes before the rows.
-                let offset = usize::from(model.target_line.is_some());
                 let origin = match self.deep {
                     true => HitOrigin::DeepSearch,
                     false => HitOrigin::Within,
@@ -1725,7 +1715,7 @@ impl ResultsView {
                 for (child, row) in model.rows.iter().enumerate() {
                     if let SearchRow::Hit(hit) = row {
                         selectables.push(Selectable {
-                            child: child + offset,
+                            child,
                             reveal: hit.reveal(&model.query, origin),
                             hit: Some(hit_index),
                         });
@@ -2411,20 +2401,6 @@ impl ResultsView {
                 );
             }
             Body::Search(model) => {
-                if let Some(line) = &model.target_line {
-                    rows.push(
-                        div()
-                            .id(SharedString::from(format!("{id}-target")))
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(roles.muted_foreground)
-                            .child(line.clone())
-                            .into_any_element(),
-                    );
-                }
-                let offset = rows.len();
                 if model.rows.is_empty() && !self.is_running() {
                     rows.push(
                         div()
@@ -2452,7 +2428,7 @@ impl ResultsView {
                             border,
                         )),
                         SearchRow::Hit(hit) => {
-                            let is_selected = selected_child == Some(child + offset);
+                            let is_selected = selected_child == Some(child);
                             rows.push(hit_row(
                                 id,
                                 hit_index,

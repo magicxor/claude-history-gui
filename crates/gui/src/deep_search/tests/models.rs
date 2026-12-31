@@ -160,12 +160,8 @@ fn within_and_read_models() {
     assert!(within.is_success(), "{}", within.stderr);
     let within_model = search_model(&within);
     assert!(within_model.within && within_model.rows.is_empty());
-    let line = within_model.target_line.expect("a target line");
-    assert!(
-        line.starts_with("conversation project=")
-            && line.contains(" uuid=")
-            && line.contains(" ref=")
-    );
+    // The agent text names the conversation; the panel does in "For:".
+    assert!(within.stdout.contains("conversation project="));
 
     // Two refs of two conversations: two groups; ranges give the cards.
     let retry_ref = ref_of(&world, &corpus.retry);

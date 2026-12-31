@@ -182,19 +182,17 @@ fn within_searches_the_viewers_conversation(cx: &mut TestAppContext) {
         panic!("a search body");
     };
     assert!(model.within && model.rows.is_empty());
-    let line = model.target_line.clone().expect("a target line");
+    // Only the agent text has the protocol's line about the conversation.
+    let text = f.probe(cx, "agent.text");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("conversation project="))
+        .expect("a target line");
     let full_ref = viewer_ref(&f, cx);
-    let canonical = line
-        .split("ref=")
-        .nth(1)
-        .expect("a ref in the target line")
-        .to_string();
+    let canonical = line.split("ref=").nth(1).expect("a ref in the target line");
     assert!(
-        full_ref.starts_with(&canonical),
+        full_ref.starts_with(canonical.trim()),
         "{full_ref} vs {canonical}"
-    );
-    assert!(
-        line.starts_with("conversation project=pr_") || line.starts_with("conversation project=")
     );
     assert_eq!(f.probe(cx, "agent.error"), "");
 
