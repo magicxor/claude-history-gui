@@ -808,8 +808,8 @@ const D: &str = "Workspace DeepSearch";
 const DI: &str = "Workspace DeepSearch Input";
 const DR: &str = "Workspace DeepSearch DeepResults";
 const G: &str = "Workspace";
-const NEXT_MATCH_KEY: &str = if MAC { "cmd-g" } else { "f3" };
-const PREV_MATCH_KEY: &str = if MAC { "cmd-shift-g" } else { "shift-f3" };
+pub(crate) const NEXT_MATCH_KEY: &str = if MAC { "cmd-g" } else { "f3" };
+pub(crate) const PREV_MATCH_KEY: &str = if MAC { "cmd-shift-g" } else { "shift-f3" };
 
 static HELP_ROWS: &[HelpRow] = &[
     // Conversation list (TUI order, then GUI rows).

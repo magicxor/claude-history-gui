@@ -200,7 +200,7 @@ fn a_clicked_hit_of_deep_search_keeps_the_selected_color(cx: &mut TestAppContext
     let world = TestWorld::new();
     agent_corpus(&world);
     let f = DeepFixture::open(cx, &world, &[]);
-    cx.simulate_keystrokes(f.handle, "ctrl-2");
+    cx.simulate_keystrokes(f.handle, "secondary-2");
     f.search(cx, "retry");
     let rows = hit_ids(cx, &f.results, "deep-results");
     check_rows(cx, f.handle, &f.results, &rows[0], &rows[1]);
@@ -290,7 +290,7 @@ fn flat_rows_of_deep_search_name_their_conversation(cx: &mut TestAppContext) {
     let world = TestWorld::new();
     agent_corpus(&world);
     let f = DeepFixture::open(cx, &world, &[]);
-    cx.simulate_keystrokes(f.handle, "ctrl-2");
+    cx.simulate_keystrokes(f.handle, "secondary-2");
     for flat in [true, false] {
         f.with(cx, |pane, _, cx| pane.set_flat(flat, cx));
         f.search(cx, "alpha");

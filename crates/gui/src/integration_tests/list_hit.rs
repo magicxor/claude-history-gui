@@ -11,6 +11,7 @@ use claude_history_core::display_format::HighlightQuery;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px};
 
 use super::{probe, render, viewer_of};
+use crate::keymap::NEXT_MATCH_KEY;
 use crate::list::rows::{RowContext, build_row_model, literal_mode};
 use crate::model::{HitOrigin, OpenRequest, RevealHit, RevealKind, RevealRequest};
 use crate::test_support::TestWorld;
@@ -385,7 +386,7 @@ fn the_lists_hit_covers_the_within_counter(cx: &mut TestAppContext) {
     f.type_text(cx, "token");
     preview(cx, &f);
     assert_eq!(state(cx), at("", "2 matches", Some("token")));
-    f.press(cx, "f3");
+    f.press(cx, NEXT_MATCH_KEY);
     assert_eq!(state(cx), at("2/2", "2/2", None));
 
     // The list's hit again, then its query erased.
