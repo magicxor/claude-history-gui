@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use claude_history_core::agent::AgentResult;
 use claude_history_core::browser::ListSortOrder;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext};
@@ -11,7 +12,7 @@ use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext};
 use super::PanelFixture;
 use crate::deep_search::form::ModeChoice;
 use crate::deep_search::panel::{AgentPanel, KeyState};
-use crate::deep_search::results::{Body, HitAction, MatchModel};
+use crate::deep_search::results::{Body, HitAction, MatchModel, hit_element_id};
 use crate::globals::app_state;
 use crate::model::AgentTab;
 use crate::persist::{RememberedSortOrder, RememberedWithinMode};
@@ -680,4 +681,132 @@ fn a_semantic_search_shows_the_model_download(cx: &mut TestAppContext) {
     });
     gate.open();
     f.wait_idle(cx);
+}
+
+// ----- Two hits of one message ---------------------------------------------------------
+
+/// Semantic results for a message whose text and tool call are both about the
+/// query: two hits of the same messages, the text's (row 0) and the tool
+/// call's (row 2).
+fn sibling_hits(cx: &mut TestAppContext, world: &TestWorld) -> PanelFixture {
+    let path = SessionBuilder::new(72, project_cwd("api"))
+        .summary("Siblings")
+        // Long enough for a passage of its own.
+        .user(&"some other words ".repeat(150))
+        .assistant_tool(
+            "The retry loop is here.",
+            "Bash",
+            r#"{"command":"grep retry src/auth.rs"}"#,
+            "toolu_01",
+        )
+        .write(world);
+    let corpus = agent_corpus(world);
+    let f = PanelFixture::open(cx, world, &[], &corpus.login, AgentTab::Within);
+    install_agent_embedder(cx);
+    f.open_conversation(cx, &path, Some(AgentTab::Within));
+    start(&f, cx, ModeChoice::Semantic, "retry");
+    f.wait_idle(cx);
+    f.render(cx);
+    assert_eq!(hits(&f, cx), [(2, 2), (1, 1), (2, 2)]);
+    assert_eq!(selected_source(&f, cx), "semantic");
+    f
+}
+
+fn selected_source(f: &PanelFixture, cx: &TestAppContext) -> &'static str {
+    let results = f.results(cx, AgentTab::Within);
+    cx.read(|cx| results.read(cx).selected_hit().expect("a hit").source)
+}
+
+fn select(f: &PanelFixture, cx: &mut TestAppContext, row: usize) {
+    let results = f.results(cx, AgentTab::Within);
+    cx.update(|cx| results.update(cx, |results, cx| results.select(row, cx)));
+    cx.run_until_parked();
+}
+
+/// The selection stays on the hit, not on its messages, in another order and
+/// when the rows are updated.
+#[gpui_kit::test]
+fn the_selection_tells_the_hits_of_a_message_apart(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let f = sibling_hits(cx, &world);
+    let sort = |cx: &mut TestAppContext, sort| {
+        f.with(cx, |panel, _, cx| panel.set_within_sort(sort, cx));
+        cx.run_until_parked();
+    };
+    sort(cx, ListSortOrder::Newest);
+    assert_eq!(selected_source(&f, cx), "semantic");
+    sort(cx, ListSortOrder::Relevance);
+    select(&f, cx, 2);
+    assert_eq!(selected_source(&f, cx), "tool");
+    sort(cx, ListSortOrder::Oldest);
+    assert_eq!(selected_source(&f, cx), "tool");
+    sort(cx, ListSortOrder::Relevance);
+
+    let results = f.results(cx, AgentTab::Within);
+    let response = cx.read(|cx| results.read(cx).response().unwrap().clone());
+    let update = |cx: &mut TestAppContext, response| {
+        cx.update_window(f.handle, |_, window, cx| {
+            results.update(cx, |results, cx| {
+                results.update_response(response, true, true, window, cx)
+            })
+        })
+        .unwrap()
+    };
+    assert!(update(cx, response.clone()));
+    assert_eq!(selected_source(&f, cx), "tool");
+    // The hit is gone: the other one of its messages is selected, as a hit
+    // that was not shown yet.
+    let mut without = response;
+    let Some(AgentResult::Within(result)) = &mut without.result else {
+        panic!("a within result");
+    };
+    result.output.hits.remove(2);
+    assert!(!update(cx, without));
+    assert_eq!(selected_source(&f, cx), "semantic");
+}
+
+/// F3 shows a selected hit even when the other hit of its message was shown.
+#[gpui_kit::test]
+fn f3_shows_the_other_hit_of_a_shown_message(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let f = sibling_hits(cx, &world);
+    let step = |cx: &mut TestAppContext| {
+        f.with(cx, |panel, _, cx| assert!(panel.step(true, cx)));
+        f.wait_idle(cx);
+        f.probe(cx, "agent.counter")
+    };
+    assert_eq!(step(cx), "1/3");
+    select(&f, cx, 2);
+    assert_eq!(f.probe(cx, "agent.counter"), "3 results");
+    assert_eq!(step(cx), "3/3");
+    assert_eq!(selected_source(&f, cx), "tool");
+    // Back on the hit that is shown.
+    select(&f, cx, 0);
+    select(&f, cx, 2);
+    assert_eq!(f.probe(cx, "agent.counter"), "3/3");
+}
+
+/// Each hit has its own element and its own agent records.
+#[gpui_kit::test]
+fn the_hits_of_a_message_have_their_own_rows_and_records(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let f = sibling_hits(cx, &world);
+    let results = f.results(cx, AgentTab::Within);
+    let ids = cx.read(|cx| match results.read(cx).body() {
+        Body::Search(model) => {
+            [0, 2].map(|ix| hit_element_id("agent-within", model.hit(ix).unwrap()))
+        }
+        other => panic!("search rows, not {other:?}"),
+    });
+    assert_ne!(ids[0], ids[1]);
+    for (hit, source) in [(0, " source=semantic "), (2, " source=tool ")] {
+        cx.update_window(f.handle, |_, window, cx| {
+            results.update(cx, |results, cx| {
+                results.hit_action(hit, HitAction::CopyAgentRecords, window, cx)
+            })
+        })
+        .unwrap();
+        let records = recording(cx).clipboard().unwrap();
+        assert!(records.contains(source), "{source}: {records}");
+    }
 }

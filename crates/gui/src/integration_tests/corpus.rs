@@ -8,7 +8,7 @@ use gpui_kit::{AppContext as _, SharedString, TestAppContext};
 
 use super::{has_dialog, render, settle, shown_path, viewer_of, wait_for};
 use crate::actions::*;
-use crate::deep_search::results::{Body, hit_element_id};
+use crate::deep_search::results::{Body, hit_element_id, hit_key};
 use crate::globals::last_toast;
 use crate::notify::{last_toast_actions, toast_log};
 use crate::ops::rename::LastRename;
@@ -252,10 +252,7 @@ fn d011_a_hit_opens_at_its_message(cx: &mut TestAppContext) {
     render(cx, handle);
     assert!(hit.anchors.iter().all(|anchor| anchor.starts_with("ma_")));
     assert!(!hit.anchors.is_empty());
-    let button = format!(
-        "deep-results-copy-anchor-{}-m{}-m{}",
-        hit.conversation_ref, hit.focus.0, hit.focus.1
-    );
+    let button = format!("deep-results-copy-anchor-{}", hit_key(&hit));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(SharedString::from(button), cx);

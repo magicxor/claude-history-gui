@@ -7,6 +7,7 @@ use claude_history_core::agent::args::{
     AgentOutlineArgs, AgentReadArgs, AgentSearchArgs, AgentWithinArgs,
 };
 use claude_history_core::agent::diagnostic::{AgentWarning, AgentWarningKind};
+use claude_history_core::agent::retrieval::AgentHitSource;
 use claude_history_core::agent::{AgentNotice, AgentRequest, AgentResponse, AgentResult, execute};
 use claude_history_core::config::ConfigFile;
 use claude_history_core::semantic::index::SemanticIndexProgress;
@@ -267,6 +268,7 @@ fn the_read_command_follows_the_hit() {
         project: "proj".into(),
         anchors: vec!["ma_1f".into(), "ma_2a".into()],
         source: "lexical",
+        evidence: AgentHitSource::Dialogue,
         score: 0.5,
         breakdown: None,
         focus: (12, 12),

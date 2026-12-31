@@ -163,6 +163,16 @@ impl RevealSpec {
     }
 }
 
+/// What makes two hits the same one, by core's rule (`same_evidence_identity`
+/// in `agent::search`): the text, the tool calls and the thinking of the same
+/// messages are hits of their own. Unique in a result set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitId {
+    conversation_ref: String,
+    focus: (usize, usize),
+    evidence: AgentHitSource,
+}
+
 /// One evidence hit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitModel {
@@ -174,7 +184,10 @@ pub struct HitModel {
     /// The project as the list shows it.
     pub project: String,
     pub anchors: Vec<String>,
+    /// The protocol's source atom. How a dialogue hit was found is part of it
+    /// and can change while a search goes on: `evidence` cannot.
     pub source: &'static str,
+    pub evidence: AgentHitSource,
     pub score: f64,
     /// `(semantic, lexical)` of a semantic or hybrid hit.
     pub breakdown: Option<(f32, f32)>,
@@ -202,6 +215,7 @@ impl HitModel {
             project: project_label(info, &hit.project_id, lookup),
             anchors: hit.anchors.clone(),
             source: source_atom(hit),
+            evidence: hit.evidence_source,
             score: hit.score,
             breakdown: hit
                 .semantic_score_breakdown
@@ -216,6 +230,14 @@ impl HitModel {
                 subagents: hit.render_options.subagents,
             },
             info: info.cloned(),
+        }
+    }
+
+    pub fn id(&self) -> HitId {
+        HitId {
+            conversation_ref: self.conversation_ref.clone(),
+            focus: self.focus,
+            evidence: self.evidence,
         }
     }
 
@@ -297,13 +319,17 @@ impl HitModel {
     /// cut it from the text.
     pub fn agent_records(&self, text: &str) -> Option<String> {
         let ref_atom = format!(" ref={} ", self.conversation_ref);
-        let anchors_atom = format!(" anchors={} ", self.anchors.join(","));
+        let evidence_atoms = format!(
+            " anchors={} source={} ",
+            self.anchors.join(","),
+            self.source
+        );
         let focus_atom = format!(" focus=m{}..m{} ", self.focus.0, self.focus.1);
         let lines: Vec<&str> = text.lines().collect();
         let at = lines.iter().position(|line| {
             line.starts_with("hit ")
                 && line.contains(&ref_atom)
-                && line.contains(&anchors_atom)
+                && line.contains(&evidence_atoms)
                 && line.contains(&focus_atom)
         })?;
         let mut records = format!("{}\n", lines[at]);
@@ -1444,10 +1470,10 @@ impl ResultsView {
             return;
         };
         let body = self.search_body(result, cx);
-        let selected = self.selected_hit().map(|hit| hit.focus);
+        let selected = self.selected_hit().map(|hit| hit.id());
         self.body = body;
         self.rebuild_selectables();
-        let row = selected.and_then(|focus| self.row_of_focus(focus));
+        let row = selected.and_then(|id| self.row_of_hit(|hit| hit.id() == id));
         self.select(row.unwrap_or(0), cx);
         cx.notify();
     }
@@ -1497,7 +1523,9 @@ impl ResultsView {
     /// to. What the person does with them goes on: the list stays where it
     /// is scrolled to and the selected hit stays selected, unless it is the
     /// first row and nobody went to it (`placed`). Returns whether that hit
-    /// is still there. An answer without a result (indexing failed) keeps the
+    /// is still there; if not, another hit of its messages is selected, as
+    /// Hybrid has one hit for all of them, of the kind that ranks best so
+    /// far. An answer without a result (indexing failed) keeps the
     /// rows and shows its error.
     pub fn update_response(
         &mut self,
@@ -1516,27 +1544,32 @@ impl ResultsView {
         let selected = self
             .selected_hit()
             .filter(|_| placed || self.selected != Some(0))
-            .map(|hit| hit.focus);
+            .map(|hit| hit.id());
         let running = self.state.clone();
         let offset = self.scroll.offset();
         self.answer(response, &BTreeMap::new(), done, window, cx);
         if !done {
             self.state = running;
         }
-        let row = selected.and_then(|focus| self.row_of_focus(focus));
-        self.selected = row.or((!self.selectables.is_empty()).then_some(0));
+        let row = selected
+            .as_ref()
+            .and_then(|id| self.row_of_hit(|hit| hit.id() == *id));
+        self.selected = row
+            .or_else(|| {
+                let messages = selected.as_ref()?.focus;
+                self.row_of_hit(|hit| hit.focus == messages)
+            })
+            .or((!self.selectables.is_empty()).then_some(0));
         self.scroll.set_offset(offset);
         self.announce_selection(cx);
         cx.notify();
         selected.is_none() || row.is_some()
     }
 
-    /// The row of a within result whose hit is about the messages `focus`.
-    fn row_of_focus(&self, focus: (usize, usize)) -> Option<usize> {
+    /// The first row of a within result whose hit `is` the one looked for.
+    fn row_of_hit(&self, is: impl Fn(&HitModel) -> bool) -> Option<usize> {
         match &self.body {
-            Body::Search(model) => {
-                (0..model.hits).find(|ix| model.hit(*ix).is_some_and(|hit| hit.focus == focus))
-            }
+            Body::Search(model) => (0..model.hits).find(|ix| model.hit(*ix).is_some_and(&is)),
             _ => None,
         }
     }
@@ -2668,8 +2701,7 @@ fn hit_row(
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
     let anchors = hit.anchors.join(",");
-    // Stable domain key: the message range of its conversation.
-    let key = format!("{}-m{}-m{}", hit.conversation_ref, hit.focus.0, hit.focus.1);
+    let key = hit_key(hit);
     let click_view = view.downgrade();
     let anchor_view = view.downgrade();
     let menu_view = view.clone();
@@ -2945,12 +2977,20 @@ fn match_row(
         .into_any_element()
 }
 
+/// The stable key of a hit's elements: its [`HitId`].
+pub fn hit_key(hit: &HitModel) -> String {
+    let evidence = match hit.evidence {
+        AgentHitSource::Dialogue => "dialogue",
+        AgentHitSource::Tool => "tool",
+        AgentHitSource::Thinking => "thinking",
+    };
+    let (start, end) = hit.focus;
+    format!("{}-m{start}-m{end}-{evidence}", hit.conversation_ref)
+}
+
 /// The element id of search hit `hit` in the results view `id` (tests).
 pub fn hit_element_id(id: &str, hit: &HitModel) -> SharedString {
-    SharedString::from(format!(
-        "{id}-hit-{}-m{}-m{}",
-        hit.conversation_ref, hit.focus.0, hit.focus.1
-    ))
+    SharedString::from(format!("{id}-hit-{}", hit_key(hit)))
 }
 
 /// The hit context menu (§5.4).

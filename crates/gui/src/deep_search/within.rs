@@ -45,7 +45,7 @@ use crate::deep_search::controls::{Segment, segmented};
 use crate::deep_search::form::{Defaults, ModeChoice, WithinForm, default_placeholder};
 use crate::deep_search::outline::FormTab;
 use crate::deep_search::panel::{AgentPanel, AgentPanelEvent, KeyState, TabRun, key_failed_text};
-use crate::deep_search::results::{AgentNeed, Body, MatchModel};
+use crate::deep_search::results::{AgentNeed, Body, HitId, MatchModel};
 use crate::deep_search::tips;
 use crate::deep_search::worker::{AgentJob, AgentJobKind};
 use crate::globals::{app_state, same_path, update_app_state};
@@ -135,8 +135,8 @@ pub struct WithinTab {
     /// goes on from it instead of showing it, also while another search's hit
     /// covers it there ([`AgentPanel::is_position_shown`]).
     pub(super) placed: bool,
-    /// The messages of the Semantic or Hybrid hit shown last.
-    opened: Option<(usize, usize)>,
+    /// The Semantic or Hybrid hit shown last.
+    opened: Option<HitId>,
     /// The search hit whose highlights the viewer shows instead of a live
     /// search's matches.
     viewer_hit: Option<HitOrigin>,
@@ -497,7 +497,7 @@ impl AgentPanel {
             return;
         };
         if self.within.live.is_none() {
-            let hit = results.selected_hit().map(|hit| hit.focus);
+            let hit = results.selected_hit().map(|hit| hit.id());
             self.within.placed = hit.is_some() && hit == self.within.opened;
             cx.notify();
         } else if self.within.cursor.0 != row {
@@ -510,7 +510,7 @@ impl AgentPanel {
     /// The transcript goes to the selected Semantic or Hybrid hit.
     pub(super) fn within_hit_opened(&mut self, cx: &mut Context<Self>) {
         let hit = self.within.run.results.read(cx).selected_hit();
-        self.within.opened = hit.map(|hit| hit.focus);
+        self.within.opened = hit.map(|hit| hit.id());
         self.within.placed = true;
         cx.notify();
     }
@@ -674,6 +674,8 @@ impl AgentPanel {
             ),
             _ => None,
         };
+        // The row is a message, and a Lexical or Exact `agent within` has one
+        // hit per message, whatever its evidence.
         let hit = model.as_ref().and_then(|model| {
             (0..model.hits)
                 .filter_map(|ix| model.hit(ix))

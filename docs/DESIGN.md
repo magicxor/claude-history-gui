@@ -3107,7 +3107,9 @@ the app quits when no windows remain.
      (`MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS`, which the headless `agent within` keeps). It answers from what is
      embedded (`AgentReply::Partial`; in Hybrid the lexical matches at least), embeds the rest in slices of about 1 s,
      answers again after the first slice and then at most every 3 s, and ends with `Done`. An update keeps the scroll
-     position and the selected hit; the first row stays selected if nobody went to it. In Hybrid the tool passages
+     position and the selected hit; the first row stays selected if nobody went to it. A hit is known by core's
+     identity (`HitId`: conversation, message range and evidence), as the text, the tool calls and the thinking of the
+     same messages are hits of their own; selection, position and element ids go by it. In Hybrid the tool passages
      depend on the query, so each query embeds its own. Cancel, a new search, an emptied query, another conversation and
      closing the panel stop it, and what was embedded is saved; the last two only until the conversation is shown again
      with the same query, then it goes on by itself.
