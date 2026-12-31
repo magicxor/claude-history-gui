@@ -6,11 +6,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use claude_history_core::display_format::HighlightQuery;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px};
 
 use super::{probe, render, viewer_of};
+use crate::list::rows::{RowContext, build_row_model, literal_mode};
 use crate::test_support::TestWorld;
-use crate::test_support::fixtures_list::{ListFixture, SessionSpec};
+use crate::test_support::fixtures_list::{ListFixture, SessionSpec, install_fake_embedder};
 use crate::test_support::fixtures_viewer::wait_viewer_ready;
 use crate::viewer::ViewerPane;
 use crate::viewer::nav;
@@ -470,4 +472,105 @@ fn a_click_on_the_shown_row_brings_its_hit_back(cx: &mut TestAppContext) {
     // Erasing a Deep search query drops only a hit a Deep search opened.
     viewer.update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
     assert!(cx.read(|cx| viewer.read(cx).list_hit().is_some()));
+}
+
+/// The highlighted pieces of the selected row's preview and context lines.
+fn row_highlights(f: &ListFixture, cx: &TestAppContext) -> Vec<String> {
+    f.read(cx, |list, _| {
+        let browser = list.browser();
+        let query = HighlightQuery::parse(browser.query());
+        let ctx = RowContext {
+            query: &query,
+            now: chrono::Local::now(),
+            literal: literal_mode(browser.query()),
+            multiple_sources: false,
+            pane_width_px: 900.0,
+            rem_px: 16.0,
+        };
+        let row = build_row_model(browser, browser.selected().unwrap(), &ctx).unwrap();
+        [Some(row.preview), row.context]
+            .into_iter()
+            .flatten()
+            .flat_map(|line| {
+                let pieces = line.highlights.iter();
+                pieces
+                    .map(|&(start, end)| line.text[start..end].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    })
+}
+
+/// (fork) Letter case never matters in the list's literals: the session is
+/// found, its row and the previewed transcript highlight the text as it is
+/// written, in both search modes.
+#[gpui_kit::test]
+fn literals_in_another_letter_case_are_found_and_highlighted(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let mut messages = filler(6);
+    messages.push(("user", "raise the max_tokens limit please".to_string()));
+    messages.push(("assistant", "вот ПРОВЕРКА поиска в тексте".to_string()));
+    let path = session(&world, 1, &messages, 1);
+    let decoy = [
+        ("user", "raise the max tokens limit".to_string()),
+        ("assistant", "проверка другого поиска".to_string()),
+    ];
+    session(&world, 2, &decoy, 48);
+    ListFixture::init_app(cx, &world, &[]);
+    install_fake_embedder(cx);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    for (semantic, queries) in [
+        (
+            false,
+            [
+                ("MAX_TOKENS", "max_tokens"),
+                ("raise \"Max_Tokens Limit\"", "max_tokens limit"),
+                ("\"Проверка Поиска\"", "ПРОВЕРКА поиска"),
+            ],
+        ),
+        (
+            true,
+            [
+                ("raise \"MAX_TOKENS\"", "max_tokens"),
+                ("\"Max_Tokens Limit\"", "max_tokens limit"),
+                ("тексте \"Проверка Поиска\"", "ПРОВЕРКА поиска"),
+            ],
+        ),
+    ] {
+        if semantic {
+            f.press(cx, "ctrl-t");
+        }
+        for (query, written) in queries {
+            f.type_text(cx, query);
+            let viewer = preview(cx, &f);
+            assert_eq!(
+                f.paths(cx),
+                std::slice::from_ref(&path),
+                "{query} semantic {semantic}"
+            );
+            let row = row_highlights(&f, cx);
+            assert!(row.iter().any(|piece| piece == written), "{query}: {row:?}");
+            let matches: Vec<(String, Emphasis)> = cx.read(|cx| {
+                let viewer = viewer.read(cx);
+                let items = viewer.items().unwrap();
+                let matches = viewer.hit_matches().expect("highlighted");
+                let texts = matches.iter().flat_map(|(&item, matches)| {
+                    let segments = &items[item].segments;
+                    matches.iter().map(move |(segment, range, emphasis)| {
+                        (
+                            segments[*segment].text[range.clone()].to_string(),
+                            *emphasis,
+                        )
+                    })
+                });
+                texts.collect()
+            });
+            assert!(
+                matches.contains(&(written.to_string(), Emphasis::Hit)),
+                "{query} semantic {semantic}: {matches:?}"
+            );
+            f.press(cx, "escape");
+            f.wait_idle(cx);
+        }
+    }
 }

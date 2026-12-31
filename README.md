@@ -56,7 +56,8 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
 * Search as you type. **Lexical** search (with highlighted matches and a literal mode for quoted text) or
   **semantic** search (local embedding model, snowflake-arctic-embed-xs, about 90 MB, downloaded automatically; conversations
   are embedded in the background, and a search answers from those embedded so far, or lexically while none of them matches).
-  Ctrl+T toggles the mode.
+  Ctrl+T toggles the mode. Letter case never matters in the app's searches: `MAX_TOKENS` and `"Max_Tokens"` find
+  `max_tokens`.
 * While you search, the selected result opens in the viewer at the match: scrolled to a line that matches the query
   (for a semantic result, the passage its row shows), with that message marked and the query's matches
   highlighted. Typing more moves it to the new match.
@@ -100,7 +101,7 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
   (message ranges). Within searches while you type in the Lexical (all your words in one message) and Exact modes,
   finds and highlights every match and steps through them with F3 / Shift+F3; Semantic and Hybrid run on Enter and
   update their results while the conversation is being indexed.
-  Every result can show the exact text the CLI would print.
+  Every result can show its text in the agent protocol, as the CLI prints it.
 * The same protocol runs headless as `claude-history-gui agent ...`.
 
 **Session actions**
@@ -235,7 +236,10 @@ conversation's semantic turns as JSON lines to PATH without opening a window.
 ### Agent subcommand (headless)
 
 `claude-history-gui agent search|within|read|outline ...` speaks the same protocol as the original CLI's
-`claude-history agent ...` (same output and exit codes, no window):
+`claude-history agent ...` (same output and exit codes, no window). One rule differs from the searches in the app, for
+compatibility with the original CLI: a quoted phrase, the phrase of `--exact` or a word with `_` that contains a capital
+letter matches that exact letter case only (`"max_tokens"` finds `MAX_TOKENS`, `"MAX_TOKENS"` does not find
+`max_tokens`).
 
 | Command | Arguments | Options |
 |---|---|---|
@@ -293,8 +297,8 @@ old model download is removed. Codex exec runs and subagent transcripts are neve
 finds them.
 
 **Exact text.** Quoted text works in semantic mode too: `deployment "DEPLOYMENT_TOKEN"` finds conversations about
-deployment whose matching passage also contains `DEPLOYMENT_TOKEN`. A query that is only quoted text returns exact
-matches, newest first.
+deployment whose matching passage also contains `DEPLOYMENT_TOKEN`, in any letter case. A query that is only quoted text
+returns exact matches, newest first.
 
 **Deep search.** Its semantic and hybrid modes rank what is already embedded and never start embedding themselves,
 so indexing never slows a search down. Run Generate semantic cache first to make sure everything is covered.

@@ -6,8 +6,10 @@ use crate::agent::transcript::{
 };
 use crate::agent::visibility::ContentVisibility;
 use crate::history::authored_text;
-use crate::search::literal::Literal;
+use crate::search::literal::{LetterCase, Literal};
 use crate::search::query::ParsedQuery;
+#[cfg(test)]
+use crate::search::query::is_quoted_only;
 use crate::text_match::{contains_cjk, contains_prefix_match, normalize_for_search};
 use chrono::{DateTime, Local};
 use std::cmp::Ordering;
@@ -44,6 +46,8 @@ pub struct AgentRetrievalOptions {
     /// When no message matches every query term, return the messages that
     /// match some of them, best first, instead of nothing.
     pub partial_matches: bool,
+    /// Letter case in the query's literals (fork).
+    pub letter_case: LetterCase,
 }
 
 impl Default for AgentRetrievalOptions {
@@ -53,6 +57,7 @@ impl Default for AgentRetrievalOptions {
             limit: 10,
             user_only: false,
             partial_matches: false,
+            letter_case: LetterCase::Smart,
         }
     }
 }
@@ -138,7 +143,7 @@ pub fn retrieve_agent_hits_for_targets(
             )
         })
         .collect::<Vec<_>>();
-    let prefer_dialogue = ParsedQuery::parse(query).is_quoted_only();
+    let prefer_dialogue = is_quoted_only(query);
     sort_candidates(&mut candidates, prefer_dialogue);
     candidates.truncate(options.limit);
     candidates
@@ -156,7 +161,7 @@ fn retrieve_agent_hit_candidates(
         return Vec::new();
     }
 
-    let parsed = ParsedQuery::parse(query);
+    let parsed = ParsedQuery::parse(query, options.letter_case);
     if parsed.is_effectively_empty() {
         return Vec::new();
     }
@@ -201,17 +206,7 @@ fn lexical_candidates(
         .collect::<Vec<_>>();
     // As in keyword search, a query with CJK text matches its words anywhere.
     let anywhere = contains_cjk(&normalized_query);
-    let identifier_literals = unquoted_terms
-        .iter()
-        .copied()
-        .filter(|term| term.contains('_'))
-        .map(|term| Literal::new(term.to_string()));
-    let literal_filters = parsed
-        .literals()
-        .iter()
-        .cloned()
-        .chain(identifier_literals)
-        .collect::<Vec<_>>();
+    let literal_filters = parsed.all_literals();
 
     if query_words.is_empty() && literal_filters.is_empty() {
         return Vec::new();

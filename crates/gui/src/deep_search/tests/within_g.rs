@@ -17,7 +17,7 @@ use crate::model::AgentTab;
 use crate::persist::{RememberedSortOrder, RememberedWithinMode};
 use crate::test_support::fixtures_agent::{
     AgentEmbedderControl, SessionBuilder, agent_corpus, copy_outside_roots, install_agent_embedder,
-    outline_session, project_cwd,
+    letter_case_session, outline_session, project_cwd,
 };
 use crate::test_support::fixtures_list::Gate;
 use crate::test_support::fixtures_viewer::{single_file_viewer, wait_viewer_ready};
@@ -167,6 +167,73 @@ fn live_results_have_agent_text_on_demand(cx: &mut TestAppContext) {
     // Another query shows its rows again.
     search(&f, cx, "token");
     assert_eq!(f.probe(cx, "agent.text_shown"), "false");
+}
+
+/// (fork) Letter case never matters: every mode finds the `_` word and the
+/// phrase written in another case, the transcript highlights them, and the
+/// agent text of a live result has the same message.
+#[gpui_kit::test]
+fn literals_in_another_letter_case_are_found_and_highlighted(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let path = letter_case_session(&world);
+    let f = PanelFixture::open(cx, &world, &[], &corpus.login, AgentTab::Within);
+    install_agent_embedder(cx);
+    f.open_conversation(cx, &path, Some(AgentTab::Within));
+    for (mode, query, written, ordinal) in [
+        (ModeChoice::Lexical, "MAX_TOKENS", "max_tokens", 1),
+        (
+            ModeChoice::Lexical,
+            "\"Проверка Поиска\"",
+            "ПРОВЕРКА поиска",
+            3,
+        ),
+        (
+            ModeChoice::Exact,
+            "The Max_Tokens Limit",
+            "the max_tokens limit",
+            1,
+        ),
+        (ModeChoice::Exact, "Проверка Поиска", "ПРОВЕРКА поиска", 3),
+    ] {
+        f.with(cx, |panel, _, cx| panel.set_within_mode(mode, cx));
+        search(&f, cx, "");
+        cx.simulate_keystrokes(f.handle, "secondary-a backspace");
+        search(&f, cx, query);
+        let model = matches(cx, &f.panel);
+        assert_eq!((model.rows(), model.found.total), (1, 1), "{query}");
+        assert_eq!(model.row(0).ordinal, Some(ordinal));
+        let current = cx.read(|cx| viewer(&f, cx).current_match_text());
+        assert_eq!(current.as_deref(), Some(written));
+        let results = f.results(cx, AgentTab::Within);
+        cx.update_window(f.handle, |_, window, cx| {
+            results.update(cx, |results, cx| results.set_text_shown(true, window, cx))
+        })
+        .unwrap();
+        f.wait_idle(cx);
+        f.render(cx);
+        let text = f.probe(cx, "agent.text");
+        assert!(
+            text.contains("hits=1") && text.contains(&format!("focus=m{ordinal}..m{ordinal}")),
+            "{query}: {text}"
+        );
+    }
+    for mode in [ModeChoice::Semantic, ModeChoice::Hybrid] {
+        for (query, ordinal) in [
+            ("limit \"MAX_TOKENS\"", 1),
+            ("тексте \"Проверка Поиска\"", 3),
+        ] {
+            start(&f, cx, mode, query);
+            f.wait_idle(cx);
+            let hits = hits(&f, cx);
+            assert!(!hits.is_empty(), "{mode:?} {query}");
+            assert!(
+                hits.iter()
+                    .all(|&(start, end)| (start..=end).contains(&ordinal)),
+                "{mode:?} {query}: {hits:?}"
+            );
+        }
+    }
 }
 
 /// The mode and the order are remembered for the next panel; an agent result

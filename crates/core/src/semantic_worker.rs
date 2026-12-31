@@ -1157,7 +1157,7 @@ fn indexed_literal_semantic_response(
         }
     }
     let scope = |doc: u32| in_scope.get(doc as usize).copied().unwrap_or(false);
-    let mut ranking = texts.search(parsed.raw(), chrono::Local::now(), &scope, false);
+    let mut ranking = texts.search(parsed, chrono::Local::now(), &scope, false);
     let filtered: Vec<usize> = ranking
         .complete()
         .iter()
@@ -1353,6 +1353,7 @@ mod tests {
     use super::test_support::{fake_embedder_factory, sandbox_config};
     use super::*;
     use crate::history::Conversation;
+    use crate::search::literal::LetterCase;
     use crate::semantic::test_fixtures::{SemanticConversationFixture, beta_hit_metadata};
     use chrono::{Duration as ChronoDuration, Local};
     use std::sync::atomic::AtomicUsize;
@@ -1391,7 +1392,7 @@ mod tests {
         .expect("send scope");
         tx.send(SemanticWorkerCommand::Search {
             generation: 1,
-            query: ParsedQuery::parse(query),
+            query: ParsedQuery::parse(query, LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm,
@@ -1525,7 +1526,7 @@ mod tests {
     ) {
         tx.send(SemanticWorkerCommand::Search {
             generation,
-            query: ParsedQuery::parse(query),
+            query: ParsedQuery::parse(query, LetterCase::Ignore),
             corpus_version: version,
             scope_version: version,
             prewarm,
@@ -1574,7 +1575,7 @@ mod tests {
                 prewarm: false,
             },
             &[],
-            &ParsedQuery::parse("beta"),
+            &ParsedQuery::parse("beta", LetterCase::Ignore),
         );
 
         assert_eq!(response.generation, 7);
@@ -2156,7 +2157,7 @@ mod tests {
                 doc("session-b.jsonl"),
                 doc("session-d.jsonl"),
             ],
-            &ParsedQuery::parse("\"title sentinel\""),
+            &ParsedQuery::parse("\"title sentinel\"", LetterCase::Ignore),
         );
 
         assert_eq!(
@@ -2198,7 +2199,7 @@ mod tests {
         .expect("send scope");
         tx.send(SemanticWorkerCommand::Search {
             generation: 1,
-            query: ParsedQuery::parse("\"title sentinel\""),
+            query: ParsedQuery::parse("\"title sentinel\"", LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,
@@ -2254,7 +2255,7 @@ mod tests {
             false,
             &corpus,
             &[0],
-            &ParsedQuery::parse("\"Needle Phrase\""),
+            &ParsedQuery::parse("\"Needle Phrase\"", LetterCase::Ignore),
         );
         assert_eq!(response.filtered, vec![0]);
         assert_eq!(response.progress, SemanticProgress::Complete);
@@ -2272,23 +2273,23 @@ mod tests {
             format!("…{} Needle Phrase {}…", &before[..80], &after[..79])
         );
         assert_eq!(metadata.score_breakdown.hybrid, 0.0);
-        // Smart case: a capitalized literal does not match lower case.
-        let response = exact_literal_semantic_response(
-            9,
-            false,
-            &corpus,
-            &[0],
-            &ParsedQuery::parse("\"needle phrase\""),
-        );
-        assert_eq!(response.filtered, vec![0]);
-        let response = exact_literal_semantic_response(
-            9,
-            false,
-            &corpus,
-            &[0],
-            &ParsedQuery::parse("\"NEEDLE PHRASE\""),
-        );
-        assert!(response.filtered.is_empty());
+        // Letter case never matters, and the evidence shows the text as it is.
+        for query in ["\"needle phrase\"", "\"NEEDLE PHRASE\""] {
+            let response = exact_literal_semantic_response(
+                9,
+                false,
+                &corpus,
+                &[0],
+                &ParsedQuery::parse(query, LetterCase::Ignore),
+            );
+            assert_eq!(response.filtered, vec![0], "{query}");
+            assert!(
+                response.metadata[&0]
+                    .explanation
+                    .evidence_preview
+                    .contains("Needle Phrase")
+            );
+        }
     }
 
     #[test]
@@ -2365,7 +2366,7 @@ mod tests {
         );
         let request = SemanticSearchRequest {
             generation: 1,
-            query: ParsedQuery::parse("visible"),
+            query: ParsedQuery::parse("visible", LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,
@@ -2400,7 +2401,7 @@ mod tests {
         .unwrap();
         tx.send(SemanticWorkerCommand::Search {
             generation: 3,
-            query: ParsedQuery::parse("beta"),
+            query: ParsedQuery::parse("beta", LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,
@@ -2463,7 +2464,7 @@ mod tests {
         // The embedder is created once per worker and reused.
         tx.send(SemanticWorkerCommand::Search {
             generation: 4,
-            query: ParsedQuery::parse("alpha"),
+            query: ParsedQuery::parse("alpha", LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,
@@ -2496,7 +2497,7 @@ mod tests {
 
         tx.send(SemanticWorkerCommand::Search {
             generation: 2,
-            query: ParsedQuery::parse("dialogue"),
+            query: ParsedQuery::parse("dialogue", LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,
@@ -2602,7 +2603,7 @@ mod tests {
         .unwrap();
         tx.send(SemanticWorkerCommand::Search {
             generation: 1,
-            query: ParsedQuery::parse("baking recipes"),
+            query: ParsedQuery::parse("baking recipes", LetterCase::Ignore),
             corpus_version: 1,
             scope_version: 1,
             prewarm: false,

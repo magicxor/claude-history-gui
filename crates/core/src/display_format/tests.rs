@@ -481,7 +481,8 @@ fn highlight_query_covers_all_terms_only_with_every_word_and_literal() {
 
     let query = HighlightQuery::parse("deploy \"API_KEY\"");
     assert!(query.covers_all_terms("deploy the API_KEY"));
-    assert!(!query.covers_all_terms("deploy the api_key"));
+    assert!(query.covers_all_terms("deploy the api_key"));
+    assert!(!query.covers_all_terms("deploy the api key"));
     assert!(!query.covers_all_terms("API_KEY"));
 
     // No terms at all: anything covers it.
@@ -517,12 +518,33 @@ fn quoted_list_highlighting_matches_multiword_literal_phrase() {
 }
 
 #[test]
-fn quoted_list_highlighting_respects_smart_case() {
-    let query = HighlightQuery::parse("\"Beta Gamma\"");
-    assert_eq!(
-        query_highlighted(&query, "beta gamma then Beta Gamma"),
-        vec!["Beta Gamma"]
-    );
+fn literal_highlighting_ignores_letter_case() {
+    for (query, text, expected) in [
+        (
+            "\"Beta Gamma\"",
+            "beta gamma then Beta Gamma",
+            vec!["beta gamma", "Beta Gamma"],
+        ),
+        (
+            "MAX_TOKENS",
+            "max_tokens or Max_Tokens",
+            vec!["max_tokens", "Max_Tokens"],
+        ),
+        (
+            "\"Проверка Поиска\" Имя_Файла",
+            "ПРОВЕРКА поиска, имя_файла",
+            vec!["ПРОВЕРКА поиска", "имя_файла"],
+        ),
+        ("\"Große Straße\"", "GROSSE STRASSE", vec!["GROSSE STRASSE"]),
+    ] {
+        let list = HighlightQuery::parse(query);
+        assert_eq!(query_highlighted(&list, text), expected, "{query}");
+        assert!(list.has_match(text) && list.covers_all_terms(text));
+        let viewer = ViewSearchQuery::parse(query);
+        assert_eq!(viewer.match_ranges(text), list.match_ranges(text));
+    }
+    let exact = ViewSearchQuery::exact("Поиск По Phrase");
+    assert_eq!(exact.match_ranges("поиск по phrase").len(), 1);
 }
 
 #[test]
@@ -530,7 +552,8 @@ fn highlight_query_match_helpers() {
     let query = HighlightQuery::parse("alpha \"Exact\"");
     assert!(query.has_match("ALPHA"));
     assert!(query.has_match("an Exact one"));
-    assert!(!query.has_match("an exact one"));
+    assert!(query.has_match("an exact one"));
+    assert!(!query.has_match("an inexact one"));
     assert!(query.has_literal_match("Exact"));
     assert!(query.needs_literal_context("alpha only"));
     assert!(!query.needs_literal_context("alpha Exact"));
@@ -579,8 +602,8 @@ fn dedupe_context_specs_is_case_insensitive_per_kind_and_capped() {
     let specs = vec![
         ContextMatchSpec::Normalized("Alpha".to_string()),
         ContextMatchSpec::Normalized("alpha".to_string()),
-        ContextMatchSpec::Literal(Literal::new("alpha".to_string())),
-        ContextMatchSpec::Literal(Literal::new("ALPHA".to_string())),
+        ContextMatchSpec::Literal(Literal::new("alpha", LetterCase::Ignore)),
+        ContextMatchSpec::Literal(Literal::new("ALPHA", LetterCase::Ignore)),
     ];
     let deduped = dedupe_context_specs(&specs);
     assert_eq!(
@@ -601,7 +624,7 @@ fn find_all_spec_hits_are_sorted_by_position() {
     let text = "beta alpha beta";
     let specs = vec![
         ContextMatchSpec::Normalized("alpha".to_string()),
-        ContextMatchSpec::Literal(Literal::new("beta".to_string())),
+        ContextMatchSpec::Literal(Literal::new("beta", LetterCase::Ignore)),
     ];
     let hits = find_all_spec_hits(text, &specs, None);
     assert_eq!(
@@ -1032,7 +1055,7 @@ fn lexical_mixed_query_cached_context_uses_unquoted_and_literals() {
     let evidence = crate::search::build_lexical_evidence(
         &conversation.full_text,
         &conversation.preview,
-        &ParsedQuery::parse("hidden_unquoted \"exact_literal\""),
+        &ParsedQuery::parse("hidden_unquoted \"exact_literal\"", LetterCase::Ignore),
     )
     .unwrap();
     let ctx =
@@ -1058,7 +1081,7 @@ fn evidence_windows_give_the_same_context_as_the_full_text() {
     ];
     for full_text in &texts {
         for query in ["needle", "needle \"other_needle\""] {
-            let parsed = ParsedQuery::parse(query);
+            let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
             let preview = "unrelated preview";
             let ranges =
                 crate::search::evidence::full_text_context_ranges(full_text, preview, &parsed)
@@ -1340,7 +1363,7 @@ fn lexical_unquoted_render_shows_cached_hidden_full_text_context() {
     let evidence = crate::search::build_lexical_evidence(
         &conversation.full_text,
         &conversation.preview,
-        &ParsedQuery::parse("hiddenneedle"),
+        &ParsedQuery::parse("hiddenneedle", LetterCase::Ignore),
     )
     .unwrap();
     let preview = row_preview(

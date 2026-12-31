@@ -20,9 +20,9 @@ use crate::browser::SemanticResultMetadata;
 use crate::history::Conversation;
 use crate::search::LexicalEvidence;
 use crate::search::evidence::select_hidden_context_ranges;
-use crate::search::literal::{Literal, match_literal_ranges};
+use crate::search::literal::{LetterCase, Literal, match_literal_ranges};
 use crate::search::normalize_for_search;
-use crate::search::query::ParsedQuery;
+use crate::search::query::{ParsedQuery, is_quoted_only};
 use crate::semantic::types::SemanticRationaleKind;
 use crate::text_match::{
     NormalizedForm, NormalizedText, contains_cjk, is_word_separator, word_match_ranges,
@@ -915,7 +915,7 @@ fn merge_separated_ranges_in_lines(text: &str, ranges: Vec<(usize, usize)>) -> V
 /// A line matches when any query word matches it as keyword search matches
 /// conversations (normalized and case-folded, at word starts, anywhere when
 /// the query has CJK text) or a quoted or `_` literal matches it (word start,
-/// smart case), as [`HighlightQuery::has_match`].
+/// whatever the letter case), as [`HighlightQuery::has_match`].
 ///
 /// Fork additions for viewers that search multi-line texts (the GUI's
 /// segments, [`crate::view::DocSearchIndex`]): [`Self::match_ranges`] and
@@ -936,7 +936,7 @@ impl ViewSearchQuery {
     /// it: a query of quoted literals only keeps them, any other becomes one
     /// literal without its quotes (fork; the GUI's Within tab).
     pub fn exact(query: &str) -> Self {
-        if ParsedQuery::parse(query).is_quoted_only() {
+        if is_quoted_only(query) {
             return Self::parse(query);
         }
         let phrase = query.replace('"', "");
@@ -1010,8 +1010,9 @@ impl ViewSearchQuery {
 /// A list query prepared for highlighting.
 ///
 /// Literals are the quoted literals plus unquoted terms containing `_`
-/// (identifier literals: matched at word starts, smart case). The remaining
-/// unquoted terms are normalized with
+/// (identifier literals). Both match at word starts and ignore letter case
+/// ([`LetterCase::Ignore`]), like the searches whose results the app
+/// highlights with this. The remaining unquoted terms are normalized with
 /// [`crate::search::normalize_for_search`].
 #[derive(Clone, Debug, Default)]
 pub struct HighlightQuery {
@@ -1021,27 +1022,16 @@ pub struct HighlightQuery {
 
 impl HighlightQuery {
     pub fn parse(query: &str) -> Self {
-        let parsed = ParsedQuery::parse(query);
-        let unquoted_terms = parsed.unquoted().split_whitespace().collect::<Vec<_>>();
-        let identifier_literals = unquoted_terms
-            .iter()
-            .copied()
-            .filter(|term| term.contains('_'))
-            .map(|term| Literal::new(term.to_string()))
-            .collect::<Vec<_>>();
-        let unquoted = unquoted_terms
-            .into_iter()
+        let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
+        let unquoted = parsed
+            .unquoted()
+            .split_whitespace()
             .filter(|term| !term.contains('_'))
             .collect::<Vec<_>>()
             .join(" ");
         Self {
             unquoted: normalize_highlight_query(&unquoted),
-            literals: parsed
-                .literals()
-                .iter()
-                .cloned()
-                .chain(identifier_literals)
-                .collect(),
+            literals: parsed.all_literals(),
         }
     }
 
@@ -1152,7 +1142,7 @@ impl HighlightQuery {
 pub enum ContextMatchSpec {
     /// A normalized term, matched as keyword search counts it (folded; at word starts, or anywhere when it has CJK text; see [`NormalizedText::query_ranges`]).
     Normalized(String),
-    /// A literal (matched at word starts, smart case).
+    /// A literal (matched at word starts, letter case as the query was parsed).
     Literal(Literal),
 }
 

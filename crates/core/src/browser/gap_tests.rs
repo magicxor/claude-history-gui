@@ -5,6 +5,7 @@
 
 use super::corpus::CorpusEdit;
 use super::test_helpers::*;
+use super::types::parse_list_query;
 use super::*;
 use crate::history::LoaderMessage;
 use crate::history::model::SourceKind;
@@ -1121,7 +1122,7 @@ fn apply_renamed_is_equivalent_to_rename_conversation() {
         search::search(
             split.conversations(),
             &split.searchable,
-            "renamed",
+            &parse_list_query("renamed"),
             Local::now()
         )
         .contains(&1)

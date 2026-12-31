@@ -13,7 +13,8 @@
 //! `agent within` embeds at most
 //! [`semantic::types::MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS`] missing
 //! passages, as upstream. A GUI searches through
-//! [`AgentService::respond_within_indexing`] instead, which has no limit.
+//! [`AgentService::respond_within_indexing`] instead, which has no limit, and
+//! ignores letter case ([`AgentService::with_letter_case`]).
 
 use crate::agent;
 use crate::agent::args::{
@@ -29,7 +30,9 @@ use crate::env::HistoryEnv;
 use crate::error::{AppError, Result};
 use crate::history;
 use crate::search;
+use crate::search::literal::LetterCase;
 use crate::search::mode::SearchMode;
+use crate::search::query::ParsedQuery;
 use crate::semantic;
 use crate::semantic::embed::SemanticEmbedder;
 use crate::semantic::index::SemanticIndexProgress;
@@ -169,6 +172,7 @@ pub struct AgentService {
     env: HistoryEnv,
     config: ConfigFile,
     embedder_factory: Option<EmbedderFactory>,
+    letter_case: LetterCase,
     notices: RefCell<Vec<AgentNotice>>,
     notice_sink: RefCell<Option<NoticeSink>>,
     transcripts: RefCell<
@@ -267,6 +271,20 @@ impl AgentService {
     pub fn with_notice_sink(self, sink: NoticeSink) -> Self {
         *self.notice_sink.borrow_mut() = Some(sink);
         self
+    }
+
+    /// What letter case means in the literals of a query: the quoted phrases,
+    /// the phrase of Exact mode and the words with `_`. Without it
+    /// [`LetterCase::Smart`], the protocol's rule, which the headless
+    /// subcommand keeps; the GUI's searches ask for [`LetterCase::Ignore`]
+    /// (fork).
+    pub fn with_letter_case(mut self, letter_case: LetterCase) -> Self {
+        self.letter_case = letter_case;
+        self
+    }
+
+    fn parse_query(&self, query: &str) -> ParsedQuery {
+        ParsedQuery::parse(query, self.letter_case)
     }
 
     /// Let `token` cancel the requests this service serves (K7): it is
@@ -554,6 +572,7 @@ impl AgentService {
             all_hits: args.all_hits,
             budget: configured_budget(args.no_budget, args.budget, agent_config.output_chars),
             user_only: args.user_only,
+            letter_case: self.letter_case,
         };
         let mut mode = agent::search::effective_agent_mode(
             &request.query,
@@ -621,9 +640,10 @@ impl AgentService {
         ));
         base_warnings.extend(user_only_warning);
         self.check_cancelled()?;
+        let parsed_query = self.parse_query(&args.query);
         match mode {
             SearchMode::Lexical | SearchMode::Exact => {
-                let ranked = lexically_rank_scoped(ranked_conversations, &args.query, &scoped);
+                let ranked = lexically_rank_scoped(ranked_conversations, &parsed_query, &scoped);
                 self.check_cancelled()?;
                 let warnings = RefCell::new(base_warnings.clone());
                 let mut output = agent::search::run_global_lexical_search_reporting(
@@ -675,7 +695,7 @@ impl AgentService {
                     ),
                     ..request.clone()
                 };
-                let ranked = lexically_rank_scoped(&conversations, &args.query, &scoped);
+                let ranked = lexically_rank_scoped(&conversations, &parsed_query, &scoped);
                 let warnings = RefCell::new(base_warnings.clone());
                 let lexical = agent::search::run_global_lexical_search_reporting(
                     &lexical_request,
@@ -775,6 +795,7 @@ impl AgentService {
             config_mode: agent_config.mode.or(search_config.mode),
             tui_semantic_search: None,
             budget: configured_budget(args.no_budget, args.budget, agent_config.output_chars),
+            letter_case: self.letter_case,
         };
         let mode = agent::search::effective_agent_mode(
             &request.query,
@@ -1400,7 +1421,7 @@ fn run_agent_semantic_hits_for_candidates(
     candidates: &[semantic::index::SemanticIndexCandidate],
     max_new_embeddings: usize,
 ) -> Result<Vec<semantic::types::SemanticHit>> {
-    let parsed = search::query::ParsedQuery::parse(query);
+    let parsed = service.parse_query(query);
     let request = semantic::index::SemanticIndexRequest {
         query: parsed.semantic_text(),
         literal_filters: parsed.literals(),
@@ -1784,7 +1805,7 @@ fn index_agent_candidates(
     /// Giving the last write up would lose what was embedded.
     const LAST_SAVE_WAIT: Duration = Duration::from_secs(10);
 
-    let parsed = search::query::ParsedQuery::parse(query);
+    let parsed = service.parse_query(query);
     let request = semantic::index::SemanticIndexRequest {
         query: parsed.semantic_text(),
         literal_filters: parsed.literals(),
@@ -2194,7 +2215,7 @@ fn agent_protocol_options(
 
 fn lexically_rank_scoped(
     conversations: &[history::Conversation],
-    query: &str,
+    query: &ParsedQuery,
     scoped: &[usize],
 ) -> Vec<usize> {
     let searchable = search::precompute_agent_search_text(conversations);
@@ -2688,6 +2709,110 @@ mode = "hybrid"
         // was downloaded.
         assert!(env.embedding_cache_file().unwrap().is_file());
         assert!(!env.semantic_model_dir().unwrap().exists());
+    }
+
+    /// Every search of the protocol, in every mode: the headless subcommand
+    /// ([`execute`]) keeps smart case, the GUI's service ignores letter case.
+    #[test]
+    fn literals_use_smart_case_unless_the_service_ignores_letter_case() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".claude").join("projects").join("-tmp-p");
+        std::fs::create_dir_all(&project).unwrap();
+        let session = |uuid: &str, texts: [&str; 2]| {
+            let lines = texts.map(user_jsonl_line).join("\n");
+            std::fs::write(project.join(format!("{uuid}.jsonl")), lines).unwrap();
+        };
+        session(SEMANTIC_UUID, ["the max_tokens limit", "проверка поиска"]);
+        const CAPITALS_UUID: &str = "22345678-1234-4234-9234-123456789abc";
+        session(CAPITALS_UUID, ["the MAX_TOKENS limit", "Проверка Поиска"]);
+        let env = HistoryEnv::sandbox(home.path());
+        let run = |request: &AgentRequest, case: Option<LetterCase>| {
+            // No case: exactly what the subcommand runs, with an embedder.
+            let mut service = AgentService::new(env.clone(), ConfigFile::default())
+                .with_embedder_factory(Box::new(|| Ok(Box::new(ConstantEmbedder))));
+            if let Some(case) = case {
+                service = service.with_letter_case(case);
+            }
+            let response = service.respond(request.clone());
+            assert!(response.is_success(), "{}", response.stderr);
+            response
+        };
+        // The conversations with hits, but not those hit as a whole (no
+        // evidence): Exact mode lists one that only holds the words.
+        let found = |response: &AgentResponse| match response.result.as_ref().unwrap() {
+            AgentResult::Search(result) | AgentResult::Within(result) => result
+                .output
+                .hits
+                .iter()
+                .filter(|hit| hit.evidence_score > 0.0)
+                .map(|hit| hit.conversation_ref.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            _ => unreachable!("a search"),
+        };
+
+        // Agent search ranks only embedded passages; Within embeds them.
+        for uuid in [SEMANTIC_UUID, CAPITALS_UUID] {
+            let mut within = AgentWithinArgs::new(uuid, "limit");
+            within.search_mode.semantic = true;
+            assert!(found(&run(&AgentRequest::Within(within), None)) > 0);
+        }
+
+        // (query, exact mode, semantic or hybrid too: they filter by quotes)
+        for (query, exact, filters) in [
+            ("MAX_TOKENS", false, false),
+            ("MAX_TOKENS limit", true, false),
+            ("Проверка Поиска", true, false),
+            ("\"MAX_TOKENS\"", false, false),
+            ("limit \"MAX_TOKENS\"", false, true),
+            ("проверка \"Проверка Поиска\"", false, true),
+        ] {
+            let mut modes = vec![if exact {
+                SearchMode::Exact
+            } else {
+                SearchMode::Lexical
+            }];
+            if filters {
+                modes.extend([SearchMode::Semantic, SearchMode::Hybrid]);
+            }
+            for mode in modes {
+                let mut search = AgentSearchArgs::new(query);
+                search.search_mode.mode = Some(mode);
+                search.flat = true;
+                let search = AgentRequest::Search(search);
+                // The conversation with the other case.
+                let mut within = AgentWithinArgs::new(SEMANTIC_UUID, query);
+                within.search_mode.mode = Some(mode);
+                let within = AgentRequest::Within(within);
+                for (request, smart, ignored) in [(&search, 1, 2), (&within, 0, 1)] {
+                    let headless = run(request, None);
+                    assert_eq!(
+                        found(&headless),
+                        smart,
+                        "{query} {mode:?} headless\n{}",
+                        headless.stdout
+                    );
+                    let explicit = run(request, Some(LetterCase::Smart));
+                    assert_eq!(headless.stdout, explicit.stdout);
+                    let app = run(request, Some(LetterCase::Ignore));
+                    assert_eq!(found(&app), ignored, "{query} {mode:?} in the app");
+                }
+            }
+        }
+        let plain = AgentRequest::Search(AgentSearchArgs::new("MAX_TOKENS"));
+        assert_eq!(
+            execute(&env, &ConfigFile::default(), plain.clone()).stdout,
+            run(&plain, None).stdout
+        );
+
+        // Within without a limit, as the app runs it.
+        let mut within = AgentWithinArgs::new(SEMANTIC_UUID, "limit \"MAX_TOKENS\"");
+        within.search_mode.semantic = true;
+        let response = AgentService::new(env, ConfigFile::default())
+            .with_embedder_factory(Box::new(|| Ok(Box::new(ConstantEmbedder))))
+            .with_letter_case(LetterCase::Ignore)
+            .respond_within_indexing(within, &mut |_| {});
+        assert_eq!(found(&response), 1, "{}", response.stderr);
     }
 
     #[test]

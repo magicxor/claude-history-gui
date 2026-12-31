@@ -421,6 +421,7 @@ fn candidate_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::literal::LetterCase;
     use crate::semantic::cache::{cache_miss_count, empty_embedding_cache};
     use crate::semantic::test_fixtures::{SemanticConversationFixture, beta_hit_metadata};
     use crate::semantic::types::CachedChunk;
@@ -658,7 +659,7 @@ mod tests {
         first.full_text = "visible alpha conversation-level literal needle".into();
         let conversations = vec![first];
         let all = candidates_from(&conversations);
-        let literals = vec![Literal::new("literal needle".to_string())];
+        let literals = vec![Literal::new("literal needle", LetterCase::Ignore)];
         let query = "alpha".to_string();
         let request = SemanticIndexRequest {
             query: &query,
@@ -685,7 +686,7 @@ mod tests {
             vec!["visible alpha", "visible gamma literal needle"],
         )];
         let all = candidates_from(&conversations);
-        let literals = vec![Literal::new("literal needle".to_string())];
+        let literals = vec![Literal::new("literal needle", LetterCase::Ignore)];
         let query = "alpha".to_string();
         let request = SemanticIndexRequest {
             query: &query,
@@ -740,7 +741,7 @@ mod tests {
             conversation("/projects/project-a/session-a.jsonl", vec!["visible alpha"]);
         conversation.full_text = "missing literal".into();
         let all = candidates_from(&[conversation]);
-        let literals = vec![Literal::new("absent needle".to_string())];
+        let literals = vec![Literal::new("absent needle", LetterCase::Ignore)];
         let query = "alpha".to_string();
         let request = SemanticIndexRequest {
             query: &query,

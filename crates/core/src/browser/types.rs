@@ -6,6 +6,7 @@ use crate::error::AppError;
 use crate::history::Provenance;
 use crate::history::actions::refusal;
 use crate::history::model::SourceKind;
+use crate::search::literal::LetterCase;
 use crate::search::mode::TuiSearchMode;
 use crate::search::query::ParsedQuery;
 use crate::semantic::types::{SemanticExplanation, SemanticScoreBreakdown};
@@ -104,13 +105,20 @@ impl From<ListSearchMode> for TuiSearchMode {
     }
 }
 
+/// The list's query, for its lexical and semantic searches and its evidence:
+/// letter case never matters, as in the highlights of the results
+/// (`display_format::HighlightQuery`).
+pub(crate) fn parse_list_query(query: &str) -> ParsedQuery {
+    ParsedQuery::parse(query, LetterCase::Ignore)
+}
+
 /// Whether `query` contains at least one quoted literal.
 ///
 /// Replaces upstream's `list_lines_per_item` (3 or 4 terminal lines per
 /// row): rows reserve the extra "literal context" line exactly when this is
 /// true.
 pub fn query_has_literals(query: &str) -> bool {
-    !ParsedQuery::parse(query).literals().is_empty()
+    !parse_list_query(query).literals().is_empty()
 }
 
 /// Progress of the semantic worker, as reported to the list.

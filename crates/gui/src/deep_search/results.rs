@@ -27,7 +27,7 @@ use claude_history_core::agent::{
 };
 use claude_history_core::browser::{ListHit, ListSortOrder};
 use claude_history_core::search::mode::SearchMode;
-use claude_history_core::search::query::ParsedQuery;
+use claude_history_core::search::query::is_quoted_only;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
@@ -459,8 +459,7 @@ impl SearchModel {
             .iter()
             .filter(|row| matches!(row, SearchRow::Hit(_)))
             .count();
-        let exact_forced =
-            output.mode == SearchMode::Exact && ParsedQuery::parse(&output.query).is_quoted_only();
+        let exact_forced = output.mode == SearchMode::Exact && is_quoted_only(&output.query);
         SearchModel {
             rows,
             mode: output.mode,

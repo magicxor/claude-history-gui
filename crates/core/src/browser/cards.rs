@@ -59,11 +59,12 @@
 //!   reports ends the indicator without a notice.
 
 use super::index::{CorpusIndex, ScopeIndex, card_project_visible};
+use super::types::parse_list_query;
 use super::{Browser, CorpusSnapshot, IndexNotice, ListSearchMode, SNAPSHOT_ROWS, UuidLookup};
 use crate::display_format::group_digits;
 use crate::history::Conversation;
 use crate::search::LexicalEvidence;
-use crate::search::query::ParsedQuery;
+use crate::search::query::is_effectively_empty;
 use crate::store::progress::Indexing;
 use crate::store::{SearchIndex, Snapshot};
 use crate::time_filter::TimeFilter;
@@ -547,8 +548,7 @@ impl Browser {
             .take()
             .or_else(|| self.selected_path());
         let query = self.query.trim().to_string();
-        let parsed = ParsedQuery::parse(&query);
-        let keep_rows = !parsed.is_effectively_empty() && !crate::search::is_uuid(&query);
+        let keep_rows = !is_effectively_empty(&query) && !crate::search::is_uuid(&query);
         let kept_rows: Vec<usize> = if keep_rows {
             match &remap {
                 Some((shown, positions)) if Arc::ptr_eq(shown, &self.conversations) => self
@@ -888,7 +888,7 @@ impl Browser {
         if self.list_search_mode != ListSearchMode::Lexical || self.search_in_flight {
             return;
         }
-        let parsed = ParsedQuery::parse(self.query.trim());
+        let parsed = parse_list_query(self.query.trim());
         if parsed.is_effectively_empty() {
             return;
         }

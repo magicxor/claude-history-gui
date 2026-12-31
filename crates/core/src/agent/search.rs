@@ -9,8 +9,9 @@ use crate::agent::sanitize::sanitize_agent_text;
 use crate::agent::transcript::AgentTranscript;
 use crate::error::{AppError, Result};
 use crate::history::Conversation;
+use crate::search::literal::LetterCase;
 use crate::search::mode::{SearchMode, SearchModeResolution, resolve_search_mode};
-use crate::search::query::ParsedQuery;
+use crate::search::query::{ParsedQuery, is_quoted_only};
 use crate::semantic::types::{SemanticChunkSource, SemanticHit, SemanticScoreBreakdown};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -46,6 +47,8 @@ pub struct AgentSearchRequest {
     /// Retrieve hits only from what the person typed; see
     /// `AgentRetrievalOptions::user_only`.
     pub user_only: bool,
+    /// Letter case in the query's literals (fork).
+    pub letter_case: LetterCase,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +59,8 @@ pub struct AgentWithinRequest {
     pub config_mode: Option<SearchMode>,
     pub tui_semantic_search: Option<bool>,
     pub budget: Option<usize>,
+    /// Letter case in the query's literals (fork).
+    pub letter_case: LetterCase,
 }
 
 #[derive(Clone)]
@@ -190,8 +195,7 @@ pub fn effective_agent_mode(
     config_mode: Option<SearchMode>,
     tui_semantic_search: Option<bool>,
 ) -> SearchMode {
-    let parsed = ParsedQuery::parse(query);
-    if parsed.is_quoted_only() {
+    if is_quoted_only(query) {
         SearchMode::Exact
     } else {
         resolve_search_mode(SearchModeResolution {
@@ -439,6 +443,7 @@ pub fn run_within_search(
             &request.query,
             AgentRetrievalOptions {
                 limit: request.top,
+                letter_case: request.letter_case,
                 ..AgentRetrievalOptions::default()
             },
             conversation,
@@ -462,6 +467,7 @@ pub fn run_within_search(
                     &request.query,
                     AgentRetrievalOptions {
                         limit: candidate_depth,
+                        letter_case: request.letter_case,
                         ..AgentRetrievalOptions::default()
                     },
                     conversation,
@@ -544,7 +550,7 @@ pub fn run_global_lexical_search_reporting(
         .collect::<HashMap<_, _>>();
     // A query without words or literals, such as a lone separator, browses
     // in the TUI; it matches no conversation here.
-    let parsed = ParsedQuery::parse(&request.query);
+    let parsed = ParsedQuery::parse(&request.query, request.letter_case);
     let has_terms = !parsed.literals().is_empty()
         || crate::search::lexical::normalized_query_words(parsed.unquoted())
             .split_whitespace()
@@ -579,6 +585,7 @@ pub fn run_global_lexical_search_reporting(
                     .unwrap_or_else(|| lexical_per_conversation_candidate_depth(request)),
                 user_only: request.user_only,
                 partial_matches: true,
+                letter_case: request.letter_case,
                 ..AgentRetrievalOptions::default()
             },
             conversation,
@@ -588,7 +595,7 @@ pub fn run_global_lexical_search_reporting(
         );
         if conversation_hits.is_empty() && has_terms {
             hits.push(conversation_hit(
-                &request.query,
+                &parsed,
                 conversation,
                 resolved,
                 &transcript,
@@ -757,7 +764,7 @@ fn retrieval_hits(
     transcript: &AgentTranscript,
     mode: SearchMode,
 ) -> Vec<AgentOutputHit> {
-    let search_query = if mode == SearchMode::Exact && !ParsedQuery::parse(query).is_quoted_only() {
+    let search_query = if mode == SearchMode::Exact && !is_quoted_only(query) {
         quote_query(query)
     } else {
         query.to_string()
@@ -780,14 +787,13 @@ fn retrieval_hits(
 /// conversation that keyword search matched outside any one message: in its
 /// title, summary or project. The preview shows the matching field.
 fn conversation_hit(
-    query: &str,
+    parsed: &ParsedQuery,
     conversation: &Conversation,
     resolved: &ResolvedConversation,
     transcript: &AgentTranscript,
     mode: SearchMode,
 ) -> AgentOutputHit {
-    let words =
-        crate::search::lexical::normalized_query_words(ParsedQuery::parse(query).unquoted());
+    let words = crate::search::lexical::normalized_query_words(parsed.unquoted());
     let field_matches = |field: &str| {
         let normalized = crate::text_match::normalize_for_search(field);
         let anywhere = crate::text_match::contains_cjk(&words);
@@ -1483,6 +1489,7 @@ mod tests {
             config_mode: None,
             tui_semantic_search: None,
             budget: None,
+            letter_case: LetterCase::Smart,
         }
     }
 
@@ -1499,6 +1506,7 @@ mod tests {
             all_hits: false,
             budget: None,
             user_only: false,
+            letter_case: LetterCase::Smart,
         }
     }
 
@@ -2581,6 +2589,7 @@ mod tests {
             all_hits: false,
             budget: None,
             user_only: false,
+            letter_case: LetterCase::Smart,
         };
         let hits = vec![
             semantic_hit_with_source(
@@ -2650,6 +2659,7 @@ mod tests {
             all_hits: false,
             budget: None,
             user_only: false,
+            letter_case: LetterCase::Smart,
         };
         let mut hits = (1..=20)
             .map(|index| semantic_hit(0, MessageRange::single(index), "first", 1.0))

@@ -17,8 +17,8 @@ use crate::deep_search::{DeepSearchEvent, Field};
 use crate::globals::{app_state, last_toast};
 use crate::model::{AgentTab, RevealKind};
 use crate::test_support::fixtures_agent::{
-    AgentEmbedderControl, agent_corpus, install_agent_embedder, warm_semantic_cache,
-    workspace_needle_corpus,
+    AgentEmbedderControl, agent_corpus, install_agent_embedder, letter_case_session,
+    warm_semantic_cache, workspace_needle_corpus,
 };
 use crate::test_support::fixtures_list::{Gate, install_failing_embedder};
 use crate::test_support::{TestWorld, recording};
@@ -921,4 +921,78 @@ fn erasing_the_query_drops_the_opened_hits_highlights(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.read(|cx| f.deep.read(cx).query.read(cx).value().is_empty()));
     assert!(cx.read(|cx| viewer.read(cx).list_hit().is_none()));
+}
+
+/// (fork) Letter case never matters: every mode finds the conversation whose
+/// `_` word and phrase are written in another case, its text output has the
+/// hit, and the opened hit is highlighted. The headless subcommand keeps
+/// smart case.
+#[gpui_kit::test]
+fn literals_in_another_letter_case_are_found_and_highlighted(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    agent_corpus(&world);
+    let path = letter_case_session(&world);
+    warm_semantic_cache(&world, &path);
+    let f = DeepFixture::open(cx, &world, &[]);
+    install_agent_embedder(cx);
+    use ModeChoice::{Exact, Hybrid, Lexical, Semantic};
+    for (modes, query, written) in [
+        (vec![Lexical], "MAX_TOKENS", "max_tokens"),
+        (
+            vec![Exact],
+            "The Max_Tokens Limit",
+            // The viewer highlights the words of the phrase.
+            "max_tokens",
+        ),
+        (
+            vec![Lexical, Semantic, Hybrid],
+            "limit \"MAX_TOKENS\"",
+            "max_tokens",
+        ),
+        (
+            vec![Lexical, Semantic, Hybrid],
+            "тексте \"Проверка Поиска\"",
+            "ПРОВЕРКА поиска",
+        ),
+    ] {
+        for mode in modes {
+            f.with(cx, |pane, _, cx| pane.set_mode(mode, cx));
+            f.search(cx, query);
+            let response = f.response(cx);
+            assert!(response.is_success(), "{}", response.stderr);
+            let text = response.text().to_lowercase();
+            assert!(
+                text.contains(&written.to_lowercase()),
+                "{mode:?} {query}: {text}"
+            );
+            f.results
+                .update(cx, |results, cx| results.open_selected(false, cx));
+            cx.run_until_parked();
+            let viewer = cx.read(|cx| f.ws.read(cx).viewer().clone());
+            crate::test_support::fixtures_viewer::wait_viewer_ready(cx, f.handle, &viewer);
+            cx.run_until_parked();
+            f.render(cx);
+            cx.read(|cx| {
+                let viewer = viewer.read(cx);
+                assert_eq!(viewer.target().map(|t| t.path.clone()), Some(path.clone()));
+                let items = viewer.items().unwrap();
+                let matches = viewer.hit_matches().expect("highlighted");
+                let texts: Vec<&str> = matches
+                    .iter()
+                    .flat_map(|(&item, matches)| {
+                        let segments = &items[item].segments;
+                        matches
+                            .iter()
+                            .map(move |(segment, range, _)| &segments[*segment].text[range.clone()])
+                    })
+                    .collect();
+                assert!(
+                    texts.iter().any(|text| text.contains(written)),
+                    "{mode:?} {query}: {texts:?}"
+                );
+            });
+        }
+    }
+    let headless = expected(&world, AgentSearchArgs::new("MAX_TOKENS"));
+    assert!(headless.text().contains(" hits=0"), "{}", headless.text());
 }

@@ -37,6 +37,7 @@ use claude_history_core::agent::search::effective_agent_mode;
 use claude_history_core::agent::{AgentNotice, AgentRequest, AgentResponse, AgentService};
 use claude_history_core::browser::SemanticEmbedderFactory;
 use claude_history_core::config::ConfigFile;
+use claude_history_core::search::literal::LetterCase;
 use claude_history_core::search::mode::SearchMode;
 use claude_history_core::semantic::types::SemanticCancellationToken;
 use gpui_kit::{App, Global};
@@ -608,6 +609,9 @@ fn run_job(inner: &Inner, pending: Pending) {
         let mut service = AgentService::new(env, config)
             .with_embedder_factory(Box::new(move || factory()))
             .with_cancellation(token.clone())
+            // The one difference from the headless subcommand: in the app
+            // letter case never matters, and the transcript highlights that.
+            .with_letter_case(LetterCase::Ignore)
             .with_notice_sink(Box::new(move |notice| {
                 let _ = progress_sender.try_send(AgentReply::Progress {
                     kind: progress_kind.clone(),

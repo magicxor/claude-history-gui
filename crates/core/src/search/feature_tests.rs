@@ -2,10 +2,15 @@
 //! (row id in each test name) that no earlier test covered exactly.
 
 use super::lexical::{SearchableConversation, score_text_debug};
+use super::literal::LetterCase;
 use super::query::ParsedQuery;
 use super::test_fixtures::one_message_conversation;
 use super::{build_lexical_evidence, precompute_search_text, search};
 use chrono::{Duration, Local};
+
+fn parse(query: &str) -> ParsedQuery {
+    ParsedQuery::parse(query, LetterCase::Ignore)
+}
 
 #[test]
 fn s001_parsed_query_predicates() {
@@ -20,7 +25,7 @@ fn s001_parsed_query_predicates() {
         ("words \"and literal\"", false, false),
         ("plain words", false, false),
     ] {
-        let parsed = ParsedQuery::parse(query);
+        let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
         assert_eq!(
             parsed.is_effectively_empty(),
             effectively_empty,
@@ -28,7 +33,7 @@ fn s001_parsed_query_predicates() {
         );
         assert_eq!(parsed.is_quoted_only(), quoted_only, "{query:?}");
     }
-    let parsed = ParsedQuery::parse("intent \"Literal\" \"\"");
+    let parsed = ParsedQuery::parse("intent \"Literal\" \"\"", LetterCase::Ignore);
     assert_eq!(parsed.literals().len(), 1, "empty quotes are dropped");
     assert_eq!(parsed.literals()[0].text(), "Literal");
 }
@@ -117,7 +122,7 @@ fn s013_score_uses_upstream_field_weights_adjacency_and_freshness() {
     ];
     let index = precompute_search_text(&convs);
     let freeze = now + Duration::days(3650);
-    assert_eq!(search(&convs, &index, "tie", freeze), vec![1, 0]);
+    assert_eq!(search(&convs, &index, &parse("tie"), freeze), vec![1, 0]);
 }
 
 #[test]
@@ -128,9 +133,9 @@ fn s012_every_word_must_start_a_word() {
         one_message_conversation("we prefer this", now, None, None, None),
     ];
     let index = precompute_search_text(&convs);
-    assert_eq!(search(&convs, &index, "ref", now), vec![0]);
-    assert_eq!(search(&convs, &index, "ref please", now), vec![0]);
-    assert!(search(&convs, &index, "ref missing", now).is_empty());
+    assert_eq!(search(&convs, &index, &parse("ref"), now), vec![0]);
+    assert_eq!(search(&convs, &index, &parse("ref please"), now), vec![0]);
+    assert!(search(&convs, &index, &parse("ref missing"), now).is_empty());
 }
 
 #[test]
@@ -145,7 +150,7 @@ fn s019_hidden_match_context_is_clustered_into_at_most_three_ranges() {
     let evidence = build_lexical_evidence(
         &conversation.full_text,
         &conversation.preview,
-        &ParsedQuery::parse("needle"),
+        &ParsedQuery::parse("needle", LetterCase::Ignore),
     )
     .unwrap();
     assert_eq!(evidence.context_ranges.len(), 3);
@@ -162,7 +167,7 @@ fn s019_hidden_match_context_is_clustered_into_at_most_three_ranges() {
     let evidence = build_lexical_evidence(
         &close.full_text,
         &close.preview,
-        &ParsedQuery::parse("needle"),
+        &ParsedQuery::parse("needle", LetterCase::Ignore),
     )
     .unwrap();
     assert_eq!(evidence.context_ranges.len(), 1);
@@ -174,7 +179,7 @@ fn s019_hidden_match_context_is_clustered_into_at_most_three_ranges() {
         build_lexical_evidence(
             &shown.full_text,
             &shown.preview,
-            &ParsedQuery::parse("needle")
+            &ParsedQuery::parse("needle", LetterCase::Ignore)
         )
         .is_none()
     );

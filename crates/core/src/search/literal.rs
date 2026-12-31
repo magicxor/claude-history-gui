@@ -1,30 +1,60 @@
 use crate::history::Conversation;
-use crate::text_match::{is_word_start, next_lowercase_candidate, nfc};
+use crate::text_match::{FoldedPhrase, is_word_start, next_lowercase_candidate, nfc};
 use rayon::prelude::*;
 use std::borrow::Borrow;
 
+/// What letter case means in a query's literals, the quoted phrases and the
+/// words with `_`; plain words never depend on it. Whoever reads a query for
+/// a person or a caller chooses ([`ParsedQuery::parse`]): the choice travels
+/// with the parsed query, so searching and highlighting cannot disagree
+/// (fork; upstream always uses smart case).
+///
+/// [`ParsedQuery::parse`]: crate::search::query::ParsedQuery::parse
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LetterCase {
+    /// Upstream's rule, which the headless `agent` subcommand keeps: a
+    /// literal with a capital letter matches that exact case only.
+    #[default]
+    Smart,
+    /// Case never matters: the rule of everything the app shows.
+    Ignore,
+}
+
+/// How a literal compares its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseMode {
     Sensitive,
+    /// Smart case without a capital letter: compares the lowercase forms, as
+    /// upstream (`ß` does not match `SS`).
+    Lowercase,
+    /// Full case folding, as keyword search compares words
+    /// ([`FoldedPhrase`]).
     Insensitive,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Literal {
     text: String,
-    case_mode: CaseMode,
+    matcher: Matcher,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Matcher {
+    Sensitive,
+    Lowercase,
+    Folded(FoldedPhrase),
 }
 
 impl Literal {
-    pub fn new(text: String) -> Self {
+    pub fn new(text: &str, case: LetterCase) -> Self {
         // Conversation texts are NFC (see `history::index`).
-        let text = nfc(&text).into_owned();
-        let case_mode = if text.chars().any(char::is_uppercase) {
-            CaseMode::Sensitive
-        } else {
-            CaseMode::Insensitive
+        let text = nfc(text).into_owned();
+        let matcher = match case {
+            LetterCase::Ignore => Matcher::Folded(FoldedPhrase::new(&text)),
+            LetterCase::Smart if text.chars().any(char::is_uppercase) => Matcher::Sensitive,
+            LetterCase::Smart => Matcher::Lowercase,
         };
-        Self { text, case_mode }
+        Self { text, matcher }
     }
 
     pub fn text(&self) -> &str {
@@ -32,7 +62,11 @@ impl Literal {
     }
 
     pub fn case_mode(&self) -> CaseMode {
-        self.case_mode
+        match self.matcher {
+            Matcher::Sensitive => CaseMode::Sensitive,
+            Matcher::Lowercase => CaseMode::Lowercase,
+            Matcher::Folded(_) => CaseMode::Insensitive,
+        }
     }
 
     /// Whether the literal occurs in `text` starting at a word start.
@@ -54,9 +88,10 @@ impl Literal {
         if self.text.is_empty() {
             return Vec::new();
         }
-        match self.case_mode {
-            CaseMode::Sensitive => find_word_start_ranges(text, &self.text, first_only),
-            CaseMode::Insensitive => find_case_insensitive_ranges(text, &self.text, first_only),
+        match &self.matcher {
+            Matcher::Sensitive => find_word_start_ranges(text, &self.text, first_only),
+            Matcher::Lowercase => find_lowercase_ranges(text, &self.text, first_only),
+            Matcher::Folded(phrase) => phrase.match_ranges(text, first_only),
         }
     }
 }
@@ -160,7 +195,7 @@ fn find_word_start_ranges(text: &str, needle: &str, first_only: bool) -> Vec<(us
     ranges
 }
 
-fn find_case_insensitive_ranges(text: &str, needle: &str, first_only: bool) -> Vec<(usize, usize)> {
+fn find_lowercase_ranges(text: &str, needle: &str, first_only: bool) -> Vec<(usize, usize)> {
     let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
     let Some(&first) = needle_chars.first() else {
         return Vec::new();
@@ -234,8 +269,8 @@ mod tests {
     use super::*;
     use crate::text_match::starts_word;
 
-    /// Char-by-char reference for `find_case_insensitive_ranges`.
-    fn reference_case_insensitive_ranges(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    /// Char-by-char reference for `find_lowercase_ranges`.
+    fn reference_lowercase_ranges(text: &str, needle: &str) -> Vec<(usize, usize)> {
         let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
         let Some(&first) = needle_chars.first() else {
             return Vec::new();
@@ -258,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn case_insensitive_ranges_match_the_char_by_char_reference() {
+    fn lowercase_ranges_match_the_char_by_char_reference() {
         const PIECES: &[&str] = &[
             "a", "A", "b", "ab", "AB", "İ", "i", "I", "K", "\u{212A}", "k", "é", "É", "_", "-",
             " ", ".", "测", "测试", "ß", "ǅ", "1",
@@ -276,8 +311,8 @@ mod tests {
                 .map(|_| PIECES[next(PIECES.len())])
                 .collect();
             assert_eq!(
-                find_case_insensitive_ranges(&text, &needle, false),
-                reference_case_insensitive_ranges(&text, &needle),
+                find_lowercase_ranges(&text, &needle, false),
+                reference_lowercase_ranges(&text, &needle),
                 "{text:?} {needle:?}"
             );
         }
@@ -297,15 +332,36 @@ mod tests {
 
     #[test]
     fn literal_uses_smart_case() {
-        assert!(Literal::new("exact_phrase".to_string()).matches("EXACT_PHRASE"));
-        assert!(!Literal::new("Exact_Phrase".to_string()).matches("exact_phrase"));
-        assert!(Literal::new("Exact_Phrase".to_string()).matches("Exact_Phrase"));
+        assert!(Literal::new("exact_phrase", LetterCase::Smart).matches("EXACT_PHRASE"));
+        assert!(!Literal::new("Exact_Phrase", LetterCase::Smart).matches("exact_phrase"));
+        assert!(Literal::new("Exact_Phrase", LetterCase::Smart).matches("Exact_Phrase"));
+    }
+
+    #[test]
+    fn ignored_case_folds_in_full_and_keeps_word_starts() {
+        for (needle, text, found) in [
+            ("Exact_Phrase", "an EXACT_PHRASE", "EXACT_PHRASE"),
+            ("Проверка Поиска", "вот ПРОВЕРКА ПОИСКА", "ПРОВЕРКА ПОИСКА"),
+            ("Straße", "die STRASSE", "STRASSE"),
+            ("STRASSE", "die Straße", "Straße"),
+            ("Istanbul", "in İSTANBUL", "İSTANBUL"),
+            ("ΛΌΓΟΣ", "ο λόγος", "λόγος"),
+            // NFC: a decomposed query finds composed text.
+            ("Cafe\u{301}", "the CAFÉ", "CAFÉ"),
+        ] {
+            let literal = Literal::new(needle, LetterCase::Ignore);
+            let ranges = literal.match_ranges(text);
+            assert_eq!(ranges.len(), 1, "{needle:?} in {text:?}");
+            assert_eq!(&text[ranges[0].0..ranges[0].1], found);
+            assert_eq!(literal.case_mode(), CaseMode::Insensitive);
+        }
+        assert!(!Literal::new("Config", LetterCase::Ignore).matches("AppConfig"));
     }
 
     #[test]
     fn literal_ranges_use_smart_case() {
-        let insensitive = Literal::new("exact_phrase".to_string());
-        let sensitive = Literal::new("Exact_Phrase".to_string());
+        let insensitive = Literal::new("exact_phrase", LetterCase::Smart);
+        let sensitive = Literal::new("Exact_Phrase", LetterCase::Smart);
 
         assert_eq!(insensitive.match_ranges("EXACT_PHRASE"), vec![(0, 12)]);
         assert_eq!(sensitive.match_ranges("exact_phrase"), Vec::new());
@@ -315,7 +371,7 @@ mod tests {
     #[test]
     fn insensitive_literal_ranges_are_original_text_boundaries() {
         let text = "pre İSTANBUL post";
-        let literal = Literal::new("i\u{307}stanbul".to_string());
+        let literal = Literal::new("i\u{307}stanbul", LetterCase::Smart);
         let ranges = literal.match_ranges(text);
 
         assert_eq!(ranges, vec![(4, 13)]);
@@ -324,7 +380,7 @@ mod tests {
 
     #[test]
     fn insensitive_literal_match_uses_smart_case() {
-        let literal = Literal::new("i\u{307}stanbul".to_string());
+        let literal = Literal::new("i\u{307}stanbul", LetterCase::Smart);
 
         assert!(literal.matches("pre İSTANBUL post"));
         assert!(!literal.matches("pre constantinople post"));
@@ -333,14 +389,14 @@ mod tests {
     #[test]
     fn literal_matches_only_at_word_starts() {
         for case in [
-            Literal::new("streaming".to_string()),
-            Literal::new("Streaming".to_string()),
+            Literal::new("streaming", LetterCase::Smart),
+            Literal::new("Streaming", LetterCase::Smart),
         ] {
             assert!(!case.matches("LiveStreaming livestreaming"));
             assert_eq!(case.match_ranges("liveStreaming"), Vec::new());
         }
 
-        let literal = Literal::new("conversations_streaming".to_string());
+        let literal = Literal::new("conversations_streaming", LetterCase::Smart);
         assert!(literal.matches("load_all_conversations_streaming()"));
         assert!(!literal.matches("subconversations_streaming"));
         for text in [
@@ -351,12 +407,12 @@ mod tests {
             "streaming",
         ] {
             assert!(
-                Literal::new("streaming".to_string()).matches(text),
+                Literal::new("streaming", LetterCase::Smart).matches(text),
                 "{text}"
             );
         }
-        assert!(Literal::new("ünchen".to_string()).matches("(ünchen)"));
-        assert!(!Literal::new("nchen".to_string()).matches("münchen"));
+        assert!(Literal::new("ünchen", LetterCase::Smart).matches("(ünchen)"));
+        assert!(!Literal::new("nchen", LetterCase::Smart).matches("münchen"));
     }
 
     #[test]
@@ -367,11 +423,11 @@ mod tests {
             ("V", "2V"),
             ("8", "UTF8"),
         ] {
-            let literal = Literal::new(needle.to_string());
+            let literal = Literal::new(needle, LetterCase::Smart);
             assert!(literal.matches(text), "{needle:?} in {text:?}");
         }
         assert_eq!(
-            Literal::new("264".to_string()).match_ranges("h264 x264"),
+            Literal::new("264", LetterCase::Smart).match_ranges("h264 x264"),
             [(1, 4), (6, 9)]
         );
         for (needle, text) in [
@@ -380,7 +436,7 @@ mod tests {
             ("64", "h264"),
         ] {
             assert!(
-                !Literal::new(needle.to_string()).matches(text),
+                !Literal::new(needle, LetterCase::Smart).matches(text),
                 "{needle:?} in {text:?}"
             );
         }
@@ -388,14 +444,14 @@ mod tests {
 
     #[test]
     fn literal_ranges_skip_mid_word_occurrences() {
-        let literal = Literal::new("log".to_string());
+        let literal = Literal::new("log", LetterCase::Smart);
 
         assert_eq!(
             literal.match_ranges("catalog log blog.log"),
             vec![(8, 11), (17, 20)]
         );
         assert_eq!(
-            Literal::new("Log".to_string()).match_ranges("catalog Log blogLog"),
+            Literal::new("Log", LetterCase::Smart).match_ranges("catalog Log blogLog"),
             vec![(8, 11)]
         );
     }
@@ -445,7 +501,7 @@ mod tests {
             make_conv_full("needle phrase", None, None, None, now - Duration::hours(1)),
         ];
         let corpus = build_literal_corpus(&conversations);
-        let literal = Literal::new("needle phrase".to_string());
+        let literal = Literal::new("needle phrase", LetterCase::Smart);
 
         let results = exact_fallback(&conversations, &corpus, &[literal], |index| index != 1);
 
@@ -461,8 +517,8 @@ mod tests {
         ];
         let corpus = build_literal_corpus(&conversations);
         let literals = vec![
-            Literal::new("alpha".to_string()),
-            Literal::new("beta".to_string()),
+            Literal::new("alpha", LetterCase::Smart),
+            Literal::new("beta", LetterCase::Smart),
         ];
 
         let results = exact_fallback(&conversations, &corpus, &literals, |_| true);

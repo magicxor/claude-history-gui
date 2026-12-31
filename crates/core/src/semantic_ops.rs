@@ -23,7 +23,7 @@
 use crate::env::{HistoryEnv, WorkspaceScope};
 use crate::error::{AppError, Result};
 use crate::history::{self, Conversation};
-use crate::search::literal::{CaseMode, build_literal_corpus, exact_fallback};
+use crate::search::literal::{CaseMode, LetterCase, build_literal_corpus, exact_fallback};
 use crate::search::query::ParsedQuery;
 use crate::semantic::cache::{
     MAX_CACHE_ENTRIES, cache_contains_text, cache_miss_count, cached_chunks, embedding_cache_key,
@@ -688,7 +688,7 @@ pub fn semantic_search_report(
         return finish(report, stderr, SemanticSearchOutcome::NoConversations);
     }
 
-    let parsed = ParsedQuery::parse(query);
+    let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
     if parsed.is_effectively_empty() {
         stderr.line("Query is empty.");
         return finish(report, stderr, SemanticSearchOutcome::EmptyQuery);
@@ -852,7 +852,7 @@ pub fn semantic_debug_report(
     embedder: EmbedderFactory<'_>,
 ) -> Result<SemanticDebugReport> {
     let mut stderr = Stderr::default();
-    let parsed = ParsedQuery::parse(query);
+    let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
     let indices = select_conversation_indices(conversations, workspace);
     let selected = selected_refs(conversations, &indices);
     let model_dir = env.semantic_model_dir();
@@ -1667,7 +1667,7 @@ mod tests {
         let miss = test_conversation("/projects/-p/session-3.jsonl", "other", vec![]);
         let conversations = vec![older, newer, miss];
         let selected = conversations.iter().collect::<Vec<_>>();
-        let parsed = ParsedQuery::parse("\"literal needle\"");
+        let parsed = ParsedQuery::parse("\"literal needle\"", LetterCase::Ignore);
         assert_eq!(exact_literal_indices(&selected, &parsed), vec![1, 0]);
 
         let (_root, env) = sandbox();
@@ -1700,13 +1700,13 @@ mod tests {
             test_conversation("/projects/-p/session-2.jsonl", "other", vec![]),
         ];
         let selected = conversations.iter().collect::<Vec<_>>();
-        let parsed = ParsedQuery::parse(&format!("\"{uuid}\""));
+        let parsed = ParsedQuery::parse(&format!("\"{uuid}\""), LetterCase::Ignore);
         assert_eq!(parsed.semantic_text(), "");
         assert_eq!(exact_literal_indices(&selected, &parsed), vec![0]);
     }
 
     #[test]
-    fn semantic_filters_use_smart_case_literals() {
+    fn semantic_filters_match_literals_as_the_query_was_parsed() {
         let conversations = [
             test_conversation(
                 "/projects/-p/session-1.jsonl",
@@ -1734,26 +1734,26 @@ mod tests {
                 },
             )
             .collect::<Vec<_>>();
-        let insensitive = filter_embedded_chunks_by_literals(
-            chunks.clone(),
-            ParsedQuery::parse("alpha \"restaurant_signals\"").literals(),
-        );
-        let sensitive = filter_embedded_chunks_by_literals(
-            chunks,
-            ParsedQuery::parse("alpha \"RESTAURANT_SIGNALS\"").literals(),
-        );
-        assert_eq!(insensitive.len(), 1);
-        assert_eq!(insensitive[0].conversation_index, 0);
-        assert!(sensitive.is_empty());
+        let filtered = |case| {
+            filter_embedded_chunks_by_literals(
+                chunks.clone(),
+                ParsedQuery::parse("alpha \"RESTAURANT_SIGNALS\"", case).literals(),
+            )
+        };
+        let ignored = filtered(LetterCase::Ignore);
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(ignored[0].conversation_index, 0);
+        assert!(filtered(LetterCase::Smart).is_empty());
     }
 
     #[test]
     fn parsed_query_debug_output_reports_intent_and_literals() {
         let output = format_parsed_query(&ParsedQuery::parse(
             "alpha \"RESTAURANT_SIGNALS\" \"lower phrase\"",
+            LetterCase::Ignore,
         ));
         assert!(output.contains("intent: \"alpha\""));
-        assert!(output.contains("\"RESTAURANT_SIGNALS\" (Sensitive)"));
+        assert!(output.contains("\"RESTAURANT_SIGNALS\" (Insensitive)"));
         assert!(output.contains("\"lower phrase\" (Insensitive)"));
     }
 

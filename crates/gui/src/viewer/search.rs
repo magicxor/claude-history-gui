@@ -11,8 +11,10 @@
 //!   the query; each of them is a match (core
 //!   `display_format::ViewSearchQuery`, the list's keyword rules: words match
 //!   at word starts, normalized and case-folded, anywhere for CJK queries;
-//!   quoted and `_` literals match exactly, smart case).
+//!   quoted and `_` literals keep their punctuation).
 //! * Exact: the query as one phrase (`ViewSearchQuery::exact`).
+//!
+//! Letter case never matters, in either mode.
 //!
 //! Every match range counts: words joined by separators on one line, such as
 //! `needle_token` for `needle token`, are one match. Labels, timestamps and

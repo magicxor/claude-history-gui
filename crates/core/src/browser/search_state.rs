@@ -73,6 +73,7 @@
 //!   it).
 
 use super::corpus::{CorpusSnapshot, SearchSnapshot};
+use super::types::parse_list_query;
 use super::{
     BackgroundIndexing, Browser, ListSearchMode, ListSortOrder, PreparedSession, ReconcileState,
     SemanticProgress, SemanticResultMetadata, UuidLookup,
@@ -80,7 +81,7 @@ use super::{
 use crate::env::HistoryEnv;
 use crate::history::Conversation;
 use crate::search;
-use crate::search::query::ParsedQuery;
+use crate::search::query::{ParsedQuery, is_effectively_empty};
 use crate::semantic::types::SemanticCancellationToken;
 use crate::semantic_worker::{
     SemanticIndexing, SemanticSearchMessage, SemanticWorkerCommand, SemanticWorkerConfig, Waker,
@@ -521,13 +522,13 @@ impl SearchWorker {
             }));
         }
         let own = self.own.as_ref().filter(|_| user_only);
+        let parsed = parse_list_query(&query);
         let (filtered, evidence) = self.memory_pool.install(|| {
             let now = chrono::Local::now();
             let filtered = match own {
-                Some(own) => search::search(&own.conversations, &own.searchable, &query, now),
-                None => search::search(&conversations, &searchable, &query, now),
+                Some(own) => search::search(&own.conversations, &own.searchable, &parsed, now),
+                None => search::search(&conversations, &searchable, &parsed, now),
             };
-            let parsed = ParsedQuery::parse(&query);
             let evidence = build_search_evidence(&conversations, &filtered, &parsed, user_only);
             (filtered, evidence)
         });
@@ -559,11 +560,11 @@ impl SearchWorker {
     ) {
         let index = &scope.index;
         let in_scope = |doc: u32| scope.docs.get(doc as usize).copied().unwrap_or(false);
-        let parsed = ParsedQuery::parse(query);
+        let parsed = parse_list_query(query);
         let mut evidence = HashMap::new();
         let mut ranking = self
             .index_pool
-            .install(|| index.search(query, chrono::Local::now(), &in_scope, user_only));
+            .install(|| index.search(&parsed, chrono::Local::now(), &in_scope, user_only));
 
         let top: Vec<u32> = self
             .index_pool
@@ -1374,7 +1375,7 @@ impl Browser {
         let query = self.query.trim().to_string();
         self.uuid_lookup = None;
 
-        if ParsedQuery::parse(&query).is_effectively_empty() {
+        if is_effectively_empty(&query) {
             let prewarm_generation = self.semantic_search.prewarm_generation;
             let prewarm_status = self.semantic_search.prewarm_status.clone();
             self.invalidate_search_generation();
@@ -1522,7 +1523,7 @@ impl Browser {
         }
         if !self.send_semantic_command(SemanticWorkerCommand::Search {
             generation,
-            query: ParsedQuery::parse(&query),
+            query: parse_list_query(&query),
             corpus_version,
             scope_version,
             prewarm,
@@ -1536,7 +1537,7 @@ impl Browser {
             };
             if !self.send_semantic_command(SemanticWorkerCommand::Search {
                 generation,
-                query: ParsedQuery::parse(&query),
+                query: parse_list_query(&query),
                 corpus_version,
                 scope_version,
                 prewarm,
@@ -2346,7 +2347,7 @@ impl Browser {
         let query = self.query.trim().to_string();
         self.uuid_lookup = None;
 
-        if ParsedQuery::parse(&query).is_effectively_empty() || !self.readiness.lexical {
+        if is_effectively_empty(&query) || !self.readiness.lexical {
             self.semantic_search.error = None;
             self.apply_browse_filter();
             return;
