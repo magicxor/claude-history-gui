@@ -11,9 +11,9 @@
 use std::path::PathBuf;
 
 use claude_history_core::config::{
-    AgentCommand, AgentOverrides, AgentResumeConfig, AgentScopeConfig, ConfigFile, DisplayConfig,
-    GuiConfigFile, GuiSettings, KeyBindings, KeyChord, KeysConfig, LauncherConfig, LayeredConfig,
-    ResumeConfig, SearchConfig, TuiOverrides, parse_key_binding,
+    AgentCommand, AgentOverrides, AgentResumeConfig, AgentScopeConfig, ConfigFile, DeleteKey,
+    DisplayConfig, GuiConfigFile, GuiSettings, KeyBindings, KeyChord, KeysConfig, LauncherConfig,
+    LayeredConfig, ResumeConfig, SearchConfig, TuiOverrides, parse_key_binding,
 };
 use claude_history_core::history::model::SourceKind as AgentKind;
 use claude_history_core::search::mode::SearchMode;
@@ -40,6 +40,7 @@ pub enum Field {
     ShowThinking,
     Plain,
     SearchMode,
+    BackgroundIndexing,
     ExcludeProjects,
     ExcludePaths,
     Key(KeyAction),
@@ -87,7 +88,7 @@ impl Field {
     }
 
     /// Every field, page by page, in display order.
-    pub const ALL: [Field; 42] = [
+    pub const ALL: [Field; 43] = [
         Field::Theme,
         Field::Terminal,
         Field::ClaudePath,
@@ -102,6 +103,7 @@ impl Field {
         Field::ShowThinking,
         Field::Plain,
         Field::SearchMode,
+        Field::BackgroundIndexing,
         Field::ExcludeProjects,
         Field::ExcludePaths,
         Field::Key(KeyAction::Resume),
@@ -147,9 +149,10 @@ impl Field {
             Field::PreviewLast | Field::ToolDisplay | Field::ShowThinking | Field::Plain => {
                 SettingsPage::Display
             }
-            Field::SearchMode | Field::ExcludeProjects | Field::ExcludePaths => {
-                SettingsPage::Search
-            }
+            Field::SearchMode
+            | Field::BackgroundIndexing
+            | Field::ExcludeProjects
+            | Field::ExcludePaths => SettingsPage::Search,
             Field::Key(_) => SettingsPage::Keys,
             Field::ClaudeCommand
             | Field::ResumeArgs
@@ -180,6 +183,7 @@ impl Field {
             Field::ShowThinking => "Show thinking and subagents by default",
             Field::Plain => "Ctrl+O prints plain text",
             Field::SearchMode => "Default search mode",
+            Field::BackgroundIndexing => "Index in the background",
             Field::ExcludeProjects => "Excluded projects",
             Field::ExcludePaths => "Excluded working directories",
             Field::Key(action) => action.label(),
@@ -222,6 +226,7 @@ impl Field {
             Field::ShowThinking => "[display] show_thinking",
             Field::Plain => "[display] plain",
             Field::SearchMode => "[search] mode",
+            Field::BackgroundIndexing => "[gui] background_indexing",
             Field::ExcludeProjects => "[tui] exclude_projects",
             Field::ExcludePaths => "[tui] exclude_paths",
             Field::Key(KeyAction::Resume) => "[keys] resume",
@@ -269,7 +274,9 @@ impl Field {
     /// When a saved change takes effect (§13.2 "Applies").
     pub fn applies(self) -> &'static str {
         match self {
-            Field::Theme | Field::ExcludeProjects | Field::Key(_) => "Applies immediately",
+            Field::Theme | Field::BackgroundIndexing | Field::ExcludeProjects | Field::Key(_) => {
+                "Applies immediately"
+            }
             Field::ExcludePaths => "Applies immediately; Deep search at its next run",
             Field::Terminal
             | Field::ClaudePath
@@ -299,7 +306,10 @@ impl Field {
     /// Fields stored in gui.toml's `[gui]` table. Since C-033 they are
     /// optional like every other field: Reset removes the key.
     pub fn is_gui_table_field(self) -> bool {
-        matches!(self, Field::Theme | Field::RestoreSession)
+        matches!(
+            self,
+            Field::Theme | Field::RestoreSession | Field::BackgroundIndexing
+        )
     }
 
     /// The agent whose `command` this field sets (upstream 8a99ccc).
@@ -350,6 +360,8 @@ pub enum Value {
     Mode(SearchMode),
     Scope(AgentScopeConfig),
     Key(KeyChord),
+    /// `[keys] delete = "none"`: no key, whatever config.toml sets.
+    NoKey,
     /// `[display] no_tools` as the tool display it starts the viewer in
     /// (upstream d0aca95): `true` = Off, `false` = Full. Summary has no key
     /// (unset = Summary), so setting it removes the key.
@@ -369,6 +381,10 @@ fn some_text(path: &Option<PathBuf>) -> Value {
 
 fn opt<T>(value: Option<T>, make: impl FnOnce(T) -> Value) -> Value {
     value.map_or(Value::Unset, make)
+}
+
+fn delete_key(key: DeleteKey) -> Value {
+    key.key().map_or(Value::NoKey, Value::Key)
 }
 
 fn text_or_unset(text: Option<&String>) -> Value {
@@ -402,6 +418,7 @@ pub fn get(field: Field, gui: &GuiConfigFile) -> Value {
         Field::CopilotPath => some_text(&settings.copilot_path),
         Field::DefaultWorkspace => some_text(&settings.default_workspace),
         Field::RestoreSession => opt(settings.restore_session, Value::Bool),
+        Field::BackgroundIndexing => opt(settings.background_indexing, Value::Bool),
         Field::PreviewLast => opt(display.last, Value::Bool),
         Field::ToolDisplay => no_tools_value(display.no_tools),
         Field::ShowThinking => opt(display.show_thinking, Value::Bool),
@@ -420,7 +437,7 @@ pub fn get(field: Field, gui: &GuiConfigFile) -> Value {
         Field::Key(KeyAction::Resume) => opt(keys.resume, Value::Key),
         Field::Key(KeyAction::Fork) => opt(keys.fork, Value::Key),
         Field::Key(KeyAction::Rename) => opt(keys.rename, Value::Key),
-        Field::Key(KeyAction::Delete) => opt(keys.delete, Value::Key),
+        Field::Key(KeyAction::Delete) => opt(keys.delete, delete_key),
         Field::Key(KeyAction::Refresh) => opt(keys.refresh, Value::Key),
         Field::Key(KeyAction::AllKinds) => opt(keys.all_kinds, Value::Key),
         Field::Key(KeyAction::UserOnly) => opt(keys.user_only, Value::Key),
@@ -526,6 +543,7 @@ pub fn set(field: Field, gui: &mut GuiConfigFile, value: Value) {
             }
         }
         Field::RestoreSession => gui_table(gui).restore_session = flag(&value),
+        Field::BackgroundIndexing => gui_table(gui).background_indexing = flag(&value),
         Field::Terminal => gui_table(gui).terminal = text(&value),
         Field::ClaudePath => gui_table(gui).claude_path = path(&value),
         Field::PiPath => gui_table(gui).pi_path = path(&value),
@@ -560,7 +578,12 @@ pub fn set(field: Field, gui: &mut GuiConfigFile, value: Value) {
         Field::Key(KeyAction::Resume) => keys(gui).resume = key(&value),
         Field::Key(KeyAction::Fork) => keys(gui).fork = key(&value),
         Field::Key(KeyAction::Rename) => keys(gui).rename = key(&value),
-        Field::Key(KeyAction::Delete) => keys(gui).delete = key(&value),
+        Field::Key(KeyAction::Delete) => {
+            keys(gui).delete = match value {
+                Value::NoKey => Some(DeleteKey::None),
+                _ => key(&value).map(DeleteKey::Key),
+            }
+        }
         Field::Key(KeyAction::Refresh) => keys(gui).refresh = key(&value),
         Field::Key(KeyAction::AllKinds) => keys(gui).all_kinds = key(&value),
         Field::Key(KeyAction::UserOnly) => keys(gui).user_only = key(&value),
@@ -670,7 +693,7 @@ pub fn cli_value(field: Field, cli: &ConfigFile) -> Value {
         Field::Key(KeyAction::Resume) => opt(keys.resume, Value::Key),
         Field::Key(KeyAction::Fork) => opt(keys.fork, Value::Key),
         Field::Key(KeyAction::Rename) => opt(keys.rename, Value::Key),
-        Field::Key(KeyAction::Delete) => opt(keys.delete, Value::Key),
+        Field::Key(KeyAction::Delete) => opt(keys.delete, delete_key),
         Field::Key(KeyAction::Refresh) => opt(keys.refresh, Value::Key),
         Field::Key(KeyAction::AllKinds) => opt(keys.all_kinds, Value::Key),
         Field::Key(KeyAction::UserOnly) => opt(keys.user_only, Value::Key),
@@ -719,7 +742,7 @@ pub fn default_value(field: Field) -> Value {
     let keys = KeyBindings::default();
     match field {
         Field::Theme => Value::Theme(ThemePreference::System),
-        Field::RestoreSession => Value::Bool(true),
+        Field::RestoreSession | Field::BackgroundIndexing => Value::Bool(true),
         Field::PreviewLast => Value::Bool(true),
         Field::ToolDisplay => Value::Tools(InitialToolDisplay::Summary),
         Field::ShowThinking | Field::Plain => Value::Bool(false),
@@ -727,7 +750,7 @@ pub fn default_value(field: Field) -> Value {
         Field::Key(KeyAction::Resume) => Value::Key(keys.resume),
         Field::Key(KeyAction::Fork) => Value::Key(keys.fork),
         Field::Key(KeyAction::Rename) => Value::Key(keys.rename),
-        Field::Key(KeyAction::Delete) => Value::Key(keys.delete),
+        Field::Key(KeyAction::Delete) => keys.delete.map_or(Value::NoKey, Value::Key),
         Field::Key(KeyAction::Refresh) => Value::Key(keys.refresh),
         Field::Key(KeyAction::AllKinds) => Value::Key(keys.all_kinds),
         Field::Key(KeyAction::UserOnly) => Value::Key(keys.user_only),
@@ -793,6 +816,7 @@ pub fn describe(field: Field, value: &Value) -> String {
         }
         .into(),
         Value::Key(chord) => chord.config_string(),
+        Value::NoKey => DeleteKey::NONE_TEXT.into(),
         Value::Tools(tools) => match tools {
             InitialToolDisplay::Off => "Off",
             InitialToolDisplay::Summary => "Summary",

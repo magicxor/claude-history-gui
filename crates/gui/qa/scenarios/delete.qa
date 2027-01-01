@@ -1,12 +1,50 @@
 # delete.qa (WP3): the delete confirmation names the target, Enter is ignored,
 # y/Y confirm, n/Esc cancel; a deletion clears the viewer and returns the focus
-# to the list (FEATURES L-037, A-025, A-027, A-030, X-003).
+# to the list (FEATURES L-037, A-025, A-027, A-030, X-003). Delete has no key
+# by default: Ctrl+X deletes nothing until Settings > Keys sets it.
 #
 # Run on a FRESH COPY of the sandbox: it deletes the first listed conversation
 # (and, for a cross-project fork, every copy of it).
 #   tools/qa/run-gui.ps1 -Sandbox <sandbox> -Exe <qa build> -Scenario crates/gui/qa/scenarios/delete.qa -Out <dir> [-Shots]
 wait-loaded 30s
 expect dialog == none
+
+# No default key: the action (menus, palette) opens the dialog, Ctrl+X does not,
+# in the list or in the viewer.
+shot delete-no-key-list
+key ctrl-x
+wait 500ms
+expect dialog == none
+key enter
+wait-for viewer.items > 0 10s
+expect focus == viewer
+shot delete-no-key-viewer
+key ctrl-x
+wait 500ms
+expect dialog == none
+expect viewer.items > 0
+action history::Delete
+wait-for dialog == delete 5s
+key n
+expect dialog == none
+key secondary-1
+expect focus == list
+
+# Give Delete a key.
+key secondary-,
+expect dialog == settings
+click settings:page:Keys
+shot delete-keys-none
+click settings:input:keys.delete
+type "ctrl+x"
+shot delete-keys-set
+click settings:save
+wait-for dialog == none 5s
+expect toast.last contains "Settings saved to"
+key secondary-1
+expect focus == list
+clear-toasts
+shot delete-with-key-list
 
 # Cancelling keys leave everything as it was.
 key ctrl-x
@@ -43,4 +81,20 @@ wait-for dialog == none 10s
 expect viewer.path == ""
 expect focus == list
 expect toast.last contains "Deleted"
+
+# "none" takes the key away again.
+key secondary-,
+wait-for dialog == settings 5s
+wait 300ms
+click settings:page:Keys
+wait 300ms
+click settings:input:keys.delete
+key secondary-a
+type "none"
+click settings:save
+wait-for dialog == none 5s
+key secondary-1
+key ctrl-x
+wait 500ms
+expect dialog == none
 quit 0

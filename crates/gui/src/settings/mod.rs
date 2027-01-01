@@ -730,8 +730,8 @@ fn finish_save(
         .ok();
 }
 
-/// The live effects of a saved change (§11.18): key bindings, excluded
-/// projects and working directories, preview refresh. (Theme: the caller;
+/// The live effects of a saved change (§11.18): key bindings, background
+/// indexing, excluded projects and working directories, preview refresh. (Theme: the caller;
 /// terminal, programs, `[agent]`, view defaults: read from `AppState` when
 /// they are used.)
 fn apply_saved(fields: &[Field], cx: &mut App) {
@@ -741,6 +741,9 @@ fn apply_saved(fields: &[Field], cx: &mut App) {
     }
     let list = main_panes(cx).list();
     if let Some(list) = list {
+        if fields.contains(&Field::BackgroundIndexing) {
+            list.update(cx, |list, cx| list.apply_background_indexing(cx));
+        }
         if fields.contains(&Field::ExcludeProjects) {
             let excluded = settings.exclude_projects.clone();
             list.update(cx, |list, cx| list.set_exclude_projects(excluded, cx));
@@ -793,6 +796,7 @@ pub fn apply_reloaded(
         install_keys(cx);
     }
     if let Some(list) = main_panes(cx).list() {
+        list.update(cx, |list, cx| list.apply_background_indexing(cx));
         if settings.exclude_projects != before.exclude_projects {
             let excluded = settings.exclude_projects.clone();
             list.update(cx, |list, cx| list.set_exclude_projects(excluded, cx));

@@ -24,6 +24,9 @@ fn full_state(base: &Path) -> UiState {
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&api).unwrap();
     UiState {
+        within_mode: Some(RememberedWithinMode::Hybrid),
+        within_sort: Some(RememberedSortOrder::Oldest),
+        key_conflict_shown: Some("notice".to_string()),
         version: STATE_VERSION,
         main_window: Some(WindowPlacement {
             kind: WindowPlacementKind::Maximized,

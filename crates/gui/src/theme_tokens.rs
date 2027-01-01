@@ -327,7 +327,7 @@ fn adjust_fills(roles: &mut Roles) {
     );
     roles.segment_selected_foreground =
         legible_on(roles.segment_selected, roles.foreground, backdrop);
-    // Search hits (the `/` search's current match, the list hit's matches):
+    // Search hits (the Within search's current match, the list hit's matches):
     // a solid fill that stands out on the transcript and on your messages.
     roles.current_match_background = ensure_fill_contrast(
         roles.current_match_background,

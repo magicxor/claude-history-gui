@@ -1,5 +1,5 @@
 # agent-panel.qa (WP4; FEATURES D-001, D-019…D-024, D-029, D-034, X-044; DESIGN §5.4, §11.14): the
-# viewer's agent panel — Outline (`o`), Within and Read — for the conversation in the viewer, the
+# viewer's agent panel — Outline (`o`), Within (Ctrl+F) and Read — for the conversation in the viewer, the
 # panel's own keys (j/k/Enter in the row list, Esc back to the transcript) and the agent text view.
 #
 # Corpus: crates/gui/tests/fixtures/qa-home ("Token refresh retry" has four messages mentioning a
@@ -51,17 +51,58 @@ expect focus == agent
 key enter
 expect focus == viewer
 
-# Search within this conversation.
-action history::SearchWithinConversation
+# Ctrl+F searches within this conversation while typing: one row per message, every match counted
+# and highlighted, F3 steps through them, the order is a choice.
+key ctrl-f
 expect deep.agent.tab == within
 expect focus == agent
-type "retry"
-key enter
-wait-for deep.agent.summary contains "hits" 20s
+expect deep.agent.within_mode == lexical
+type "token"
+wait-for viewer.search.running == false 10s
+wait-for viewer.loading == false 5s
 expect deep.agent.error == ""
 expect deep.agent.rows > 0
+expect deep.agent.counter contains "1/"
+expect deep.agent.summary contains "matches"
+expect viewer.search.current_text contains "oken"
 expect deep.agent.stale == false
 shot agent-within-light
+set-theme dark
+shot agent-within-dark
+set-theme light
+# A clicked result is shown in the transcript, which takes the focus; its row keeps the selected
+# color, also under the mouse.
+click agent-within:match:1
+expect deep.agent.selected == 1
+expect focus == viewer
+shot agent-within-clicked-light
+set-theme dark
+shot agent-within-clicked-dark
+set-theme light
+click agent-within:match:0
+key ctrl-f
+expect deep.agent.counter contains "1/"
+key f3
+expect deep.agent.counter contains "2/"
+expect focus == agent
+# The transcript has the focus, F3 goes on; Ctrl+F from the list is the same search.
+action history::FocusViewer
+key f3
+expect deep.agent.counter contains "3/"
+expect focus == viewer
+key ctrl-1
+expect focus == list
+key ctrl-f
+expect focus == agent
+expect deep.agent.query == token
+expect viewer.hit == ""
+expect deep.agent.counter contains "3/"
+# The agent's own text, on demand.
+action history::ToggleAgentText
+wait-for deep.agent.text contains "protocol agent-within" 20s
+shot agent-within-text-light
+action history::ToggleAgentText
+expect deep.agent.text_shown == false
 
 # Read the whole conversation (an empty Refs field is the viewer's conversation).
 action history::ReadRange
@@ -72,6 +113,17 @@ wait-for deep.agent.rows > 0 20s
 expect deep.agent.error == ""
 shot agent-read-light
 
+# An error names the field and says what to do; Esc clears the Refs field.
+type "notes"
+key enter
+wait-for deep.agent.error == "Refs: 'notes' is not a ref, a session ID or a file name" 20s
+shot agent-read-error-light
+key escape
+expect focus == agent
+key enter
+wait-for deep.agent.rows > 0 20s
+expect deep.agent.error == ""
+
 # The agent text view shows exactly the CLI output.
 action history::ToggleAgentText
 expect deep.agent.text_shown == true
@@ -80,10 +132,13 @@ shot agent-text-light
 action history::ToggleAgentText
 expect deep.agent.text_shown == false
 
-# Esc with nothing to clear goes back to the transcript; the panel stays open. `o` closes it.
+# Esc with nothing to clear goes back to the transcript; the panel stays open. `o` shows the
+# outline, then closes it.
 key escape
 expect focus == viewer
 expect viewer.agent_panel == true
+key o
+expect deep.agent.tab == outline
 key o
 expect viewer.agent_panel == false
 

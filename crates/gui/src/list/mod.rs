@@ -32,6 +32,7 @@
 
 pub mod context_menu;
 pub mod footer;
+pub mod indexing;
 mod load;
 pub mod picker_banner;
 pub mod rows;
@@ -233,6 +234,9 @@ pub struct ListPane {
     time_label: Option<SharedString>,
     reload: ReloadState,
     semantic_suspended: bool,
+    /// Retries of background indexing (`indexing`).
+    index_retry: indexing::IndexRetry,
+    model_monitor: Entity<crate::embedder::ModelMonitor>,
     /// The semantic error already reported with a toast.
     semantic_error_toasted: Option<String>,
     /// UUIDs whose lookup is in flight / whose outcome was reported.
@@ -393,6 +397,8 @@ impl ListPane {
             .with_workspace_filter(local && workspace.is_some())
             .with_all_kinds(all_kinds)
             .with_waker(waker.clone())
+            .with_background_indexing(crate::embedder::background_indexing(cx))
+            .with_indexing_hold(crate::embedder::indexing_hold(cx))
             .with_embedder_factory(warmed_factory(crate::embedder::browser_factory(cx)));
         let mut browser = Browser::new_loading(options);
         let loader_env = env.clone();
@@ -468,7 +474,9 @@ impl ListPane {
             }
         });
 
+        let model_monitor = crate::embedder::monitor(cx);
         let subscriptions = vec![
+            cx.observe(&model_monitor, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &search,
                 window,
@@ -519,6 +527,8 @@ impl ListPane {
             time_label: crate::widgets::time_range::launch_filter_label(&launch_filter, now),
             reload: ReloadState::default(),
             semantic_suspended: false,
+            index_retry: indexing::IndexRetry::default(),
+            model_monitor,
             semantic_error_toasted: None,
             uuid_in_flight: None,
             uuid_reported: None,
@@ -993,7 +1003,9 @@ impl ListPane {
             self.show_semantic_details(window, cx);
         } else if any.is::<Refresh>() {
             self.refresh(cx);
-        } else if any.is::<CopyFocusedMessage>() {
+        } else if any.is::<CopyFocusedMessage>()
+            || any.is::<SearchWithinConversation>() && self.selected_target().is_none()
+        {
             return false;
         } else if routing::is_session_action(action) {
             self.run_session_action(action, window, cx);
@@ -1426,6 +1438,12 @@ impl ListPane {
             cx.propagate();
             return;
         }
+        if target.is_none() && action.as_any().is::<SearchWithinConversation>() {
+            // Ctrl+F with nothing selected searches the open conversation:
+            // the window root forwards it to the viewer.
+            cx.propagate();
+            return;
+        }
         let Some(target) = target else {
             if !action.as_any().is::<OpenConversation>() {
                 notify::no_conversation_selected(window, cx);
@@ -1633,6 +1651,18 @@ impl ListPane {
                 .browser
                 .semantic_result_metadata_for_selection()
                 .is_some()
+                .to_string(),
+            // Background indexing (semantic-indexing.qa): whether the list's
+            // conversations are all indexed, the model's download or the
+            // failure the footer shows, and whether the model is in memory.
+            "list.indexed" => self.browser.is_background_index_complete().to_string(),
+            "list.index_status" => self
+                .model_download(cx)
+                .map(|(text, _)| text)
+                .or_else(|| self.index_note().map(|note| note.text.to_string()))
+                .unwrap_or_default(),
+            "list.model_loaded" => crate::embedder::installed(cx)
+                .is_some_and(|shared| shared.is_loaded())
                 .to_string(),
             // The selected position in the filtered rows (L-098; integrator).
             "list.selected_index" => self

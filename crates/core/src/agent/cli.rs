@@ -790,6 +790,33 @@ mod tests {
         assert_eq!(help(&["search", "x", "-h"]), text);
     }
 
+    /// D-028: the option texts of the CLI help, verbatim. The GUI's tooltips
+    /// have texts of their own.
+    #[test]
+    fn agent_option_help_equals_the_product_wording() {
+        let search = help(&["search", "--help"]);
+        for text in [
+            "Output budget in Unicode characters",
+            "Maximum evidence hits to show per conversation in grouped output",
+            "Disable duplicate suppression inside grouped conversation results",
+            "Search only your own messages; semantic and hybrid modes search lexically instead",
+            "Alias for --mode hybrid. Combine lexical and semantic message ranking",
+            "Only conversations older than this duration or date",
+        ] {
+            assert!(search.contains(text), "{text}\n{search}");
+        }
+        let read = help(&["read", "--help"]);
+        for text in [
+            "Durable message anchor to read within one conversation",
+            "Message or range to prioritize when budgeted output is truncated",
+            "Inclusive content line range within one message",
+            "Find text within one message and return matching lines with context",
+            "Content lines to include before and after each match",
+        ] {
+            assert!(read.contains(text), "{text}\n{read}");
+        }
+    }
+
     #[test]
     fn agent_help_documents_anchor_reads_and_subcommands() {
         let read_help = help(&["read", "--help"]);

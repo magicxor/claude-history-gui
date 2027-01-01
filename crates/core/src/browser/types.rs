@@ -6,6 +6,7 @@ use crate::error::AppError;
 use crate::history::Provenance;
 use crate::history::actions::refusal;
 use crate::history::model::SourceKind;
+use crate::search::literal::LetterCase;
 use crate::search::mode::TuiSearchMode;
 use crate::search::query::ParsedQuery;
 use crate::semantic::types::{SemanticExplanation, SemanticScoreBreakdown};
@@ -36,6 +37,19 @@ impl ListSearchMode {
             ListSearchMode::Semantic => ListSearchMode::Lexical,
         }
     }
+}
+
+/// When conversations are embedded for semantic search before a search needs
+/// them (fork: upstream only does [`BackgroundIndexing::SemanticMode`]).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BackgroundIndexing {
+    /// Never: only a semantic query embeds (and loads the model).
+    Off,
+    /// In semantic mode, also with an empty query.
+    #[default]
+    SemanticMode,
+    /// In every mode, as soon as the list is complete.
+    Always,
 }
 
 /// Order of the conversation list's rows (fork: the TUI has only the rank).
@@ -91,13 +105,20 @@ impl From<ListSearchMode> for TuiSearchMode {
     }
 }
 
+/// The list's query, for its lexical and semantic searches and its evidence:
+/// letter case never matters, as in the highlights of the results
+/// (`display_format::HighlightQuery`).
+pub(crate) fn parse_list_query(query: &str) -> ParsedQuery {
+    ParsedQuery::parse(query, LetterCase::Ignore)
+}
+
 /// Whether `query` contains at least one quoted literal.
 ///
 /// Replaces upstream's `list_lines_per_item` (3 or 4 terminal lines per
 /// row): rows reserve the extra "literal context" line exactly when this is
 /// true.
 pub fn query_has_literals(query: &str) -> bool {
-    !ParsedQuery::parse(query).literals().is_empty()
+    !parse_list_query(query).literals().is_empty()
 }
 
 /// Progress of the semantic worker, as reported to the list.

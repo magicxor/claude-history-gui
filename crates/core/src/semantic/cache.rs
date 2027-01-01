@@ -25,15 +25,19 @@ use crate::error::{AppError, Result};
 use crate::semantic::embed::SemanticEmbedder;
 use crate::semantic::matrix::{EmbeddingKey, EmbeddingMatrix, MatrixRow, MatrixSettings};
 use crate::semantic::types::{
-    CACHE_SCHEMA_VERSION, CachedChunk, ChunkConfig, DEFAULT_EMBEDDING_BATCH_SIZE, EmbeddedChunk,
-    Embedding, EmbeddingCache, MODEL_NAME, SemanticChunk,
+    CACHE_SCHEMA_VERSION, CacheLimits, CachedChunk, ChunkConfig, DEFAULT_EMBEDDING_BATCH_SIZE,
+    EmbeddedChunk, Embedding, EmbeddingCache, MODEL_NAME, SemanticChunk,
 };
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const MAX_CACHE_ENTRIES: usize = 50_000;
+/// See [`crate::semantic::types::CacheLimits::corpus`]. 10,000 passages of tool
+/// output are about 24 MB of text.
+pub(crate) const MAX_CORPUS_ENTRIES: usize = 40_000;
 
 #[cfg(test)]
 pub fn embed_chunks_with_progress_and_save(
@@ -112,12 +116,13 @@ pub fn embed_chunks_with_budget_and_save(
         for (chunks, embedding) in batch.iter().zip(embeddings) {
             let key = embedding_cache_key(&chunks[0].text);
             let embedding = Embedding::from(embedding);
+            let protected = (cache.corpus.as_ref()).is_some_and(|corpus| corpus.contains(&key));
             cache.entries.insert(
                 key,
                 CachedChunk {
                     embedding: embedding.clone(),
                     last_used: access,
-                    protected: false,
+                    protected,
                 },
             );
             for chunk in chunks {
@@ -126,7 +131,7 @@ pub fn embed_chunks_with_budget_and_save(
         }
         completed += batch.len();
         if completed == total_misses || completed - last_saved >= SAVE_INTERVAL {
-            prune_cache(cache);
+            prune_unused(cache, access);
             save(cache);
             last_saved = completed;
         }
@@ -167,17 +172,25 @@ fn save_pending_cache(
     save: &mut impl FnMut(&EmbeddingCache),
 ) {
     if completed > *last_saved {
-        prune_cache(cache);
+        prune_unused(cache, cache.access_counter);
         save(cache);
         *last_saved = completed;
     }
 }
 
 fn prune_cache(cache: &mut EmbeddingCache) {
-    prune_cache_to_limit(cache, MAX_CACHE_ENTRIES);
+    prune_unused(cache, u64::MAX);
 }
 
-fn prune_cache_to_limit(cache: &mut EmbeddingCache, max_entries: usize) {
+/// Prunes `cache` in memory while `access` runs, keeping what that access
+/// uses even over the limit: a conversation with more passages than there is
+/// room for would otherwise lose some with every slice and never be complete.
+/// Writing the file prunes to the limit.
+fn prune_unused(cache: &mut EmbeddingCache, access: u64) {
+    prune_cache_to_limit(cache, cache.limits.entries, access);
+}
+
+fn prune_cache_to_limit(cache: &mut EmbeddingCache, max_entries: usize, access: u64) {
     let excess = cache.entries.len().saturating_sub(max_entries);
     if excess == 0 {
         return;
@@ -185,6 +198,7 @@ fn prune_cache_to_limit(cache: &mut EmbeddingCache, max_entries: usize) {
     let mut oldest = cache
         .entries
         .iter()
+        .filter(|(_, entry)| entry.last_used < access)
         .map(|(key, entry)| (entry.protected, entry.last_used, *key))
         .collect::<Vec<_>>();
     oldest.sort_unstable();
@@ -456,8 +470,10 @@ pub(crate) fn legacy_cache_bytes(schema_version: u32, texts: &[&str]) -> Vec<u8>
 
 /// Write `cache` as the matrix at `path` under the cache lock
 /// ([`lock_semantic_cache_dir`]): embeddings another writer saved since this
-/// one read the matrix are kept, then the result is pruned to
-/// `MAX_CACHE_ENTRIES` and written to a temporary file renamed into place.
+/// one read the matrix are kept, then the result is pruned to the limit
+/// ([`CacheLimits::entries`]) and written to a temporary file renamed into
+/// place. Which passages are protected comes from the file, unless `cache`
+/// knows ([`EmbeddingCache::protect`]).
 /// Failures are logged as Warn debug lines and otherwise ignored; a write that cannot get the lock within
 /// [`CACHE_LOCK_WAIT`] is skipped with a Warn debug line.
 pub fn write_embedding_cache(path: &Path, cache: &EmbeddingCache) {
@@ -513,16 +529,24 @@ pub fn lock_semantic_cache_dir(
     wait: Duration,
 ) -> std::io::Result<Option<CacheLock>> {
     std::fs::create_dir_all(semantic_dir)?;
+    let file = lock_file(&semantic_dir.join(CACHE_LOCK_FILE_NAME), wait)?;
+    Ok(file.map(|file| CacheLock { _file: file }))
+}
+
+/// Lock the file at `path` (created if missing), waiting up to `wait` for
+/// another holder; the lock ends when the file is dropped. `Ok(None)` when it
+/// is still held then.
+pub(crate) fn lock_file(path: &Path, wait: Duration) -> std::io::Result<Option<std::fs::File>> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(semantic_dir.join(CACHE_LOCK_FILE_NAME))?;
+        .open(path)?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(CacheLock { _file: file })),
+            Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) => {
                 let now = Instant::now();
                 if now >= deadline {
@@ -657,6 +681,7 @@ pub(crate) fn write_embedding_cache_locked(
     };
     let mut merged = EmbeddingCache {
         entries: cache.entries.clone(),
+        limits: cache.limits,
         ..empty_embedding_cache(config)
     };
     merged.access_counter = cache.access_counter;
@@ -665,9 +690,22 @@ pub(crate) fn write_embedding_cache_locked(
         .map(Arc::new)
     {
         merged.access_counter = merged.access_counter.max(disk.access_counter());
-        for (key, entry) in mapped_entries(&disk) {
-            merged.entries.entry(key).or_insert(entry);
+        for (key, disk) in mapped_entries(&disk) {
+            match merged.entries.entry(key) {
+                Entry::Vacant(vacant) => {
+                    vacant.insert(disk);
+                }
+                // Another writer may have used or protected it since.
+                Entry::Occupied(mut own) => {
+                    let own = own.get_mut();
+                    own.last_used = own.last_used.max(disk.last_used);
+                    own.protected = disk.protected;
+                }
+            }
         }
+    }
+    if let Some(corpus) = &cache.corpus {
+        merged.protect(corpus.clone());
     }
     prune_cache(&mut merged);
     let written = match write_matrix(&merged, path) {
@@ -746,6 +784,8 @@ fn remove_stale_temp_files(dir: &Path) {
 
 pub fn empty_embedding_cache(config: ChunkConfig) -> EmbeddingCache {
     EmbeddingCache {
+        limits: CacheLimits::default(),
+        corpus: None,
         chunk_target_chars: config.target_chars,
         chunk_overlap_chars: config.overlap_chars,
         chunk_context_turns: config.context_turns,
@@ -857,7 +897,7 @@ mod tests {
             );
         }
 
-        prune_cache_to_limit(&mut cache, 2);
+        prune_cache_to_limit(&mut cache, 2, u64::MAX);
 
         assert_eq!(cache.entries.len(), 2);
         assert!(!cache_contains_text(&cache, "oldest"));
@@ -882,7 +922,7 @@ mod tests {
         core.last_used = 1;
         core.protected = true;
 
-        prune_cache_to_limit(&mut cache, 1);
+        prune_cache_to_limit(&mut cache, 1, u64::MAX);
 
         assert!(cache_contains_text(&cache, "core oldest"));
         assert!(!cache_contains_text(&cache, "adaptive newest"));

@@ -4,6 +4,7 @@
 //! sandbox.
 
 use super::test_helpers::*;
+use super::types::parse_list_query;
 use super::*;
 use crate::error::AppError;
 use crate::history::LoaderMessage;
@@ -189,8 +190,24 @@ fn submit_rename_reparses_and_updates_search_index() {
     app.rename_selected("new").unwrap();
 
     assert_eq!(app.conversations[0].custom_title, Some("new".to_string()));
-    assert!(search::search(&app.conversations, &app.searchable, "new", Local::now()).contains(&0));
-    assert!(search::search(&app.conversations, &app.searchable, "old", Local::now()).is_empty());
+    assert!(
+        search::search(
+            &app.conversations,
+            &app.searchable,
+            &parse_list_query("new"),
+            Local::now()
+        )
+        .contains(&0)
+    );
+    assert!(
+        search::search(
+            &app.conversations,
+            &app.searchable,
+            &parse_list_query("old"),
+            Local::now()
+        )
+        .is_empty()
+    );
     assert_eq!(RENAMED_STATUS, "Session renamed");
 }
 
@@ -225,7 +242,15 @@ fn submit_empty_rename_clears_searchable_title() {
     app.rename_selected("   ").unwrap();
 
     assert_eq!(app.conversations[0].custom_title, None);
-    assert!(search::search(&app.conversations, &app.searchable, "old", Local::now()).is_empty());
+    assert!(
+        search::search(
+            &app.conversations,
+            &app.searchable,
+            &parse_list_query("old"),
+            Local::now()
+        )
+        .is_empty()
+    );
 }
 
 #[test]

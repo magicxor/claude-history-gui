@@ -61,7 +61,10 @@ pub struct RenderCtx {
     /// The nav position marked as focused (nav active only).
     pub focused_message: Option<usize>,
     pub hovered: Option<ToolOutputId>,
-    pub matches: Rc<MatchesByItem>,
+    pub matches: Arc<MatchesByItem>,
+    /// The current match of the Within search: `(item, segment, range)`, one
+    /// of `matches`.
+    pub current_match: Option<(usize, usize, Range<usize>)>,
     pub handles: Rc<RefCell<HandleCache>>,
     pub tokens: Rc<RefCell<TokenCache>>,
     /// `(item, segment, byte)` whose position the next paint reports.
@@ -174,7 +177,7 @@ fn base_runs(
         .collect()
 }
 
-/// The styles of search matches (V-075, L-109): the `/` search's other
+/// The styles of search matches (V-075, L-109): the Within search's other
 /// matches and its current match, and the list hit's secondary matches
 /// (its hit uses `other`, upstream 949ec4e's filled block). `other` and
 /// `current` set a background and a foreground, so they win over every base
@@ -226,7 +229,7 @@ impl MatchStyles {
     pub fn style(&self, emphasis: Emphasis) -> HighlightStyle {
         match emphasis {
             // The list hit's own matches are what you came for: the solid
-            // current-match fill (§9.8a, fork), not the `/` search's tint.
+            // current-match fill (§9.8a, fork), not the Within search's tint.
             Emphasis::Current | Emphasis::Hit => self.current,
             Emphasis::Other => self.other,
             Emphasis::Secondary => self.secondary,
@@ -306,9 +309,23 @@ pub fn segment_runs(
     segment: &Segment,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let base = base_runs(ctx, item, segment_ix, segment);
-    match ctx.matches.get(&item_ix) {
-        Some(matches) => overlay_matches(base, matches, segment_ix, MatchStyles::new(&ctx.roles)),
-        None => base,
+    let Some(matches) = ctx.matches.get(&item_ix) else {
+        return base;
+    };
+    let styles = MatchStyles::new(&ctx.roles);
+    match &ctx.current_match {
+        Some((current_item, current_segment, range))
+            if *current_item == item_ix && *current_segment == segment_ix =>
+        {
+            let mut matches = matches.clone();
+            for m in &mut matches {
+                if m.0 == segment_ix && m.1 == *range {
+                    m.2 = Emphasis::Current;
+                }
+            }
+            overlay_matches(base, &matches, segment_ix, styles)
+        }
+        _ => overlay_matches(base, matches, segment_ix, styles),
     }
 }
 

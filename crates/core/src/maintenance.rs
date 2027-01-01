@@ -30,7 +30,8 @@ use crate::history::sources::{Registry, codex};
 use crate::history::{self, Conversation, ParseError};
 use crate::resume::terminal::{LaunchSpec, RunOutput, run_to_completion};
 use crate::search;
-use crate::search::literal::CaseMode;
+use crate::search::literal::{CaseMode, LetterCase};
+use crate::search::query::ParsedQuery;
 use crate::time_filter::TimeFilter;
 use chrono::{DateTime, Local};
 use std::path::{Path, PathBuf};
@@ -1078,7 +1079,9 @@ pub fn debug_search_report(
 ) -> DebugSearchReport {
     let workspace = workspace.map(|scope| history::Workspace::new(scope, None));
     let searchable = search::precompute_search_text(conversations);
-    let debug = search::debug_search(conversations, &searchable, query, now, |index| {
+    // The list's rule (`browser::parse_list_query`): the report explains it.
+    let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
+    let debug = search::debug_search(conversations, &searchable, &parsed, now, |index| {
         workspace
             .as_ref()
             .is_none_or(|workspace| workspace.contains(&conversations[index]))
@@ -2377,12 +2380,15 @@ mod tests {
             report.literals,
             vec![DebugLiteral {
                 text: "Beta".to_string(),
-                case_mode: CaseMode::Sensitive
+                case_mode: CaseMode::Insensitive
             }]
         );
+        // Letter case never matters in the app's searches.
+        assert_eq!(report.total_results, 1);
+        assert_eq!(report.rows[0].session, "aaa");
         let text = report.to_text();
         assert!(
-            text.starts_with("intent: \"alpha\"\nliterals:\n  \"Beta\" (Sensitive)\n\n"),
+            text.starts_with("intent: \"alpha\"\nliterals:\n  \"Beta\" (Insensitive)\n\n"),
             "{text}"
         );
         for row in &report.rows {

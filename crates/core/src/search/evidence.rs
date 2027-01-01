@@ -172,11 +172,6 @@ fn excerpt(full_text: &str, ranges: &[(usize, usize)]) -> LexicalEvidence {
 fn evidence_specs(parsed: &ParsedQuery) -> Vec<EvidenceSpec> {
     let unquoted = parsed.unquoted();
     let unquoted_terms = unquoted.split_whitespace().collect::<Vec<_>>();
-    let identifier_literals = unquoted_terms
-        .iter()
-        .copied()
-        .filter(|term| term.contains('_'))
-        .map(|term| EvidenceSpec::Literal(Literal::new(term.to_string())));
     let normalized_query = unquoted_terms
         .iter()
         .copied()
@@ -196,8 +191,13 @@ fn evidence_specs(parsed: &ParsedQuery) -> Vec<EvidenceSpec> {
     dedupe_specs(
         &normalized
             .into_iter()
-            .chain(identifier_literals)
-            .chain(parsed.literals().iter().cloned().map(EvidenceSpec::Literal))
+            .chain(
+                parsed
+                    .identifier_literals()
+                    .into_iter()
+                    .chain(parsed.literals().iter().cloned())
+                    .map(EvidenceSpec::Literal),
+            )
             .collect::<Vec<_>>(),
     )
 }
@@ -401,6 +401,7 @@ fn find_all_spec_hits(text: &NormalizedText, specs: &[EvidenceSpec]) -> Vec<Term
 mod tests {
     use super::*;
     use crate::history::Conversation;
+    use crate::search::literal::LetterCase;
 
     use chrono::{Local, TimeZone};
     use std::path::PathBuf;
@@ -441,7 +442,7 @@ mod tests {
 
     #[test]
     fn unquoted_body_match_produces_context_range() {
-        let parsed = ParsedQuery::parse("deepgram");
+        let parsed = ParsedQuery::parse("deepgram", LetterCase::Ignore);
         let conversation = conversation(
             "unrelated preview",
             "unrelated preview followed by hidden deepgram evidence",
@@ -459,9 +460,12 @@ mod tests {
     #[test]
     fn evidence_shows_every_match_keyword_search_counts() {
         let snippets = |query: &str, full_text: &str| {
-            let evidence =
-                build_lexical_evidence(full_text, "unrelated preview", &ParsedQuery::parse(query))
-                    .unwrap();
+            let evidence = build_lexical_evidence(
+                full_text,
+                "unrelated preview",
+                &ParsedQuery::parse(query, LetterCase::Ignore),
+            )
+            .unwrap();
             evidence
                 .context_ranges
                 .iter()
@@ -492,7 +496,7 @@ mod tests {
             build_lexical_evidence(
                 "unrelated preview AppConfig",
                 "unrelated preview",
-                &ParsedQuery::parse("onfig")
+                &ParsedQuery::parse("onfig", LetterCase::Ignore)
             ),
             None
         );
@@ -500,7 +504,7 @@ mod tests {
             build_lexical_evidence(
                 "unrelated preview asp.net",
                 "unrelated preview",
-                &ParsedQuery::parse(".net")
+                &ParsedQuery::parse(".net", LetterCase::Ignore)
             ),
             None
         );
@@ -508,7 +512,7 @@ mod tests {
 
     #[test]
     fn quoted_literal_preserves_exact_punctuation() {
-        let parsed = ParsedQuery::parse("\"audio_generation\"");
+        let parsed = ParsedQuery::parse("\"audio_generation\"", LetterCase::Ignore);
         let conversation = conversation(
             "audio generation normalized preview",
             "audio generation normalized preview and exact audio_generation evidence",
@@ -524,7 +528,7 @@ mod tests {
 
     #[test]
     fn unquoted_identifier_evidence_preserves_exact_punctuation() {
-        let parsed = ParsedQuery::parse("api_key");
+        let parsed = ParsedQuery::parse("api_key", LetterCase::Ignore);
         let conversation = conversation(
             "api key normalized preview",
             "api key normalized preview and exact api_key evidence",
@@ -544,7 +548,7 @@ mod tests {
 
     #[test]
     fn mixed_query_can_surface_unquoted_and_literal_ranges() {
-        let parsed = ParsedQuery::parse("hidden_unquoted \"exact_literal\"");
+        let parsed = ParsedQuery::parse("hidden_unquoted \"exact_literal\"", LetterCase::Ignore);
         let full_text = format!("hidden_unquoted {} exact_literal", "x ".repeat(120));
         let conversation = conversation("visible preview", &full_text);
 

@@ -20,11 +20,13 @@
 
 pub mod agent_text;
 pub mod controls;
+pub mod errors;
 pub mod form;
 pub mod outline;
 pub mod panel;
 pub mod read;
 pub mod results;
+pub mod tips;
 pub mod within;
 pub mod worker;
 
@@ -48,7 +50,7 @@ use gpui_kit::{
 use crate::actions::*;
 use crate::deep_search::controls::{Segment, checkbox, segmented};
 use crate::deep_search::form::{
-    Defaults, ModeChoice, ScopeChoice, SearchForm, TimeTexts, default_placeholder, help,
+    Defaults, ModeChoice, ScopeChoice, SearchForm, TimeTexts, default_placeholder,
 };
 use crate::deep_search::results::{ResultsEvent, ResultsView, progress_text};
 use crate::deep_search::worker::{
@@ -379,9 +381,12 @@ impl DeepSearchPane {
             env: state.env_with_workspace(),
             config: state.config.effective.clone(),
         };
+        let needs_model = job.is_semantic();
         self.generation = self.client.submit(job);
-        self.results
-            .update(cx, |results, cx| results.set_running("Searching…", cx));
+        self.results.update(cx, |results, cx| {
+            results.set_needs_model(needs_model);
+            results.set_running("Searching…", cx)
+        });
         cx.notify();
     }
 
@@ -594,7 +599,6 @@ impl Render for DeepSearchPane {
                         .label("Cancel")
                         .small()
                         .outline()
-                        .tooltip("Cancel the running search")
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.cancel(cx));
                         })
@@ -603,7 +607,6 @@ impl Render for DeepSearchPane {
                         .label("Search")
                         .small()
                         .primary()
-                        .tooltip("Run the search")
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.run(cx));
                         })
@@ -613,13 +616,7 @@ impl Render for DeepSearchPane {
         // Mode row with the Options disclosure.
         let mode_segments: Vec<Segment> = ModeChoice::ALL
             .iter()
-            .map(|mode| {
-                Segment::new(mode.label(&defaults)).tooltip(match mode {
-                    ModeChoice::Default => "Use [agent] mode, then [search] mode, then lexical",
-                    ModeChoice::Hybrid => help::HYBRID,
-                    _ => help::MODE,
-                })
-            })
+            .map(|mode| Segment::new(mode.label(&defaults)).tooltip(mode.tooltip()))
             .collect();
         let current_mode = ModeChoice::ALL
             .iter()
@@ -666,6 +663,8 @@ impl Render for DeepSearchPane {
             }));
 
         // Options.
+        let budget = Input::new(&self.budget);
+        let no_budget = self.form.no_budget;
         let options =
             self.options_open.then(|| {
                 let scope_segments: Vec<Segment> = ScopeChoice::ALL
@@ -732,7 +731,7 @@ impl Render for DeepSearchPane {
                                 "Include exec and subagent runs",
                                 self.form.all_kinds,
                                 false,
-                                Some(help::ALL_KINDS.into()),
+                                Some(tips::ALL_KINDS.into()),
                                 Rc::new({
                                     let view = view.clone();
                                     move |checked, _, cx| {
@@ -745,7 +744,7 @@ impl Render for DeepSearchPane {
                                 "Only my messages",
                                 self.form.user_only,
                                 false,
-                                Some(help::USER_ONLY.into()),
+                                Some(tips::USER_ONLY.into()),
                                 Rc::new({
                                     let view = view.clone();
                                     move |checked, _, cx| {
@@ -764,7 +763,7 @@ impl Render for DeepSearchPane {
                                     .id("deep-top")
                                     .gap_1()
                                     .items_center()
-                                    .tooltip(tooltip_of(help::TOP))
+                                    .tooltip(tooltip_of(top_tooltip(flat)))
                                     .child(div().text_xs().text_color(muted).child(top_label))
                                     .child(
                                         div()
@@ -776,8 +775,8 @@ impl Render for DeepSearchPane {
                             .child(segmented(
                                 "deep-layout",
                                 vec![
-                                    Segment::new("Grouped").tooltip("Group hits by conversation"),
-                                    Segment::new("Flat").tooltip(help::FLAT),
+                                    Segment::new("Grouped").tooltip(tips::GROUPED),
+                                    Segment::new("Flat").tooltip(tips::FLAT),
                                 ],
                                 usize::from(flat),
                                 Rc::new({
@@ -799,7 +798,7 @@ impl Render for DeepSearchPane {
                                     .id("deep-hits-per-conv")
                                     .gap_1()
                                     .items_center()
-                                    .tooltip(tooltip_of(help::HITS_PER_CONV))
+                                    .tooltip(tooltip_of(tips::HITS_PER_CONV))
                                     .child(
                                         div()
                                             .text_xs()
@@ -819,7 +818,7 @@ impl Render for DeepSearchPane {
                                 "Show duplicate hits",
                                 self.form.all_hits,
                                 false,
-                                Some(help::ALL_HITS.into()),
+                                Some(tips::ALL_HITS.into()),
                                 Rc::new({
                                     let view = view.clone();
                                     move |checked, _, cx| {
@@ -838,10 +837,10 @@ impl Render for DeepSearchPane {
                                     .id("deep-budget")
                                     .gap_1()
                                     .items_center()
-                                    .tooltip(tooltip_of(help::BUDGET))
+                                    .tooltip(tooltip_of(tips::BUDGET))
                                     .child(div().text_xs().text_color(muted).child("Budget"))
                                     .child(div().w(rems(8.0)).child(
-                                        Input::new(&self.budget).small().aria_label("Budget"),
+                                        budget.small().disabled(no_budget).aria_label("Budget"),
                                     ))
                                     .child(div().text_xs().text_color(muted).child("chars")),
                             )
@@ -850,7 +849,7 @@ impl Render for DeepSearchPane {
                                 "No budget",
                                 self.form.no_budget,
                                 false,
-                                Some(help::NO_BUDGET.into()),
+                                Some(tips::NO_BUDGET.into()),
                                 Rc::new({
                                     let view = view.clone();
                                     move |checked, _, cx| {
@@ -908,6 +907,14 @@ impl Render for DeepSearchPane {
 /// The label of the Top field (D-008): flat output counts message hits.
 fn top_label(flat: bool) -> &'static str {
     if flat { "Top · message hits" } else { "Top" }
+}
+
+fn top_tooltip(flat: bool) -> &'static str {
+    if flat {
+        tips::TOP_FLAT
+    } else {
+        tips::TOP_GROUPED
+    }
 }
 
 /// A tooltip builder for plain text.

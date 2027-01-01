@@ -102,7 +102,7 @@ reason; implementers follow the refined text.
     scope All/Workspace + workspace picker, time filter, refresh), the virtualized conversation list, the list
     footer (count, semantic activity or key hints).
   * **Right pane**: the viewer (minimum 32rem) = header, toolbar, transcript, status bar; plus an optional *agent
-    panel* (Outline / Within / Read, PD11) to its right (`h_resizable("viewer-split")`, default 22rem, range
+    panel* (Within / Outline / Read, PD11) to its right (`h_resizable("viewer-split")`, default 22rem, range
     18–28rem, hidden by default). The agent panel is a **sibling** of the transcript's `Viewer` key context, never a
     descendant (§7.7).
   * Opening the agent panel when `window width − left − panel < 32rem` collapses the left pane (focus-viewer mode,
@@ -128,10 +128,10 @@ reason; implementers follow the refined text.
   the same 150 ms debounce, again only while the list has focus; a cleared query drops the highlights.
 * Any list-target action (Resume, Fork, Rename, Delete, Export, Copy…, Ctrl+O) first **flushes** a pending debounced
   preview, so the viewer always shows the conversation the action targets (§7.8).
-* Esc in the viewer follows core `view::escape` (upstream order): (1) search being typed → clear it; (2) message
-  navigation active → deactivate; (3) committed search → clear it; (4) otherwise leave: move focus to the list
-  (re-showing it if focus-viewer mode hid it). In a single-file window step (4) closes the window. `q` skips
-  (1)–(3) (TUI parity V-084).
+* Esc in the transcript unwinds in upstream's order: (1) message navigation active → deactivate; (2) a search within
+  the conversation → clear its query; (3) otherwise leave: move focus to the list (re-showing it if focus-viewer mode
+  hid it). In a single-file window step (3) closes the window. `q` skips (1)–(2) (TUI parity V-084). In the agent
+  panel Esc clears the query, then moves the focus to the transcript.
 
 ### PD3 Workspace (replaces the TUI's process cwd)
 Resolution at startup, first match wins:
@@ -303,7 +303,8 @@ sink. The TUI strings "Sent to terminal clipboard" never appear.
 ### PD11 Deep Search (agent protocol)
 Left-pane tab **Deep search** (wider pane, PD1) with every `agent search` option (common options visible, the rest
 behind an "Options" disclosure), results with evidence as compact cards, open-at-hit, Cancel; plus the viewer's
-agent panel for `within`, `outline`, `read`. Every result set is tied to the conversation(s) it was computed for
+agent panel: **Within**, the one search of the open conversation (Ctrl+F; it replaced upstream's `/` find bar),
+**Outline** and **Read**. Every result set is tied to the conversation(s) it was computed for
 (§11.14). Every result view has a "Show agent text output" toggle showing the exact CLI text and a Copy button.
 Large text views use a read-only `Textarea`. Details §5.4, §11.14, D-001…D-036.
 
@@ -328,8 +329,8 @@ unavailable there (TUI parity; their hints are hidden — fix of V quirk 9). Esc
 when it was the last window and no main window exists). Semantic search is off. Header from
 `core::history::process_conversation_file_in` in the app's env (a Codex rollout of the env's home finds its state
 database as the viewer does; a Copilot `events.jsonl` decodes as its session, §11.12). Unreadable/empty files show an error state with the reason
-(`core::browser::Browser::single_file_error` semantics, ADD D1). The agent panel works only for files inside the
-history roots (D-035).
+(`core::browser::Browser::single_file_error` semantics, ADD D1). For a file outside the history roots the agent panel
+searches (Within: Lexical and Exact) but does not outline or read (D-035).
 
 ### PD15 Safety
 Every dialog, menu, palette command, agent result set and viewer action captures its `ConversationTarget` (path,
@@ -351,7 +352,8 @@ explicitly.
 ### PD17 Persisted UI state
 `<home>/.local/state/claude-history-gui/state.json` (separate from gui.toml; never the CLI's files): window bounds per
 window kind, left-pane widths (conversations / deep search), agent-panel width/visibility/tab, focus-viewer mode,
-active left tab, workspace + recents, last search mode, last sort order (fork), last tool display, show thinking,
+active left tab, workspace + recents, last search mode, last sort order (fork), last mode and sort order of the
+Within tab, last tool display, show thinking,
 show timing, last export dir. **Precedence** for the view defaults and the list mode: CLI flag > config key (gui.toml > config.toml) when set >
 remembered value from state.json (only when `[gui] restore_session`) > built-in default **[FLAG: refined; a
 remembered value must never mask a config key]**. The time filter is **not** persisted (every launch starts
@@ -381,7 +383,7 @@ artifact names, toolchain pinned.
 | AD4 | PageUp/PageDown move by the number of visible rows; Ctrl+D by half of that. | LIST quirk 4 [fix]. |
 | AD5 | Mouse wheel scrolls the list viewport (does not move the selection). | Desktop convention; virtual list (LIST quirk 5 [fix]). |
 | AD6 | Viewing (click/Enter → viewer) is allowed while loading. Resume/Fork/Ctrl+O work once the rows are listed newest first (`Readiness::list`: the first cards of the store's generation, §11.2, upstream 3708bb6), else they wait for the load; Rename/Delete stay disabled until the load ends (store mode: until the generation is shown in full; upstream 358becb allows them on the first cards). Hints and row-menu items are dimmed/disabled accordingly. | Capture-at-open makes viewing safe; cards carry the path, source and project resume needs; edits wait like upstream's (the loader may be reading the files). |
-| AD7 | In-viewer search matches over the rendered segment text (no ledger chrome) by the list's keyword rules (core `display_format::ViewSearchQuery`, upstream d2c0f07) and counts match ranges (separator-joined words on one line are one), `i/n` = match index; state machine = core `view::ViewSearch<SegMatch>`. | PD7; fixes VIEW quirk 12. |
+| AD7 | In-viewer search matches over the rendered segment text (no ledger chrome) by the list's keyword rules (core `display_format::ViewSearchQuery`, upstream d2c0f07) and counts match ranges (separator-joined words on one line are one), `i/n` = match index. It is the Within tab's Lexical and Exact search (§9.8): Lexical needs every word of the query in one message (upstream's `/` matched any word). | PD7; fixes VIEW quirk 12. |
 | AD8 | Rename (F2) and Refresh also work from the viewer (additive). | Menus work everywhere; no conflict. |
 | AD9 | Generate semantic cache always uses the whole corpus (fresh load, no time filter), so core's `GENERATE_WITH_TIME_FILTER_ERROR` never triggers. | The GUI loads independently of the list filter. |
 | AD10 | Timestamps older than the current calendar year render as `%b %d %Y, %H:%M` (TUI: `%b %d, %H:%M`). | spike-list follow-up; additive clarity. |
@@ -391,7 +393,7 @@ artifact names, toolchain pinned.
 | AD14 | One-shot CLI flags split by nature: **print** commands (`--show-dir`, `--render FILE` when stdout is redirected, `agent …`) run headless and print exactly like upstream; **interactive/destructive** ones (`--delete`, `--debug-search`, hidden semantic flags, `delete-empty`, `update`) open the matching Tools dialog prefilled after start; nothing destructive runs without confirmation (`--yes` is ignored). | Keeps scripting uses (`cd "$(…--show-dir)"`, `--render f \| less`, the agent protocol) and makes the rest "a GUI". |
 | AD15 | Command palette (`secondary-shift-p`, `f10`) lists every menu command with live shortcuts and enabled state. | AppMenuBar has no keyboard activation. |
 | AD16 | F6 / Shift+F6 cycle the regions: list search → list toolbar → viewer → agent panel (if open) → deep search (if active) → back. | DG §5.2 (Tab exits a region). |
-| AD17 | Frequent menu-only commands get default shortcuts: Choose workspace… `secondary-shift-w`, Reveal in file manager `secondary-shift-r`, Search within conversation… `secondary-shift-i`, Read range… `secondary-shift-m`, Settings `secondary-,`, Debug log `secondary-shift-l`. | Keyboard-first (DG rule 12). |
+| AD17 | Frequent menu-only commands get default shortcuts: Choose workspace… `secondary-shift-w`, Reveal in file manager `secondary-shift-r`, Search within conversation… `secondary-f` (and `secondary-shift-i`), Read range… `secondary-shift-m`, Settings `secondary-,`, Debug log `secondary-shift-l`. | Keyboard-first (DG rule 12). |
 | AD18 | Destructive confirmations ignore Enter; `y`/`Y` confirms and `n`/`N`/Esc cancels (TUI parity), clicking the danger button confirms. | Upstream accepted only y/Y; a stray Enter must not delete. |
 | AD19 | Rename dialog keys: Ctrl+U clears the whole field, Ctrl+E end, Ctrl+Home/Ctrl+End start/end (TUI); Ctrl+A select all on Windows/Linux (AD2). | TUI parity within desktop norms. |
 | AD20 | List row = three text lines (title/time, meta, preview) plus the literal-context line in literal mode (§10.1). | The TUI single-line header is unreadable at pane widths (spike-list). |
@@ -496,8 +498,8 @@ truth.
 | `export` | `ExportFormat::{ALL, from_index, index, label, extension}`, `ExportOptions`, `generate_export(&Transcript, format, options)`, `export_to_path(&Transcript, …) -> Result<(), ExportError>`, `default_export_file_name`, `plain_display(&Transcript, options)` (every generator renders `history::view::entries`; the caller decodes first with `view::open_conversation(history, path)`, whose error is `ExportError::Read`, 9597669), `exported_status`, constants `COPIED_TO_CLIPBOARD`, `MESSAGE_COPIED_TO_CLIPBOARD`, `NO_TEXT_CONTENT`, `MESSAGE_NOT_FOUND`, `PATH_COPIED_TO_CLIPBOARD`, `SESSION_ID_COPIED_TO_CLIPBOARD`; K11 |
 | `resume` | `plan_resume(env, conv, workspace, fork, &Launch) -> Result<ResumePlan>`, `plan_resume_target(…, &ResumeTarget, …)` (planned by the adapter of the target's source, `Adapter::resume`, 9799550; an action the conversation does not support, `history::actions::capabilities_of(source, provenance)`, is refused with `Failed to run Claude CLI: Resuming <source> sessions is not supported` / `Forking …`, or `… is unavailable: <source> no longer has this conversation's current history` for an orphaned one, eea6d37), `ResumeTarget { source, path, project_path, provenance }` (+`target()`), `ResumePlan { source, kind, strategy, session_path, launcher, args, cwd, copy, warnings, env }` (+`launch_spec(env)`: the launcher's program resolved (`AppError::AgentLaunch` when missing) and its arguments before `args`, `execute_copy()`, `display_command()` (`mise exec -- claude --resume …`); `env`: Codex's `CODEX_HOME`, eea6d37, and Copilot's `COPILOT_HOME` (fork); `launcher`: 8a99ccc), `CopyPlan { files, dirs, existing_targets, target_dir, … }`, `CopyItem`, `CopyReport`, `ResumeStrategy`, `WORKSPACE_REQUIRED_RESUME`, `WORKSPACE_REQUIRED_FORK`; `terminal::{TerminalLauncher::from_setting, detect_launcher, prepare_terminal_command, build_terminal_command, prepare_launcher_command, LaunchOptions, LaunchSpec { program, args, cwd, env }, TerminalCommand (+display; `env` set on the launcher process), Platform, run_to_completion(spec) -> RunOutput { success, status, stderr }}` (the environment reaches the program through every launcher: `env NAME=value` in the POSIX line, `set "NAME=value" &&` in the `cmd.exe` line; `run_to_completion` runs a CLI without a terminal, refused under `cfg(test)`/`hermetic`, eea6d37); K17. **Forbidden in the GUI**: `resume::launch` (copies without confirmation) and direct `terminal::spawn_terminal` outside `services.rs` |
 | `maintenance` | `find_empty_candidates(env, &DeleteEmptyScope) -> Vec<EmptyCandidate>` (+`modified_within`, `cli_lines`), `delete_empty_candidates(&[EmptyCandidate]) -> DeleteEmptyOutcome { deleted, skipped, failure }`, `delete_empty_summary_line`, `format_delete_empty_report`, `find_session_copies(env, uuid) -> Vec<SessionCopyFiles>`, `delete_session_by_uuid(env, uuid) -> DeleteByUuidReport`, `delete_by_uuid_message`, `show_dir(env, workspace)`, `WORKSPACE_REQUIRED_SHOW_DIR`, `load_sorted_conversations(env, show_last, debug, &time_filter)`, `debug_search_report(convs, query, now, workspace) -> DebugSearchReport` (+`to_text`), `DEBUG_SEARCH_TOP`, `parse_error_report(conv)`, `log_parse_errors(env, conv)`; K4 (`plan_session_delete` (a source whose adapter cannot delete is refused with `AppError::Unsupported`: `Deleting <source> sessions is not supported`, 9799550), `execute_session_delete`, `execute_session_delete_with(env, plan, codex_launcher, run)` (a Codex plan, every rollout of the thread, runs `codex delete --force <thread id>` with `CODEX_HOME` through `run`: the GUI passes `PlatformServices::run_program`, eea6d37; started by the Codex `Launcher` with its leading arguments, a missing program fails before anything runs, 8a99ccc), `DeletePlan { source, path, session_id, files, dirs, metadata, kept }` (`metadata`: a sidecar's `.meta.json`; `kept`: a session's `/btw` forks, which stay; 3c2ffeb), `DeleteReport`, `SessionDeleteFailure { error, partial }`) |
-| `semantic_ops` | `generate_semantic_cache(env, convs, workspace, &time_filter, embedder, progress, &cancel) -> GenerateReport`, `GenerateProgress`, `GenerateOutcome`, `clear_semantic_cache(env) -> ClearReport` (K6 as built: empties `<cache root>/semantic` but keeps the directory and its `embeddings.lock`), `semantic_search_report(env, query, convs, top, workspace, embedder)`, `semantic_debug_report(env, query, convs, workspace, embedder)`, `semantic_status(env, convs, workspace)` (`CacheFileState::{Missing, Unreadable, Incompatible, Ready, Legacy}`: 8919a76 made `Incompatible` field-less, the matrix keeps only a model hash, and added `Legacy` for an unconverted `embeddings-v1.bin`), `clear_embedding_cache(env)` (the matrix and an unconverted v1 file), `EmbedderFactory<'a>`, `fastembed_factory(env)` (every core, `EmbedPriority::Foreground`), `no_conversations_message`; `semantic::fastembed::{FastembedEmbedder::new_in(model_dir, show_download_progress, EmbedPriority), EmbedPriority::{Foreground, Background}}` (the shared embedder, §7.6; upstream 8322afe) |
-| `agent` | `AgentRequest::{Search, Within, Read, Outline}`, `args::{AgentSearchArgs, AgentWithinArgs, AgentReadArgs, AgentOutlineArgs, AgentOutputFlags, AgentSearchModeArgs, TimeRangeArgs, DEFAULT_READ_CONTEXT}` (+`validate`), `AgentService::{new, with_embedder_factory, with_notice_sink, with_cancellation, respond}`, `agent::execute(env, config, request) -> AgentResponse` (headless `agent …`), `cli::{AgentCli::{Request, Help}, parse_agent_args}`, `AgentResponse { stdout, stderr, exit_code, result, warnings, error, notices }` (+`text`, `error_text`, `is_success`), `AgentResult::{Search, Within, Read, Outline}`, `AgentSearchResult { output, conversations }` (+`hits`, `conversation(ref)`), `AgentReadResult`, `AgentOutlineResult`, `AgentConversationInfo { reference, full_ref, uuid, project_id, source, session_id, session_filename, path }`, `AgentNotice::{SemanticProgress, UncachedPassages}`, `agent::service::{EmbedderFactory, discover_agent_keys(env, workspace, listed, all_kinds)}` (`AgentSearchArgs::all_kinds` = `--all-kinds`; `user_only` = `--user-only` (dcd3978: hits only from the authored text of top-level, non-note user messages, `AgentTranscript::notes` holding the Pi/OMP note ordinals; conversations ranked over `search::user_only_view`; semantic and hybrid fall back to lexical with a `semantic-unavailable` warning; `forces_lexical()`: the Deep search worker's semantic gate does not refuse such a search); read, outline, within and the GUI's ref lookups pass `all_kinds = true`, cb990e6); agent search leaves out the conversations under a `[tui] exclude_paths` prefix of its config (before reading their text) and drops their discovered keys, so they are not reported as skipped, and likewise conversations of a `[tui] exclude_projects` project (by name, 525e93f); results come in the list's keyword-search rank order; read, outline and within still open them (982aea9), `refs::{AgentConversationKey::from_conversation_in(conversation, &Registry), conversation_ref, full_ref, full_ref_for_candidate}`, `diagnostic::{AgentError, AgentWarning}`, `protocol::{ReadMessage, OutlineItem, ProtocolOptions, MessageLineRange}`; K5, K7, K8, K15 |
+| `semantic_ops` | `generate_semantic_cache(env, convs, workspace, &time_filter, embedder, progress, &cancel) -> GenerateReport`, `GenerateProgress`, `GenerateOutcome`, `clear_semantic_cache(env) -> ClearReport` (K6 as built: empties `<cache root>/semantic` but keeps the directory and its `embeddings.lock`), `semantic_search_report(env, query, convs, top, workspace, embedder)`, `semantic_debug_report(env, query, convs, workspace, embedder)`, `semantic_status(env, convs, workspace)` (`CacheFileState::{Missing, Unreadable, Incompatible, Ready, Legacy}`: 8919a76 made `Incompatible` field-less, the matrix keeps only a model hash, and added `Legacy` for an unconverted `embeddings-v1.bin`), `clear_embedding_cache(env)` (the matrix and an unconverted v1 file), `EmbedderFactory<'a>`, `fastembed_factory(env)` (every core, `EmbedPriority::Foreground`), `no_conversations_message`; `semantic::fastembed::{FastembedEmbedder::new_in(model_dir, EmbedPriority), EmbedPriority::{Foreground, Background}}` (the shared embedder, §7.6; upstream 8322afe) |
+| `agent` | `AgentRequest::{Search, Within, Read, Outline}`, `args::{AgentSearchArgs, AgentWithinArgs, AgentReadArgs, AgentOutlineArgs, AgentOutputFlags, AgentSearchModeArgs, TimeRangeArgs, DEFAULT_READ_CONTEXT}` (+`validate`), `AgentService::{new, with_embedder_factory, with_notice_sink, with_cancellation, with_letter_case, with_index_coverage, respond}`, `agent::execute(env, config, request) -> AgentResponse` (headless `agent …`), `cli::{AgentCli::{Request, Help}, parse_agent_args}`, `AgentResponse { stdout, stderr, exit_code, result, warnings, error, notices }` (+`text`, `error_text`, `is_success`), `AgentResult::{Search, Within, Read, Outline}`, `AgentSearchResult { output, conversations }` (+`hits`, `conversation(ref)`), `AgentReadResult`, `AgentOutlineResult`, `AgentConversationInfo { reference, full_ref, uuid, project_id, source, session_id, session_filename, path }`, `AgentNotice::{SemanticProgress, UncachedPassages}`, `agent::service::EmbedderFactory` (`AgentSearchArgs::all_kinds` = `--all-kinds`; `user_only` = `--user-only` (dcd3978: hits only from the authored text of top-level, non-note user messages, `AgentTranscript::notes` holding the Pi/OMP note ordinals; conversations ranked over `search::user_only_view`; semantic and hybrid fall back to lexical with a `semantic-unavailable` warning; `forces_lexical()`: the Deep search worker's semantic gate does not refuse such a search); read, outline, within and the GUI's ref lookups pass `all_kinds = true`, cb990e6); agent search leaves out the conversations under a `[tui] exclude_paths` prefix of its config (before reading their text) and drops their discovered keys, so they are not reported as skipped, and likewise conversations of a `[tui] exclude_projects` project (by name, 525e93f); results come in the list's keyword-search rank order; read, outline and within still open them (982aea9), `refs::{AgentConversationKey::from_conversation_in(conversation, &Registry), conversation_ref, full_ref}`, `diagnostic::{AgentError { kind, reference, detail, cause }, AgentErrorCause, AgentWarning}`, `protocol::{ReadMessage, OutlineItem, ProtocolOptions, MessageLineRange}`; K5, K7, K8, K15 |
 | `update` | `check_latest_release(current) -> UpdateStatus` (services only), `update_status_from_response`, `UpdateStatus::{UpToDate, Available, Newer, NoRelease}`, `ReleaseInfo { tag, version, name, url, notes, … }` (+`asset_for(os, arch)`), `RELEASES_PAGE_URL`, `REPOSITORY` |
 | `history` | `Workspace` (`new(&WorkspaceScope, home)`, `of_env(env)`, `contains(conversation)`, `contains_project_key(key, key_is_path)`, `contains_cwd(path)`, `display()`: which conversations belong to the workspace, upstream 82b355a with no process cwd or home read; `path::{path_is_within, tilde_path}`), `Conversation` (+`cwds`: every distinct recorded cwd, at most `model::MAX_CWDS` = 16, `model::push_cwd`, 82b355a; +`provenance: Provenance` with `hidden_by_default`, `list_label` = `auto`/`sub`/`fork` (`Provenance::branch`: a `/btw` fork, 3c2ffeb), 8f60c5f, cb990e6; +`parent`: the session id a Claude subagent or fork belongs to, 3c2ffeb, with `history::is_parent_of(parent, child)`; +`own_text`: the authored text parts of top-level user messages, `messages::authored_text`, empty for a child conversation, ae7ae39), `model::SourceKind` (`Claude`, `Pi`, `Omp`, `Codex` (list label `CX`, 7f5c443), `Copilot` (fork: label `copilot`, assistant `Copilot`, list label `CP`); +`label`, `list_label`, `assistant_name`; the `history::Source` alias is gone since 9597669), `model` (normalized transcript model: `Transcript`, `Event`, `Revision`, `ConversationKey`), `adapter` (`Adapter`, `Stamp`, `Located` (+`native`: the adapter's own resolution), `Completeness`, `Discovery`, `Adapter::native_id_of`; an adapter also declares the actions its tool supports, `capabilities` (+`capabilities_for(provenance)`: a Claude subagent or fork can only be resumed, 3c2ffeb), and resumes, deletes and renames its conversations, 9799550), `actions` (`Capabilities` (+`ALL`, `NONE`), `capabilities_of(source, provenance)` (none for an orphaned conversation), `refusal(source, provenance, doing)`, `Target`; eea6d37; `Launcher { program, args, configured_at }` (+`default_for(source)`, `configured(env, command, at)`, `program_path(env, path, at)`, `resolve(env, source) -> ResolvedProgram`, `check(env, source)`, `words()`), `ConfiguredAt::{Config, Gui, GuiPath}` (names key and file in the error), `Launch { launcher, default_args }`, `config_table(source)`; 8a99ccc; `Adapter::resume` takes the `Launch`, `Adapter::delete` the `Launcher`) and `sources::Registry::from_env(env)` (+`for_source(kind)`: the adapter that acts on a source's conversations, 9799550) (one adapter per configured root, the Codex home included: `sources::codex::CodexAdapter::from_env(env)` lists the rollouts of `<codex home>/sessions` and `archived_sessions`, picks each thread's head with Codex's read-only state database and decodes its rollout chain, 7f5c443; it resumes and forks through the Codex CLI (`resume::plan_codex`, `CODEX_HOME`), deletes through `codex delete --force` (`sources::codex::{delete_spec, delete_outcome, thread_rollouts}`) and cannot rename, eea6d37; `sources::codex::view::decode_path` decodes a rollout opened by path as its thread (`process_conversation_file` shows such Codex threads); fork: single-file windows parse in their env (`Browser::new_single_file` through `process_conversation_file_in(env, …)` and `sources::decode_path_in(env, …)`), so a rollout of the env's own Codex home decodes through `CodexAdapter::from_env` with the env's `CODEX_SQLITE_HOME`, as the viewer's `HistoryService` does, and one of another home through that home's `config.toml` `sqlite_home`, else the home; the store's reconcile pass discovers through it, 8daac4c, and decodes each changed file through `Adapter::decode_into` (`decode` collects the events into a `Transcript`), feeding the events into `index::Indexer` (`push` per event, `finish` with the transcript metadata) to build the card's `Conversation`, fd27225, 350314d), `view::{entries, Entry, EntryKind}` (what a reader is shown of a transcript, in order: messages with the source's speaker, subagent reports, searchable notes, hidden records, and a `Fork` note where a forked thread's own records begin; the viewer, exports, copy-message and `--plain`/`--render` render from it, 9597669; fork: `entries_with_events` names each entry's event), `process_conversation_file(path, mtime, debug)` (`sources::decode_path_into` feeding `index::Indexer`, 350314d; fork: the list loaders stream through `decode_path_into` too; `process_conversation_file_in(env, path, mtime, debug)` parses a file opened in `env`, see above), `service::HistoryService` (`from_env(env)`, `open(key)`, `open_path(path)`; reuses the decoded `Arc<Transcript>` while the stamp is unchanged and keeps the 8 opened last, 9597669; the agent commands load transcripts through it, 59b9565; fork: one per environment, not upstream's process-wide `shared()` (the GUI's `globals::EnvHistory`), and `open_cancellable`/`open_path_cancellable` give a decode up when a flag is set, checked at each read of a Claude, Pi or OMP session file, `adapter::is_cancelled`; `decodes()` counts the decodes it ran, so the GUI's tests check one decode per viewer open), `sources::Registry::for_path(source, path)` (the instance whose root holds the file acts on it: resume, fork, rename, delete, 9597669), `DeleteEmptyScope::{All, Local(WorkspaceScope)}`, `pi_loader::session_root`, `omp_loader::session_root`; fork: `pi_loader::session_dir_settings(env)` (every Pi settings file naming a `sessionDir`, with the directory resolved as `session_root` resolves it) and `sources::codex::{state_db_dir(home, env_sqlite_home), configured_sqlite_home(home)}` (the adapter's own state database resolution) and `sources::codex::view::state_db_dir_of(env, path)` (the state database directory that decoding a rollout opened by path opens) for the sandbox gate (§15.4); K2 |
 | `theme`, `syntax`, `bench`, `debug`, `debug_log`, `markdown`, `time_filter`, `error` | `theme::{set_theme, kind, current, theme_for, ThemeKind, ThemePreference (+resolve), Theme, Rgb}`; `syntax::highlight_code(code, lang)`; `bench::{start(sink), enabled, mark, mark_peak_rss}` (upstream 40fa627 timing marks; explicit sink, no env read, no `--bench-startup`); `debug::{set_sink, reset_sink, DebugLevel (+tag), log, info, warn, error, should_log}`; `debug_log::{log_debug, log_display_error}`; `markdown::expand_tabs` (K10); `time_filter::{TimePoint, TimeFilter (+resolve, matches, is_active), TimeFilterError}`; `AppError`, `Result` |
@@ -540,7 +542,7 @@ client (the CLI, VS Code, JetBrains) are listed, `session-store.db` is not read.
   home leaves the hash as it was.
 
 Duplicates the GUI must **not** write (each was planned in revision 1): its own loader bridge and refresh buffer
-(use `HistoryLoader`), viewer navigation/search state machines (use `MessageNav`, `ViewSearch<M>`, `escape`,
+(use `HistoryLoader`), viewer navigation state machine and keyword matching (use `MessageNav`, `ViewSearchQuery`,
 `capture_anchor_entry`, `find_entry_or_prev`), message copy text (use `ViewerModel::message_text`), picker output
 (use `settings::picker_output`), view-default precedence (use `settings::effective_settings` +
 `EffectiveSettings::initial_view_prefs`, with the state.json layer of PD17 on top), delete-empty scan/delete/report
@@ -585,7 +587,7 @@ their signatures and behavior.
 | K3 | `browser`, `history` | `history::rename_session(env: &HistoryEnv, path: &Path, source: Source, title: &str, show_last: bool) -> Result<Conversation, RenameError>` (blocking: write per source, re-parse, preview per `show_last`; Pi ensures a trailing newline); `Browser::apply_renamed_session(&mut self, path: &Path, renamed: PreparedSession) -> Result<(), RenameError>` (the GUI's call, the background task ends in `.map(PreparedSession::new)`; `apply_renamed(path, Conversation)` is the synchronous wrapper that normalizes on the caller's thread; keeps index/project_name/project_path, updates one element and its search data, re-selects by path) | `rename_conversation` stays (sync convenience). Tests: equivalence with `rename_conversation`; `NoTarget` when the path left the corpus meanwhile |
 | K4 | `maintenance`, `browser` | `pub struct DeletePlan { pub source: Source, pub path: PathBuf, pub session_id: String, pub files: Vec<PathBuf>, pub dirs: Vec<PathBuf>, pub metadata: Vec<PathBuf>, pub kept: Vec<PathBuf> }` (`metadata` = a sidecar's `.meta.json`, `kept` = the session's `/btw` forks that stay, 3c2ffeb) (`path` = the listed conversation, added by WP-C); `pub struct DeleteReport { pub removed_files: Vec<PathBuf>, pub removed_dirs: Vec<PathBuf>, pub missing: Vec<PathBuf> }`; `maintenance::plan_session_delete(env: &HistoryEnv, path: &Path, source: Source) -> Result<DeletePlan>` (Claude: every copy via `find_session_copies` + session dirs; Pi: the validated file; OMP: the validated file + artifact dir); **breaking**: `maintenance::execute_session_delete(env: &HistoryEnv, plan: &DeletePlan) -> Result<DeleteReport, Box<SessionDeleteFailure>>` (was `Result<DeleteReport>`; `SessionDeleteFailure { error, partial }` converts `Into<AppError>`; WP-C3) (removes only plan items; on failure writes upstream's debug-log line `Failed to delete session <path>: <e>`); `Browser::remove_paths(&mut self, paths: &[PathBuf]) -> usize` (removes rows, keeps selection position, clears semantic metadata/evidence like `remove_selected_from_list`) | A1/A2. Tests per source; missing files reported not failed; invalid uuid → `SessionNotFound` |
 | K5 | `view` | `impl ViewerModel { pub fn entry_for_agent_ordinal(&self, ordinal: usize) -> Option<usize>; pub fn last_entry_for_agent_ordinal(&self, ordinal: usize) -> Option<usize>; pub fn agent_ordinal_for_entry(&self, entry_index: usize) -> Option<usize> }` | Same placement as `history::messages::MessageOrdinals` over the transcript's dialogue events (as `agent::transcript` places them), each mapped to the entry that shows it (`history::view::entries_with_events`, 9597669), placed once when the model is built (on the viewer worker), not on each reveal; replaced streaming duplicates map to the first entry with that ordinal (`last_entry_for_agent_ordinal`: to the last, the record the agent transcript reads; fork, the end of a Deep search hit's scope, §9.8a). Tests against `agent::transcript` ordinals on fixtures |
-| K6 | `browser`, `semantic` | `Browser::suspend_semantic(&mut self) -> SemanticWorkerExit` (close the channel, cancel, and return at once: the worker may still be finishing its current step, an embedder call of up to 64 passages (at the worker's first call also the shared model's lazy load, a download on first use) or a cache write that waits ≤ 2 s for the lock; `SemanticWorkerExit::join()` waits until its thread has ended and dropped its embedder, and the GUI's semantic gate joins it on the exclusive operation's own thread before that operation starts, never on the UI thread; `is_finished()`; while suspended semantic dispatch reports `SemanticProgress::Suspended` and `semantic_status_text()` = `"sem paused"`); `Browser::resume_semantic(&mut self)` (next dispatch respawns the worker, reloading the cache file; re-dispatches the current semantic query); cache writes take an exclusive `std::fs::File::lock` on `<semantic dir>/embeddings.lock` (wait ≤ 2 s, else skip the write with a Warn debug line); `semantic_ops::{generate_semantic_cache, clear_semantic_cache}` hold the same lock while writing/deleting. Since upstream 8919a76 the cache is the memory-mapped matrix `embeddings-v2.bin` (`semantic::matrix`): a save, under the lock, merges in the rows another writer saved since this one read the file, prunes to 50 000 entries by last use and renames a temporary file into place (never modifying a written file, so readers keep valid maps); the first read without a matrix converts a matching `embeddings-v1.bin` under the lock and removes it (lock timeout: the v1 file is used unconverted this time) | Single writer per process and across processes; no writer drops another's embeddings. Tests: suspend does not wait for a worker inside an embedder call and its exit joins it (thread gone, embedder dropped), resume reloads a cache written meanwhile, lock contention skips without corrupting, writes keep what another writer saved, a save replaces a matrix that readers still map (Windows) |
+| K6 | `browser`, `semantic` | `Browser::suspend_semantic(&mut self) -> SemanticWorkerExit` (close the channel, cancel, and return at once: the worker may still be finishing its current step, an embedder call of up to 64 passages (at the worker's first call also the shared model's lazy load, a download on first use) or a cache write that waits ≤ 2 s for the lock; `SemanticWorkerExit::join()` waits until its thread has ended and dropped its embedder, and the GUI's semantic gate joins it on the exclusive operation's own thread before that operation starts, never on the UI thread; `is_finished()`; while suspended semantic dispatch reports `SemanticProgress::Suspended` and `semantic_status_text()` = `"sem paused"`); `Browser::resume_semantic(&mut self)` (next dispatch respawns the worker, reloading the cache file; re-dispatches the current semantic query); cache writes take an exclusive `std::fs::File::lock` on `<semantic dir>/embeddings.lock` (wait ≤ 2 s, else skip the write with a Warn debug line); `semantic_ops::{generate_semantic_cache, clear_semantic_cache}` hold the same lock while writing/deleting. Since upstream 8919a76 the cache is the memory-mapped matrix `embeddings-v2.bin` (`semantic::matrix`): a save, under the lock, merges in the rows another writer saved since this one read the file, prunes to 50 000 entries (the passages of the semantic index go last, §7.6 The size of the index, else by last use) and renames a temporary file into place (never modifying a written file, so readers keep valid maps); the first read without a matrix converts a matching `embeddings-v1.bin` under the lock and removes it (lock timeout: the v1 file is used unconverted this time) | Single writer per process and across processes; no writer drops another's embeddings. Tests: suspend does not wait for a worker inside an embedder call and its exit joins it (thread gone, embedder dropped), resume reloads a cache written meanwhile, lock contention skips without corrupting, writes keep what another writer saved, a save replaces a matrix that readers still map (Windows) |
 | K7 | `agent` | `AgentService::with_cancellation(self, token: SemanticCancellationToken) -> Self`; checked between conversations, retrieval batches and embedding batches, and while agent search loads from the store (its reconcile pass, its wait for the store's `LOCK`, its card reads; §11.24); cancelled → `AgentResponse` with `exit_code 1`, `error: None`, `stderr` = `Error: Semantic search cancelled\n` | Tests: a cancelled long fake-embedder search ends early; a search waiting for the store's lock ends when cancelled |
 | K8 | `agent` | `agent::refs::conversation_key_for_path(env: &HistoryEnv, config: &ConfigFile, path: &Path) -> Result<Option<AgentConversationKey>>` — the discovered key whose canonical path equals `path`'s, else `None` | Out-of-root files (exports, attachments) and same-named copies never resolve to another file. Tests: in-root file → key; copy outside → None; same name in another root → None |
 | K9 | `view` | `DocToolResult::ledger_visible_rows(&self, content_width: usize) -> Vec<String>` (the rows the ledger shows at that width in the current fold: hard-wrapped like the ledger, at most `limit` rows when collapsed) | Visual-row truncation for soft-wrapping GUIs (a 50 KB single-line result shows ≤ 4 rows). Tests at widths 40/120 |
@@ -706,7 +708,7 @@ Should-close handler: `cx.quit()` (PD6).
 │    preview …                       │                       │ (4 more lines…)                     │
 ├────────────────────────────────────┤             Thinking  │ Considering the retry budget …      │
 │ 12/340 · ⟳ sem embedding 40% 12/30 │─────────────────────────────────────────────────────────────│
-│                                    │ [12/42] tools·sum think·off info·off │ / search  e export  F1 │ viewer status bar
+│                                    │ [12/42] tools·sum think·off info·off │ Ctrl+F search  e export  F1 │ viewer status bar
 └────────────────────────────────────┴─────────────────────────────────────────────────────────────┘
 ```
 
@@ -718,7 +720,7 @@ Should-close handler: `cx.quit()` (PD6).
   about a third of the pane (`list::prompt_folder_chars`, average glyph width); status =
   `Browser::search_status_text()` (L-032; `…` substitution per §12) plus a `Spinner::new().xsmall()` while
   `has_search_work_in_flight()`.
-* Toolbar row 1: segmented control (§5 intro) **Lexical | Semantic**; the **You only** toggle button (outline, accent
+* Toolbar row 1: segmented control (§5 intro) **Lexical | Semantic** (tooltips §12); the **You only** toggle button (outline, accent
   fill while on; `ToggleUserOnly`, ae7ae39; tooltip with its key `Search only your own messages`, in semantic mode `Search
   only your own messages (lexical search; semantic search ignores it)`); segmented control **All | Workspace** (Workspace
   disabled without a workspace). Row 2: workspace dropdown button (icon `FolderOpen`, label = workspace short name
@@ -733,10 +735,12 @@ Should-close handler: `cx.quit()` (PD6).
   `Select` button.
 * List: `uniform_list` of `ListItem`s (row anatomy §10.1), `Scrollbar::vertical`.
 * List footer (`StatusBar`, `text_xs`) shows **state first** (DG §9.12): left = count (`12/340`, `sem 12/340`,
-  `Loading… 57`) and, when present, the load/refresh indicator (`Spinner` + `Refreshing conversations…`), the
+  `Loading… 57`), in semantic mode an info icon with a tooltip while the index leaves out conversations (§7.6 The size
+  of the index), and, when present, the load/refresh indicator (`Spinner` + `Refreshing conversations…`), the
   semantic activity (`Spinner` + `sem preparing embeddings`, or `Progress` + `sem embedding 40%  12/30 chunks`, or
   `Progress` + `sem indexing 40%  12/30 chunks` while the semantic worker embeds the corpus in the background behind
-  the answered searches, upstream c6d0421) and
+  the answered searches, upstream c6d0421; in every mode `Progress` + `Downloading search model… 45%` while the model is
+  downloaded, and for 10 s a note without a spinner when background indexing failed, §7.6) and
   the store's indexing progress (`Progress` + `Indexing conversations… 2,345 / 7,185`, then `Spinner` + `Finishing
   index… 7,185 conversations`, with `  ·  results may be incomplete` while a query is typed; it replaces the refresh
   indicator; upstream 04c714b);
@@ -759,7 +763,7 @@ selection (A1). Right-click also selects and previews the row (the list keeps fo
 ┌──────────────────────────────┐
 │ Open                   Enter │
 │ Resume               Ctrl+R  │
-│ Fork                 Ctrl+F  │
+│ Fork                  Alt+R  │
 │ Rename…                  F2  │
 │ Export…                      │
 │ Copy to clipboard          ▸ │ Ledger (formatted) / Plain text / Markdown / JSONL (raw)
@@ -768,13 +772,13 @@ selection (A1). Right-click also selects and previews the row (the list keeps fo
 │ Copy header session ID       │ (only when it differs from the file stem)
 │ Reveal in file manager       │
 │ ──────────────────────────── │
-│ Search within conversation…  │
+│ Search within convers… Ctrl+F│
 │ Outline                      │
 │ ──────────────────────────── │
-│ Delete…              Ctrl+X  │
+│ Delete…                      │
 └──────────────────────────────┘
 ```
-Shortcut labels come from the live keymap. Items that need a known source (Resume, Fork, Rename, Delete) are
+Shortcut labels come from the live keymap (Delete has no key by default, §8.5). Items that need a known source (Resume, Fork, Rename, Delete) are
 disabled for targets with an unknown source, and each one the conversation's capabilities refuse (core
 `history::actions::capabilities_of`, eea6d37: Rename of a Codex thread, all four for an orphaned thread; fork: Fork,
 Rename and Delete of every Copilot session) is disabled too. While loading, Rename and Delete are disabled, and Resume and Fork until the rows are listed newest
@@ -807,11 +811,13 @@ load, PD3). "Custom range…" dialog (shared widget `widgets/time_range.rs`, als
 │         date (2d, 1d6h, 6mo, 2026-07-20)                  │
 │ Before  [                                     ]           │
 │         Only conversations older than this duration or date│
-│ ⚠ '2x': unknown unit 'x' (…)      ← inline TimeFilterError │
+│ ⚠ '2x': unknown unit 'x' (…)      ← inline error           │
 │                                   [Cancel]  [Apply]       │
 └───────────────────────────────────────────────────────────┘
 ```
-Inverted range → inline `Invalid time range: lower bound … is later than upper bound …`.
+Inverted range → inline `Since (<date time>) is later than Before (<date time>)`; a bound outside the supported range →
+`Since or Before is too far from today` (`time_range::time_error`, also Deep search's); other errors: core's
+`TimeFilterError` text.
 
 ### 5.4 Deep Search tab (left pane, 34rem default) and agent panel (viewer)
 ```
@@ -850,30 +856,61 @@ Inverted range → inline `Invalid time range: lower bound … is later than upp
   belong to the hit; "Copy read command" is D-012; "Copy ref" copies the full `ch_` ref (D-030).
 * Results stay when switching tabs (DeepSearchPane keeps its state); a running search shows `Searching…` with the
   progress line and a **Cancel** button (D-033).
+* Rows of every result list (hits here; Within, Outline and Read in the agent panel; `results::row_state`): the
+  selected row has the `list_active` fill whatever has the focus and also under the mouse, as in the conversation
+  list; `list_hover` is for the other rows. While the list has the focus (j / k / Enter act on it) the selected row
+  also has a 1px `accent` outline; the fill never tells the focus.
+* A hit with semantic scores, and every hit in the agent panel, shows its preview (two lines) below the
+  source, range and scores; a lexical hit in Deep search shows it beside them.
+* A hit row names its conversation (`title · project` above the hit) only in flat output; a group card names it for
+  its hits. Rows in Within never do: all are in the conversation "For:" names (and the stale banner, when the viewer
+  shows another one). Their tooltip is the score and their accessible name starts with the source; in Deep search the
+  tooltip also has the full ref and the accessible name starts with title and project.
 
-Viewer agent panel (right of the transcript, `o` / toolbar "Outline", own key context `AgentPanel`):
+Viewer agent panel (right of the transcript, Ctrl+F for Within, `o` / toolbar "Outline", own key context `AgentPanel`):
 ```
-┌ Outline | Within | Read ────────────────── ✕ ┐
+┌ Within | Outline | Read ────────────────── ✕ ┐
 │ For: Fix login bug (ch_9c1e42a7b3d1 ⧉)        │ ← the conversation this result set belongs to
+│ [token refresh                              ] │ ← Ctrl+F focuses and selects it; [Search]/[Cancel] beside it in the
+│ (Lexical|Exact|Semantic|Hybrid)               │   semantic modes
+│ ⌃ ⌄ 3/57             [↓ Relevance ▾] Options ▸│ ← Shift+F3 / F3; remembered order; Options = Top, Budget, No budget
+│ m12  Claude                      2 matches  ⧉ │ ← one row per message that was found, its matches highlighted
+│ …retry on 401, then refresh the token…        │
+│ m14  Claude  tool                 1 match   ⧉ │   "tool" / "thinking": where its first match is
+│ …                                             │
+│ 12 messages · 57 matches                      │
+│ [Show agent text output] [Copy]               │
+└───────────────────────────────────────────────┘
+┌ Within | Outline | Read ────────────────── ✕ ┐
 │ [✓tools] [✓tool results] [thinking] [subagents]│ visibility (AgentOutputFlags); config-true flags
-│ Budget [6000] ☐ No budget                     │   shown on + disabled ("Enabled by [agent] tools")
+│ Budget [6000] ☐ No budget                     │   shown on + disabled ("Always on: …")
 │ 42 visible messages                           │
 │ m1  user      312  ma_1f…  How do I …         │ ← ≤20: one row per message
 │ m2  assistant 1.2k ma_9b…  You can wrap…      │   >20: "seg m1..m10 · 8.1k chars" groups (expandable)
 │ …                                             │
-│ [Show agent text output] [Copy]               │
 └───────────────────────────────────────────────┘
-Stale banner (Within/Read when the viewer moved on): "Results are for Fix login bug. [Run for this conversation]"
-Within tab: query + Mode + Top(20) + Budget/No budget + [Search]/[Cancel]; target = the viewer's conversation at the
-  moment of the run (no conversation field); target line "conversation project=pr_… uuid=… ref=ch_…"; hits as in Deep
-  search.
+Within tab: the one search of the open conversation. Modes Lexical (first launch) / Exact / Semantic / Hybrid and the
+  sort order are remembered (state.json). Lexical and Exact search while typing, the transcript shown (§9.8): every
+  match, no Top, no length limit, files outside the history folders included. Semantic and Hybrid run core's `agent
+  within` on Enter with Top (20) for the viewer's conversation at the moment of the run (hits as in Deep search but
+  without title and project; the protocol's line `conversation project=pr_… uuid=… ref=ch_…` is only in the agent
+  text, as "For:" names the conversation). Passages of the conversation that have no embedding yet are
+  embedded as part of the search, without a limit: the rows found so far show at once and are updated, with the status
+  `Results so far · 120/300 passages indexed`, a progress bar and [Cancel] (§11.14). They are disabled for a file outside the history folders,
+  where a remembered one searches in Lexical mode.
+Stale banner (agent results of Within and Read when the viewer moved on): "Results are for Fix login bug. [Run for this
+  conversation]". A Lexical or Exact query instead searches the new conversation at once, without moving it.
 Read tab: Refs [ch_…:m10..m14  ch_…] (one or more, separated by spaces or commas; default = the viewer's ref)
   Anchor [ma_…] Focus [m12] (Lines S..E | Match [text] Context [3]) Budget/No budget, visibility toggles, [Read];
   cards "m12 · assistant · line 88 · ma_…" + body (numbered lines for Lines; `>` markers and `…` gaps for Match),
   grouped under a "Fix login bug · ch_…" header per conversation; "Load previous / Load next" extend the range by 5
   messages (single-ref reads only;
   multi-ref reads show the `continue read` line with "Copy read command").
-Out-of-root file (single-file window on an export or attachment): panel body "Outline, Within and Read work only for
+  Lines and Match exclude each other: while one is filled in, the empty other one is disabled. Context is disabled
+  without a Match, and Budget (in every form) while No budget is on; a disabled field is not used. A card says
+  `Lines 2..5`, `3 lines contain 'retry'` or `No line contains 'retry'`; a read whose messages are all hidden by the
+  toggles says `Nothing to show: turn on tools, tool results, thinking or subagents`.
+Out-of-root file (single-file window on an export or attachment): Outline and Read show "Outline and Read work only for
   conversations inside the Claude, Codex, Copilot, Pi or OMP history folders." (D-035).
 ```
 
@@ -887,7 +924,7 @@ Out-of-root file (single-file window on an export or attachment): panel body "Ou
 ├────────────────────────────────────────────────────────────────────────────┤
 │ (transcript as in the main window)                                         │
 ├────────────────────────────────────────────────────────────────────────────┤
-│ [12/42] tools·sum think·off info·off │ / search  e export  q close  F1     │
+│ [12/42] tools·sum think·off info·off │ Ctrl+F search  e export  q close  F1     │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 The menu tree is the shared one (§8.10): Session items without a handler here (Resume, Fork, Rename, Delete,
@@ -987,8 +1024,8 @@ listing the files (§5.7 pattern) → `delete_empty_candidates(&confirmed)` → 
 ### 5.11 Generate semantic cache / Clear semantic cache (Tools)
 ```
 ┌ Generate semantic cache ───────────────────────────────────────────┐
-│ Embeds every conversation so semantic search and Deep search are    │
-│ fast. The model (~128 MB) is downloaded on first use.               │
+│ Embeds your conversations, newest first, so semantic search and     │
+│ Deep search are fast. The model (~90 MB) is downloaded on first use.│
 │ Scope (All workspaces | Current workspace)                          │
 │ ▓▓▓▓▓▓▓▓░░░░░░░░  Semantic cache: embedded 1200/3000 changed chunk(s)│
 │ Semantic search is paused while the cache is generated.             │
@@ -1002,11 +1039,13 @@ listing the files (§5.7 pattern) → `delete_empty_candidates(&confirmed)` → 
 │                                           [Cancel]  [Clear]         │ danger
 └────────────────────────────────────────────────────────────────────┘
 ```
-Results: `GenerateReport::text` lines (`Semantic cache: cached …`), `ClearReport::message` (`Semantic cache cleared.`
+Results: `GenerateReport::text` lines (`Semantic cache: cached …`, and `The semantic index is full: the <n> oldest
+conversation(s) are not covered.` for a history larger than the index, §7.6; upstream failed), `ClearReport::message` (`Semantic cache cleared.`
 / `Semantic cache is already empty.`), errors with Retry. Both run under the semantic gate (§7.6). Clear **empties**
 the directory (K6 as built, §4.3): the directory itself and its `embeddings.lock` stay, links are never followed; a
 second Clear reports `Semantic cache is already empty.` The dialog text may keep "Deletes <dir>, including the
 downloaded embedding model" (it deletes everything the user cares about) or say "Deletes everything in <dir>, …".
+While background indexing is on it adds that the app downloads the model and indexes everything again (§7.6).
 
 ### 5.12 Debug search (Tools)
 ```
@@ -1170,7 +1209,7 @@ Any key closes (TUI parity); clicking outside closes. Lines are exactly the TUI 
 ┌ ⌕ Type a command…                                        ┐
 │ Session                                                    │
 │   Resume                                         Ctrl+R    │
-│   Fork                                           Ctrl+F    │
+│   Fork                                           Alt+R     │
 │ View                                                       │
 │ ✓ Show thinking                                  Shift+T   │
 │ Tools                                                      │
@@ -1293,7 +1332,7 @@ App
  │     │                                    poll task (waker), ticker task, UniformListScrollHandle, row-menu targets
  │     ├─ Entity<DeepSearchPane>            owns form InputStates, result set (with its query), AgentWorker client
  │     ├─ Entity<ViewerPane>                owns core ViewerModel (current), ConversationTarget, viewer worker client,
- │     │     │                              gpui ListState, items Arc, caches, find InputState, MessageNav, ViewSearch
+ │     │     │                              gpui ListState, items Arc, caches, MessageNav, FindState (the Within search)
  │     │     └─ Entity<AgentPanel>          owns outline/within/read result sets (each with its target), AgentWorker client
  │     └─ transient dialog entities         RenameDialog, ConfirmDialogs, CopyToWorkspaceDialog, ExportMenu, SettingsDraft,
  │                                          tool dialogs … (each captures its target and registers it in OpenTargets)
@@ -1346,7 +1385,12 @@ pub enum DeepSearchEvent {
 // deep_search/panel.rs (WP4)
 pub enum AgentPanelEvent {
     /// Reveal a message of the conversation the result set was computed for (may differ from the viewer's).
-    Reveal { target: ConversationTarget, reveal: RevealRequest },
+    Reveal { target: ConversationTarget, reveal: RevealRequest, focus: bool },
+    /// Within, Lexical and Exact: search the viewer's transcript (None: stop); the viewer answers with
+    /// `AgentPanel::set_found`. `typed`: the user is searching right now (go to the first result).
+    Find { request: Option<FindRequest>, typed: bool },
+    /// Go to a match of that search.
+    ShowMatch { target: MatchRef, focus: bool },
 }
 // workspace bus (globals.rs, WP0): emitted by ops/tools after deletions
 pub enum CorpusNotice { Deleted(Vec<PathBuf>) }
@@ -1373,6 +1417,8 @@ Workspace (`workspace/mod.rs`) subscribes with `subscribe_in`:
 * `ViewerPaneEvent::LeaveRequested` → show list (if collapsed) + `list.focus_search()`.
 * `ViewerPaneEvent::TargetChanged` → `agent_panel.set_viewer_target(..)` (re-runs Outline if visible; marks
   Within/Read stale, §11.14).
+* `AgentPanelEvent::Find` / `ShowMatch` are the viewer's own (it subscribes to its panel, §9.8); in a single-file
+  window it also answers `Reveal` for its file.
 * `DeepSearchEvent::OpenHit` / `AgentPanelEvent::Reveal` → if `target.path` equals the viewer's path → `viewer.reveal`;
   else select the row in the list if present (`list.select_path`) and `viewer.open(OpenRequest::new(target, focus)
   .with_reveal(reveal).with_agent_tab(agent_tab))`.
@@ -1558,7 +1604,7 @@ Debug builds of `RealServices` refuse `spawn_terminal`/`exec_in_current_terminal
 | Delete (K4) | `background_spawn(plan_session_delete)` → dialog → `background_spawn(execute_session_delete)` | `CorpusNotice::Deleted(plan files)` | dialog disabled while running |
 | Viewer open / rebuild | `viewer-worker` std thread per ViewerPane: a single **latest-request slot** (Mutex + Condvar) and an `AtomicU64` generation; the worker checks the generation between entries/items and abandons stale work; result posted to an async channel | `this.update_in(v.install(gen, result))`; the previous document is dropped right after install | generation |
 | Syntect highlighting | `cx.background_spawn` per batch of visible code segments; warm-up at startup on `syntect-warmup` | cache insert + `cx.notify()` | key `(item_id, chunk, seg, ThemeKind)` |
-| Agent requests | one `agent-worker` std thread per process (`AgentWorkerHandle`, a global); **every consumer** (Deep search pane, each agent panel incl. single-file windows') takes its own `AgentClient` (as built) with its own reply channel; one pending slot **per (client, request kind)** (Search, Within, Read, Outline, KeyForPath); submitting a new job of a kind cancels that client's running job of that kind (`SemanticCancellationToken`, K7) and replaces its queued one, never touching other clients' jobs; Cancel button cancels | the client's `async_channel::unbounded::<AgentReply>` (`AgentClient::replies`) → DeepSearchPane / AgentPanel | job generation |
+| Agent requests | one `agent-worker` std thread per process (`AgentWorkerHandle`, a global), and an `agent-semantic` thread per semantic or hybrid search, which may wait for the model or index a conversation for minutes and holds up no other job; **every consumer** (Deep search pane, each agent panel incl. single-file windows') takes its own `AgentClient` (as built) with its own reply channel; one pending slot **per (client, request kind)** (Search, Within, Read, Outline, KeyForPath); submitting a new job of a kind cancels that client's running job of that kind (`SemanticCancellationToken`, K7) and replaces its queued one, never touching other clients' jobs; Cancel button cancels | the client's `async_channel::unbounded::<AgentReply>` (`AgentClient::replies`) → DeepSearchPane / AgentPanel | job generation |
 | Export / copy-as | `cx.background_spawn(generate_export / export_to_path)` | toast / clipboard (services) | n/a |
 | Terminal spawn | `cx.background_spawn(services.spawn_terminal(cmd, 3 s))` per launcher candidate | toast | n/a |
 | Tools (cache generation, delete-empty scan, reports, update check, fresh corpus loads) | std thread + `async_channel` progress; semantic tools take the semantic gate | dialog entity task | dialog lifetime; `SemanticCancellationToken` |
@@ -1574,7 +1620,7 @@ channel closes; every named thread uses an 8 MiB stack.
 ### 7.6 Semantic gate and the shared embedder
 
 * `embedder.rs` (WP7) owns one `SharedEmbedder`: `Arc<Mutex<Option<Box<dyn SemanticEmbedder + Send>>>>` loaded lazily
-  (`FastembedEmbedder::new_in(env.semantic_model_dir(), false, EmbedPriority::Background)`) on the first thread
+  (`FastembedEmbedder::new_reporting(env.semantic_model_dir(), EmbedPriority::Background, on_download)`) on the first thread
   that needs it. It hands out
   adapters for the three core factory shapes: `browser::SemanticEmbedderFactory` (Arc, for `BrowserOptions`),
   `agent::service::EmbedderFactory` (Box, for `AgentService::with_embedder_factory`), and
@@ -1584,7 +1630,10 @@ channel closes; every named thread uses an 8 MiB stack.
   or prewarm that needed it reports it (`sem failed`): the first real embedding runs in the worker's background
   indexing (upstream c6d0421). The list worker's background indexing locks the model per call of 64 passages
   (`DEFAULT_EMBEDDING_BATCH_SIZE`; unlocking between calls), so a Deep Search query embedding usually waits about
-  one call; the mutex is not fair, so it may wait longer. Result: one model in memory; Clear can drop it.
+  one call; the mutex is not fair, so it may wait longer. While an agent search holds its embedder (a Within search
+  indexing a conversation), the list's indexing starts no slice (`SemanticWorkerConfig::hold_indexing`,
+  `embedder::indexing_hold`). Result: one model in memory; Clear can drop it. When a load
+  fails, whoever waited for the model gets the same error; only a later call tries again.
   Threads (upstream 8322afe, 9ee0a03): the model runs ONNX inference on half the cores (`EmbedPriority::Background`) for
   every consumer, so Tools > Generate semantic cache uses half the cores where upstream's CLI command uses every
   core; a call sorts its passages by length and runs the model on batches of 8 (`MODEL_BATCH_SIZE`). The process's
@@ -1603,6 +1652,53 @@ channel closes; every named thread uses an 8 MiB stack.
   default (`semantic model is not available in tests`). `--qa-model-dir` points the real factory at a pre-downloaded model dir (feature `qa`).
   If `FastembedEmbedder` turns out not to be `Send`, WP7 falls back to per-consumer instances and records it (risk
   §19).
+* **Background indexing** (fork; upstream only embeds in semantic mode). `[gui] background_indexing` (default on):
+  * On (`BackgroundIndexing::Always`), always from the semantic corpus of the generation shown, never from an older one
+    mapped to it: once the list is complete (the reconcile pass has ended), and again for every newer
+    generation, `Browser::poll` sends the semantic worker `Index`: it embeds every dialogue passage without an embedding,
+    and one overview passage per conversation (what Deep search ranks beside the dialogue), whatever the search mode is.
+    No thinking or tool content. In lexical mode the cards' semantic data is read on a low-priority pool of half the
+    cores, an embedder is made only when something is missing, nothing is shown but the model's download, and
+    afterwards the worker, that data and the model (unless an agent search used it) are freed: an indexed list idles.
+  * Off: nothing is embedded or downloaded before a semantic query (an empty query in semantic mode does not count);
+    clearing the query, leaving semantic mode or switching the setting off stops the indexing it started.
+  * It embeds what the index covers, see *The size of the index*.
+  * A missing model is downloaded without asking (`core::semantic::fastembed::download`), on the thread that loads the
+    model. The download reports its bytes (`ModelStatus` → `ModelMonitor` → footer and the status of a waiting agent
+    search) and fails after 60 s without data, wherever it waits (DNS, connection, answer, each read). hf-hub's own
+    client has no read timeout: a connection that died in silence kept its thread, and with it the lock on the file,
+    until the app ended. Only hf-hub's cache layout, lock file (`blobs/<etag>.lock`) and partial file
+    (`blobs/<etag>.part`) are still used. Another process downloading the same file is waited for 5 s. The model's etag
+    is its SHA-256, so its partial file is continued, checked when complete, and downloaded anew when it is wrong; the
+    small tokenizer files start over. A partial file is only touched under its lock. The finished file is moved into its
+    snapshot, without a symbolic link.
+  * A failure (offline, proxy) is no search error: the footer says `Couldn't get the search model, will retry later` for
+    10 s (the error as tooltip, the first time only; always in the debug log) and the list tries again after 1, 5, then
+    every 15 minutes (`list/indexing.rs`). A semantic query still reports its own failure.
+  * `embedder::background_indexing(cx)` is the only place that decides. Tests, QA runs and sandboxed development runs
+    (`LaunchContext::sandbox_gate`) never index by themselves, only in semantic mode as upstream, unless a QA run brings
+    a model (`--qa-model-dir`).
+* **The size of the index** (fork; `core::semantic::coverage`). The cache file holds 50,000 passages. The index of the
+  list takes at most 40,000 of them (`CacheLimits { entries, corpus }`, `HistoryEnv::semantic_limits`; tests make them
+  small):
+  * `Coverage::of` goes through all conversations from the newest to the oldest (timestamp, then path; not the list's
+    sort order, scope or filters) and takes each whole, its dialogue and its overview, while the distinct passages fit.
+    The first that does not fit ends it, so none is covered in part; only one larger than the whole index is skipped.
+    The result follows from the conversations alone, not from what is cached: every start chooses the same set. The
+    text after the end is neither chunked nor hashed.
+  * The set is all that background indexing, a semantic search of the list, Tools > Generate semantic cache (with the
+    scope Current workspace: its conversations of the set) and the semantic search report embed, and all that the
+    list ranks. A new conversation displaces the oldest. Progress counts the set only, and a search whose scope holds
+    no covered conversation is answered at once.
+  * The passages of the set are marked `protected` in the file (the flag upstream's cache generation set), others lose
+    the mark: `EmbeddingCache::protect`, by the list's worker and Generate, the only writers that know the set; any
+    other writer keeps the marks it finds in the file. Eviction takes unprotected passages first, then the least
+    recently used, so the tool output that Within embeds (and passages no longer in the history) shares the other
+    10,000 and never evicts the index. A Within search with more passages than that keeps them all in memory until it
+    ends; the file keeps what fits.
+  * What is left out is said once per place: in semantic mode an info icon beside the footer's count with the tooltip
+    `The semantic index is full: the <n> oldest conversations can only be found in Lexical mode`, the same text where
+    a semantic search finds nothing, and a sentence in Deep search's banner (§11.14).
 * `SemanticGate` (globals.rs): `Open` normally. Generate/Clear semantic cache (WP5) and the semantic report run call
   `gate.enter_exclusive(op, cx)`: ListPane `browser.suspend_semantic()` (K6; footer `sem paused` at once),
   AgentWorker drops queued semantic/hybrid jobs (not user-only searches, which core runs lexically) with
@@ -1612,7 +1708,8 @@ channel closes; every named thread uses an 8 MiB stack.
   `embeddings.lock`, then the write), so a join there could freeze the window for up to seconds (goal 6). The gate
   returns a `SemanticGateEntry` holding the worker's `SemanticWorkerExit`; the operation's own thread calls
   `entry.wait()` first (joins the worker), so the operation starts only once the worker has ended and no list worker
-  uses the model or writes the cache while it runs (the Generate dialog shows `Semantic cache: starting…`
+  uses the model or writes the cache while it runs (it also waits for the agent's semantic searches, which were cancelled
+  and first write what they embedded) (the Generate dialog shows `Semantic cache: starting…`
   meanwhile; checking the cancellation inside an embedder call would need upstream's `SemanticEmbedder` trait to take
   a token, so the wait, which only delays the operation's start, stays at most one call). Then the shared model is
   dropped (Clear, on its thread) or kept (Generate uses it).
@@ -1632,7 +1729,7 @@ channel closes; every named thread uses an 8 MiB stack.
 | `ListToolbar` | toolbar container (F6 region, `ListPane::focus_toolbar`) | its buttons (`tab_stop`); the list's keys are bound in `ConversationList && !ListToolbar`, so a focused toolbar button keeps Enter/Space/Tab/arrows |
 | `DeepSearch` | Deep search tab container | query `InputState`, form inputs, or `deep_results_focus` (results list, `tab_stop`) |
 | `DeepResults` (as built) | Deep search results list inside `DeepSearch` | `deep_results_focus`; hit keys (`up`/`down`/`enter`) are bound here |
-| `Viewer` | transcript column `v_flex` (header, toolbar, transcript, status) | `viewer_focus` (`tab_stop(true)`), or the find `InputState` |
+| `Viewer` | transcript column `v_flex` (header, toolbar, transcript, status) | `viewer_focus` (`tab_stop(true)`) |
 | `AgentPanel` | agent panel root — **sibling** of `Viewer` inside the viewer split | panel inputs or `panel_focus` |
 | `AgentRows` (as built) | the agent panel's row list (outline/hit/read rows) inside `AgentPanel` | `panel_focus`; row keys (`up`/`down`/`j`/`k`/`enter`) are bound here |
 | `Confirm` | focused content div inside destructive AlertDialogs (§5.7) | content focus handle (focused on open) |
@@ -1723,7 +1820,7 @@ Option<RevealRequest> }`; `RevealRequest { path: PathBuf, full_ref: Option<Strin
 `agent_tab: Option<AgentTab>` (open the agent panel on that tab and focus it) with `OpenRequest::{new(target, focus),
 with_reveal(reveal), with_agent_tab(tab)}`; (upstream 411e227) `OpenRequest.list_hit: Option<ListHit>` (core
 `browser::ListHit { query, evidence }`, the list's search hit, L-109) with `with_list_hit(hit)`; `ViewerMode::{Main, SingleFile}`;
-`AgentTab::{Outline, Within, Read}`; `LeftTab::{Conversations, DeepSearch}`; `PaneFocus::{List, ListToolbar,
+`AgentTab::{Within, Outline, Read}` (+`ALL`, `label`); `LeftTab::{Conversations, DeepSearch}`; `PaneFocus::{List, ListToolbar,
 DeepSearch, Viewer, AgentPanel, Other}`; `HelpSection::{List, Viewer, AgentPanel, DeepSearch, Global, Dialogs}`;
 `SettingsPage::{General, Display, Search, Keys, Resume, Agent}`; `KeyAction::{Resume, Fork, Rename, Delete,
 Refresh}` (+`label`, TUI priority order); `KeyValidation { errors: Vec<(KeyAction, String)>, warnings: Vec<String> }`;
@@ -1761,13 +1858,13 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
   `ConversationList > Input` (spike-list; GK-INFRA §8.4).
 * Plain-letter bindings use `Viewer && !Input`, `DeepSearch && !Input` or `AgentPanel && !Input` so typing in any
   input is never swallowed. Navigation keys that a single-line Input does not consume (`up`, `down`, `pageup`,
-  `pagedown`) also use `… && !Input` in the viewer, so they never scroll while the find bar has focus (V-079).
+  `pagedown`) also use `… && !Input` in the viewer (V-079).
 * **Session actions are handled by panes** (ListPane, ViewerPane, DeepSearchPane, AgentPanel), each resolving its
   own target (§7.8). Menus and the palette dispatch to the element that had focus (AppMenuBar remembers it; the
   palette stores it), so the focused pane handles them. `workspace/routing.rs` (frozen, shared by Workspace and
   SingleFileWindow) provides the **fallback** for actions dispatched with no pane on the path: list-view actions
   (SetMode*, SetScope*, ToggleScope, ToggleSearchMode, ShowSemanticDetails, Refresh) → ListPane; viewer actions
-  (CycleToolDisplay, SetTools*, ToggleThinking, ToggleTiming, StartSearch (focuses the viewer first), NextMatch,
+  (CycleToolDisplay, SetTools*, ToggleThinking, ToggleTiming, NextMatch,
   PrevMatch, ToggleOutline, YankOrCopyMessage, CopyFocusedMessage) → ViewerPane (toast `No conversation open` when
   empty); session actions → the `ActivePane` of that window (§7.8).
 * **Routing API (as built, `workspace/routing.rs`):**
@@ -1780,7 +1877,9 @@ CopyPath, CopySessionId, CopyHeaderSessionId, Reveal, SearchWithin, Outline, Del
     calls `cx.propagate()` so the root forwards it to its viewer), `NotSession`.
   * `forward(action, &RouteTargets { list, viewer, deep, active }, window, cx) -> Forwarded::{Unhandled, Handled,
     Open(Box<OpenRequest>)}` is the root fallback; a session action goes to the `ActivePane` first when that is the
-    list, its toolbar or Deep search (their target, even for Outline / Copy message).
+    list, its toolbar or Deep search (their target, even for Outline / Copy message). `SearchWithinConversation`
+    without such a target (no row, no hit selected) searches the viewer's conversation, and from the agent panel
+    always does (the pane root handles it), whatever row is selected there.
   * `row_menu_action(item: RowMenuItem) -> Box<dyn Action>` maps row-menu items to their session actions;
     `run_app_action` handles window-level commands (tools, settings, help, palette, theme, copy) for both roots;
     predicates `is_list_action`, `is_viewer_action`, `is_session_action`, `needs_known_source`, `is_main_window_only`,
@@ -1820,8 +1919,7 @@ gpui_kit::actions!(history, [
   SetScopeAll, SetScopeWorkspace, SetSortRelevance, SetSortNewest, SetSortOldest, OpenRowContextMenu,
   // viewer
   ScrollLineDown, ScrollLineUp, NextMessage, PrevMessage, ScrollHalfPageDown, ScrollHalfPageUp,
-  ScrollPageDown, ScrollPageUp, ScrollTop, ScrollBottom, StartSearch, NextMatch, PrevMatch, CommitSearch,
-  CancelSearch, FindClearQuery, CycleToolDisplay, SetToolsOff, SetToolsSummary, SetToolsCalls, SetToolsTruncated,
+  ScrollPageDown, ScrollPageUp, ScrollTop, ScrollBottom, NextMatch, PrevMatch, CycleToolDisplay, SetToolsOff, SetToolsSummary, SetToolsCalls, SetToolsTruncated,
   SetToolsFull,
   ToggleThinking, ToggleTiming, ToggleOutputs, ViewerEscape, ViewerBack, OpenParentConversation,
   ShowSubagentsAndForks,
@@ -1863,7 +1961,8 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | SelectAndExit | `ctrl-o` | `ctrl-o` | `ConversationList && !ListToolbar` | `ops::select::select_and_exit` (PD5) | Session → Print and exit / Select (picker) |
 | ShowSemanticDetails | `ctrl-s` | `ctrl-s` | `Workspace` | routing → `ListPane::show_semantic_details` | Session → Semantic result details |
 | RevealInFileManager | `secondary-shift-r` | `cmd-shift-r` | `Workspace`, `SingleFileWindow` | pane → `ops::copy::reveal` | Session → Reveal in file manager (AD17) |
-| SearchWithinConversation | `secondary-shift-i` | `cmd-shift-i` | `Workspace` | pane → agent panel Within tab | Session → Search within conversation… |
+| SearchWithinConversation | `secondary-f`, `secondary-shift-i` | `cmd-f`, `cmd-shift-i` | `Workspace`, `SingleFileWindow`; `secondary-f` also `Workspace > Input`, `SingleFileWindow > Input` (gpui-kit's Input binds it to its own `Search`) | pane → agent panel Within tab, query focused and selected | Edit and Session → Search within conversation… |
+| NextMatch / PrevMatch | `f3` / `shift-f3` | `cmd-g` / `cmd-shift-g` | `Workspace`, `SingleFileWindow` | ViewerPane → the next / previous Within match or result; without a search, opens Within | Edit → Next match / Previous match |
 | ReadRange | `secondary-shift-m` | `cmd-shift-m` | `Workspace` | pane → agent panel Read tab | Session → Read range… |
 | ShowDebugLog | `secondary-shift-l` | `cmd-shift-l` | `Workspace`, `SingleFileWindow` | `tools::open_debug_log` | Tools → Debug log… |
 | SelectPrev | `up`, `ctrl-p` | same | `ConversationList && !ListToolbar` | ListPane | single-line Input does not handle up |
@@ -1882,20 +1981,15 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | NextMessage | `shift-j`, `]` | same | `Viewer && !Input` | ViewerPane | |
 | PrevMessage | `shift-k`, `[` | same | `Viewer && !Input` | ViewerPane | |
 | ScrollHalfPageDown | `d`, `ctrl-d` | same | `Viewer && !Input` | ViewerPane | |
-| ScrollHalfPageUp | `u`, `ctrl-u` | same | `Viewer && !Input` | ViewerPane | in the find input ctrl-u clears (§8.4) |
-| ScrollPageDown / ScrollPageUp | `pagedown` / `pageup` | same | `Viewer && !Input` | ViewerPane | keys go to the find input while typing (V-079) |
+| ScrollHalfPageUp | `u`, `ctrl-u` | same | `Viewer && !Input` | ViewerPane | |
+| ScrollPageDown / ScrollPageUp | `pagedown` / `pageup` | same | `Viewer && !Input` | ViewerPane | keys go to an input while typing (V-079) |
 | ScrollTop | `g`, `home` | same | `Viewer && !Input` | ViewerPane | |
 | ScrollBottom | `shift-g`, `end` | same | `Viewer && !Input` | ViewerPane | |
-| StartSearch | `/` | `/` | `Viewer && !Input` | ViewerPane | Edit → Find in conversation |
-| NextMatch / PrevMatch | `n` / `shift-n` | same | `Viewer && !Input` | ViewerPane | only when search is Active |
-| NextMatch / PrevMatch | `f3` / `shift-f3` | `cmd-g` / `cmd-shift-g` | `Viewer` | ViewerPane | desktop aliases (additive) |
-| CommitSearch | `enter` | `enter` | `Viewer > Input` | ViewerPane | `ViewSearch::commit`; focus back to viewer; no matches → toast `No matches for /<query>` |
-| CancelSearch | `escape` | `escape` | `Viewer > Input` | ViewerPane | `view::escape` (clears a search being typed) |
 | CycleToolDisplay | `t` | `t` | `Viewer && !Input` | ViewerPane | View → Tool display ▸ (SetTools*) |
 | ToggleThinking | `shift-t` | `shift-t` | `Viewer && !Input` | ViewerPane | View → Show thinking (checked) |
 | ToggleTiming | `i` | `i` | `Viewer && !Input` | ViewerPane | View → Show timestamps (checked) |
 | ToggleOutputs | `x` | `x` | `Viewer && !Input` | ViewerPane | AD12 |
-| ViewerEscape | `escape` | `escape` | `Viewer` | ViewerPane | PD2 unwinding (`view::escape`) |
+| ViewerEscape | `escape` | `escape` | `Viewer` | ViewerPane | PD2 unwinding: navigation, the Within search, leave |
 | ViewerBack | `q` | `q` | `Viewer && !Input` | ViewerPane | → the back stack's last conversation (`OpenRelated`), else LeaveRequested (upstream 3c2ffeb) |
 | ShowSubagentsAndForks | `s` | `s` | `Viewer && !Input` | ViewerPane (main window only) | Session → Subagents and forks…: the picker (`FamilyMenu`, `viewer/family.rs`), else toast `No subagents or forks in this conversation` (upstream 3c2ffeb) |
 | OpenParentConversation | `shift-p` | `shift-p` | `Viewer && !Input` | ViewerPane (main window only) | Session → Open parent conversation: `OpenRelated(parent)`, else toast `This conversation has no parent` / `Parent conversation not found` (upstream 3c2ffeb) |
@@ -1908,7 +2002,7 @@ Columns: **Win/Linux** and **macOS** keystrokes (identical unless shown), **Cont
 | AgentPanelEscape | `escape` | `escape` | `AgentPanel` | AgentPanel (clear input / cancel running / focus transcript) | |
 | AgentSelectNext / AgentSelectPrev | `down`, `j` / `up`, `k` | same | `AgentRows` | AgentPanel | outline/hit/read rows |
 | AgentOpenSelected | `enter` | `enter` | `AgentRows` | AgentPanel → Reveal | |
-| RunDeepSearch | `enter` | `enter` | `DeepSearch > Input`, `AgentPanel > Input` | DeepSearchPane / AgentPanel (current tab) | |
+| RunDeepSearch | `enter` | `enter` | `DeepSearch > Input`, `AgentPanel > Input` | DeepSearchPane / AgentPanel (current tab; in the query of a live Within search: the next match) | |
 | CancelDeepSearch | — | — | `DeepSearch`, `AgentPanel` | cancel the running job (Cancel button) | |
 | DeepSearchEscape | `escape` | `escape` | `DeepSearch` | running → cancel; query → clear; empty → Conversations tab | |
 | DeepSelectNext / DeepSelectPrev | `down` / `up` | same | `DeepResults` | DeepSearchPane | |
@@ -1934,7 +2028,6 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 |---|---|---|
 | `ctrl-e` | `MoveEnd` | cursor end |
 | `ctrl-b` | `MoveLeft` | cursor left |
-| `ctrl-f` | `MoveRight` — registered only while Fork is not bound to `ctrl+f` (re-evaluated by `install_user_bindings`) | cursor right (LIST §7.3) |
 | `alt-b` / `alt-f` | `MoveToPreviousWord` / `MoveToNextWord` | word left/right |
 | `ctrl-k` | `DeleteToEndOfLine` | kill to end |
 | `ctrl-u` | `DeleteToBeginningOfLine` | kill to start (README's "half page up" is wrong; code wins) |
@@ -1942,8 +2035,6 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 | `ctrl-a` | Input default (Windows/Linux `SelectAll`; macOS `MoveHome`) | AD2 |
 | `ctrl-left/right`, `left/right`, `backspace`, `delete`, `ctrl-home/end` | Input defaults | |
 
-* **Viewer find input** (`Viewer > Input`): `ctrl-u` → `FindClearQuery` (TUI: clear query), `ctrl-w` → word delete
-  (above).
 * **Rename input** (`RenameDialog > Input`): `ctrl-u` → `RenameClear`, `ctrl-e` → `MoveEnd`; `ctrl-home`/`ctrl-end`
   are Input defaults; `ctrl-a` = select all on Windows/Linux (AD19). Deep-search and other dialog inputs keep Input
   defaults plus `ctrl-w`.
@@ -1952,9 +2043,16 @@ focusable results list and agent-panel row keys the `AgentRows` context of the p
 Seven actions — **Resume, Fork, Rename, Delete, Refresh**, **ToggleAllKinds** (Show automated and subagent
 conversations, upstream cb990e6) and **ToggleUserOnly** (Search only your own messages, upstream ae7ae39) — take
 their keystroke from the effective `KeyBindings` (`gui.toml [keys]` > `config.toml [keys]` > defaults ctrl+r,
-ctrl+f, f2, ctrl+x, ctrl+l, ctrl+g, alt+u; core `settings::EffectiveSettings::keys`). **[dev]** `user_only` defaults
+alt+r, f2, no key for Delete, ctrl+l, ctrl+g, alt+u; core `settings::EffectiveSettings::keys`). **[dev]** Fork defaults to
+`alt+r`, next to Resume: upstream's `ctrl+f` searches within the conversation. **[dev]** `user_only` defaults
 to `alt+u`: upstream's `ctrl+v` is paste in the search field and reserved below (a `config.toml` that sets `ctrl+v`
-keeps Alt+U, with the usual debug-log line). Registration order rename, user only, all kinds, refresh, fork, resume,
+keeps Alt+U, with the usual debug-log line). **[dev]** Delete has no key by default: upstream's `ctrl+x` is cut
+everywhere else, and a deletion is final. It stays in the row menu, the Session menu, the viewer's `⋯` menu and the
+palette; without a key it has no hint (§8.7) and no row in the Shortcuts dialog, and Ctrl+X only cuts in text fields.
+`KeyBindings::delete` is an `Option`; `[keys] delete` is a `DeleteKey`: a key, or `"none"` = no key, so gui.toml can
+turn a config.toml key off (absent = config.toml's key, else none; Reset removes the line). `"none"` is
+gui.toml only: the CLI cannot parse it, so `load_config_from` rejects it in config.toml, like `[resume.copilot]`.
+The other six always have a key. Registration order rename, user only, all kinds, refresh, fork, resume,
 delete (later wins): the TUI check order delete > resume > fork > refresh > all kinds > user only > rename (C-028).
 ToggleAllKinds and ToggleUserOnly are list actions (the viewer's binding is forwarded to the list; not persisted, as
 upstream). Each is registered in `ConversationList && !ListToolbar`, `ConversationList >
@@ -1970,6 +2068,10 @@ Validation and warnings (Settings → Keys, also applied at startup):
   (`"<c>": a plain character can't be typed in the search field`), `ctrl+t` (`ctrl+t disables the Lexical/Semantic
   shortcut`), duplicates among the seven (`<a> and <b> share <key>; <winner> wins` using TUI priority), shadowing a
   static binding in the same context (`<key> replaces "<label>" in the conversation list/viewer`).
+* An action on the key of the Within search (an old configuration with `fork = "ctrl+f"`) wins in the list and the
+  transcript, as every user binding does; the search keeps the key elsewhere. Besides the warning above, the main
+  window says so in a sticky toast after its first frame (`keymap::within_key_conflict`,
+  `startup::show_key_conflict`), once per conflict (state.json `key_conflict_shown`).
 * `ctrl+c`, `ctrl+v`, `ctrl+a`, `ctrl+z`, `ctrl+y`, `ctrl+w` are rejected with `<key> is reserved for clipboard and
   editing` **[FLAG: TUI allowed them; in the GUI they would break copy/paste/word delete in inputs]**.
 
@@ -1982,7 +2084,7 @@ pub const CTX_LIST_INPUT: &str = "ConversationList > Input";
 pub const CTX_VIEWER_KEYS: &str = "Viewer && !Input";
 pub const CTX_DEEP_RESULTS: &str = "DeepResults";                    // (as built)
 pub const CTX_AGENT_ROWS: &str = "AgentRows";                        // (as built)
-// … plus CTX_VIEWER, CTX_VIEWER_INPUT, CTX_WORKSPACE(_INPUT), CTX_SINGLE_FILE, CTX_DEEP(_KEYS/_INPUT),
+// … plus CTX_VIEWER, CTX_WORKSPACE(_INPUT), CTX_SINGLE_FILE(_INPUT), CTX_DEEP(_KEYS/_INPUT),
 //   CTX_AGENT(_KEYS/_INPUT), CTX_CONFIRM, CTX_RENAME_INPUT, CTX_EXPORT_MENU, CTX_INPUT, USER_BINDING_CONTEXTS
 pub fn install_all(cx: &mut App);                                  // static + input editing + user (AppState.settings.keys)
 pub fn static_bindings() -> Vec<KeyBinding>;                       // §8.3 + §8.4 tables, platform-filtered
@@ -1990,14 +2092,14 @@ pub fn user_bindings(keys: &KeyBindings) -> Result<Vec<KeyBinding>, String>;  //
 pub fn install_user_bindings(cx: &mut App, keys: &KeyBindings) -> Result<(), String>;
    // validate first; then (inside cx.defer): kept = cx.key_bindings() minus exactly the bindings recorded in the
    // `UserBindingSet` global at the last install (same keystrokes + predicate + action) and minus the conditional
-   // static rows (ToggleSearchMode ctrl-t, list ctrl-f MoveRight); clear_key_bindings(); bind_keys(kept);
+   // static row (ToggleSearchMode ctrl-t); clear_key_bindings(); bind_keys(kept);
    // re-add the conditional rows per the new keys; bind_keys(user); record the new UserBindingSet;
    // menus::rebuild(cx); palette::rebuild(cx); cx.refresh_windows()
 pub fn binding_labels(action: &dyn Action, context: &str, cx: &App) -> Vec<SharedString>;
 pub fn help_rows() -> &'static [HelpRow];                          // §8.7
 // (as built) a row lists key *pairs* of possibly different actions, a condition and the windows it applies to:
 pub struct HelpKey { pub action: fn() -> Box<dyn Action>, pub keystroke: Option<&'static str> } // None = every live binding
-pub enum HelpWhen { Always, Bound(fn() -> Box<dyn Action>) }      // Ctrl+T / Ctrl+S rows only while ToggleSearchMode is bound
+pub enum HelpWhen { Always, Bound(fn() -> Box<dyn Action>) }      // Ctrl+T / Ctrl+S rows only while ToggleSearchMode is bound, Delete only with a key
 pub enum HelpWindows { All, MainOnly, SingleFileOnly }
 pub struct HelpRow { pub section: HelpSection, pub keys: &'static [HelpKey], pub context: &'static str,
                      pub label: &'static str, pub single_file_label: Option<&'static str>,
@@ -2006,7 +2108,7 @@ pub fn help_keys_for(row: &HelpRow, single_file: bool, cx: &App) -> SharedString
 pub fn help_row_visible(row: &HelpRow, single_file: bool, cx: &App) -> bool;
 // validation (as built): sanitize_keys(&KeyBindings) -> (KeyBindings, KeyValidation) keeps the default for a
 // rejected/reserved key (debug-log lines at startup); validate_keys(&KeysConfig), validate_bindings(&KeyBindings);
-// install_user_bindings validates again on live rebinding; conditional_bindings(keys) = the ctrl-t / ctrl-f rows.
+// install_user_bindings validates again on live rebinding; conditional_bindings(keys) = the ctrl-t row.
 ```
 Static rows such as `f5 → Refresh` are never removed by a rebinding (C-034). Never pass user strings to
 `KeyBinding::new` (panics); `KeyChord::gpui_keystroke()` already produces GPUI syntax.
@@ -2026,7 +2128,7 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
   are shown only for the region that has focus, after state (counts, activity), in priority order; chips that do
   not fit the measured width are dropped from the lowest priority up; `F1 help`, `Ctrl+G all kinds` and `Alt+U you
   only` always stay.
-  * List footer (priority order): `⏎ open`, Resume `resume`, Fork `fork`, Rename `rename`, Delete `delete`
+  * List footer (priority order): `⏎ open`, Resume `resume`, Fork `fork`, Rename `rename`, Delete `delete` (only with a key set)
     (open/resume/fork dimmed until the rows are listed (`ListPane::list_ready`), rename/delete while loading),
     `Tab All|Prj` (only with a workspace; active value accent/bold), `Ctrl+G all kinds` (only while automated and
     subagent conversations are listed; accent/bold, upstream's `^G·all kinds`; never dropped, like `F1 help`), `Alt+U
@@ -2034,9 +2136,10 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     mode; accent/bold, upstream's `^V·you only`; never dropped), `Ctrl+T lex|sem`
     (only when ToggleSearchMode is bound; active value accent/bold), `F1 help`; picker mode puts `Esc cancel` first.
     Semantic activity or the refresh indicator replaces the hints (TUI parity).
-  * Viewer status (priority order, search inactive): `/ search`, `e export`, `y yank`, Resume `resume`, Fork `fork`,
-    Delete `del`, `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. Search active with
-    matches: `n next`, `N prev`, `<i>/<n>`, `Esc clear`.
+  * Viewer status (priority order, search inactive): `Ctrl+F search`, `e export`, `y copy`, Resume `resume`, Fork `fork`,
+    Delete `del` (only with a key set), `q back` (single-file: `q close`, Resume/Fork/Delete omitted), `F1 help`. A Within
+    search with matches: `F3 next`, `Shift+F3 prev`, `<i>/<n>` (`<n> matches` before the first step), `Esc clear`; in a narrow
+    pane first the previous, then the clear hint goes.
 * The Shortcuts dialog lists `help_rows()` grouped by section; keys = `binding_labels(...)` joined with ` / `,
   falling back to `fallback_keys` when no binding is found (typing keys handled by Input). Row labels are the TUI
   help texts:
@@ -2044,36 +2147,37 @@ life of the process. Bindings therefore match as written, as before 0.3.16 and a
     `Ctrl+D` Half page down; `Ctrl+U` Kill to start of line; `Ctrl+K` Kill to end of line; `PgUp / PgDn` Jump by page;
     `Home / End` Jump to first/last; `Tab` Toggle scope (All/Project); `Ctrl+T` Toggle semantic search (only if
     bound); `Ctrl+S` Semantic details (only if Ctrl+T bound); `Enter` Open viewer; `Ctrl+O` Select and exit;
-    `Ctrl+W` Delete word; Resume; Fork resume; Rename; Delete; Refresh conversations; Show automated and subagent
+    `Ctrl+W` Delete word; Resume; Fork resume; Rename; Delete (only with a key set); Refresh conversations; Show automated and subagent
     conversations (cb990e6); Search only your own messages (ae7ae39; upstream's help adds `(lexical)`); `Esc` Clear
     search (TUI: Quit —
     PD6); plus GUI rows `Ctrl+E` End of line, `Alt+B / Alt+F` Word left/right, `Shift+F10` Row menu.
   * **Viewer** (TUI order): `j / ↓` Scroll down; `k / ↑` Scroll up; `J / ]` Next message; `K / [` Previous message;
-    `d / Ctrl+D` Half page down; `u / Ctrl+U` Half page up; `g / Home` Jump to top; `G / End` Jump to bottom; `/`
-    Search; `n / N` Next / prev match; `t` Cycle tools: off/sum/calls/trunc/full (TUI text, d0aca95, a60dfe9); `T`
+    `d / Ctrl+D` Half page down; `u / Ctrl+U` Half page up; `g / Home` Jump to top; `G / End` Jump to bottom; `t` Cycle tools: off/sum/calls/trunc/full (TUI text, d0aca95, a60dfe9); `T`
     Toggle thinking; `i` Toggle timing; `e` Export to file; `y` Copy to clipboard / message; `p` Show file path; `Y` Copy path; `I` Copy
-    session ID; Subagents and forks (`s`); Open parent conversation (`P`); Resume; Fork resume; Delete; `q / Esc` Back (upstream 3c2ffeb; single-file: `Close`); plus GUI rows `x`
+    session ID; Subagents and forks (`s`); Open parent conversation (`P`); Resume; Fork resume; Delete (only with a key set); `q / Esc` Back (upstream 3c2ffeb; single-file: `Close`); plus GUI rows `x`
     Expand/collapse tool output, `o` Outline, `Ctrl+C` Copy selection.
   * **Agent panel**, **Deep search**, **Global** (Quit, Command palette, Settings, Keyboard shortcuts, Open JSONL
     file, Choose workspace, Focus conversations / deep search / viewer, Next/previous region (F6), Focus viewer mode,
-    Refresh, Debug log), **Dialogs** (confirm `Y/N`, export `1-4`, `j/k`).
+    Refresh, Search within conversation (`Ctrl+F / Ctrl+Shift+I`), Next / prev match (`F3 / Shift+F3`), Debug log),
+    **Dialogs** (confirm `Y/N`, export `1-4`, `j/k`).
 
 ### 8.8 Conflicts and how they are resolved
 
 | Conflict | Resolution |
 |---|---|
-| `ctrl-x` Delete vs Input Cut (consumed even with no selection) | `ConversationList > Input` duplicate (verified GK-INFRA §8.4). In the viewer find input, Cut wins. |
-| `ctrl-f` Fork vs Input Search | No conflict for a non-searchable Input (spike-list); Fork duplicate registered; when Fork is rebound, `ctrl-f` = MoveRight in the list search. |
+| `[keys] delete = "ctrl+x"` (no key by default) vs Input Cut (consumed even with no selection) | Without it Cut works in every input. Set: `ConversationList > Input` duplicate (verified GK-INFRA §8.4) wins in the list search; in the agent panel's inputs, Cut wins. |
+| `secondary-f` Search within vs Input Search | `Workspace > Input` / `SingleFileWindow > Input` duplicates registered after gpui-kit → win. The agent text view (a searchable `Textarea`) gives the key up too; dialogs are outside the window contexts, so their text views keep their own search. |
+| `ctrl-f` in `[keys]` | The user binding wins in the list and the transcript; reported (§8.5). |
 | `home`/`end` rows vs Input caret | `ConversationList > Input` duplicates; caret via `ctrl-home/end`. |
 | `enter` Open vs Input PressEnter (emits and propagates) | bind `enter` → OpenConversation; ignore `PressEnter` in the list. |
 | `enter` vs Dialog `enter → Confirm` in destructive confirms | `Confirm` content context binds `enter` → `ConfirmEnterIgnored` (deeper). |
 | `tab` ToggleScope vs Root focus cycling | `ConversationList` deeper → wins; without a workspace the handler propagates. F6 always moves regions. |
-| `escape` | Input propagates; ListPane ClearQuery; Viewer find uses deeper `Viewer > Input`; AgentPanel own context. |
+| `escape` | Input propagates; ListPane ClearQuery; AgentPanel own context. |
 | `ctrl-c` (TUI quit) | SmartCopy / Input Copy; never quit (PD6). |
 | `ctrl-w` (TUI delete word) vs close window | `ctrl-w` = delete word in every Input (Win/Linux); CloseWindow only in `SingleFileWindow`. |
 | `ctrl-a` (TUI cursor home) | Select all on Windows/Linux (AD2); macOS keeps Input's emacs binding. |
 | `?` typed in the list query | `?` not bound in `ConversationList` → typed (LIST quirk 1 fix); help = F1. |
-| Plain letters / arrows in viewer vs find input | `Viewer && !Input`. |
+| Plain letters / arrows in viewer vs an input | `Viewer && !Input`. |
 | Viewer keys vs agent panel focus | AgentPanel is a sibling context; viewer bindings never see its focus (F21). |
 | `ctrl-d`/`ctrl-u` list vs viewer | different contexts; in the list ctrl-u is kill-to-start (TUI). |
 | `ctrl-t` user binding | ToggleSearchMode not registered (TUI rule). |
@@ -2103,7 +2207,7 @@ the `disabled` flags set (S-033). The
 tree is rebuilt — and every open AppMenuBar `reload()`ed — after theme changes, keymap changes and window
 activation (check marks reflect the active window's viewer, tracked in `ActivePane`).
 * **File**: Open JSONL file…, Show conversations, Choose workspace…, Clear workspace, Export…, Close window, Quit.
-* **Edit**: Copy, Find in conversation, Find in all conversations….
+* **Edit**: Copy, Select All, Search within conversation…, Next match, Previous match, Find in all conversations….
 * **View**: Conversations, Deep search, Viewer, Focus viewer, Tool display ▸ Off/Summary/Calls/Truncated/Full,
   Show thinking, Show timestamps, Search mode ▸ Lexical/Semantic, Scope ▸ All/Workspace, Sort ▸ Relevance/Newest
   first/Oldest first (fork; check mark on the order the rows are in, every item disabled in semantic mode: the tree
@@ -2207,7 +2311,7 @@ pub fn markdown(text: &str) -> Vec<Segment>;
 pub fn code_block(text: &str, lang: &str) -> Segment;          // fenced ```text for tool results
 pub fn tool_body(lines: &[ToolBodyLine], clip_cols: Option<usize>) -> Segment;  // diff_add / diff_remove / dimmed per line
 pub fn plain(text: &str, dimmed: bool, clip_cols: Option<usize>) -> Segment;    // subagent results
-// search.rs keeps core `text_match::NormalizedForm::new(&seg.text)` per segment, built lazily on the first search
+// search.rs keeps the texts and core `text_match::NormalizedForm::new(&seg.text)` per segment, built by the first search
 // (the search-normalized text plus a sparse offset map back to the segment text, as core DocSearchIndex)
 ```
 Rules (parity with `markdown/layout.rs` + TUI sink, V-033…V-046, V-099, V-100):
@@ -2325,31 +2429,57 @@ row), taken from the handle LRU (§9.7).
 * All caches cleared on theme change (ThemeKind is part of the key anyway) and on open; the previous document and
   items are dropped as soon as the new ones are installed.
 
-### 9.8 In-viewer search (search.rs)
-* State machine = core `view::ViewSearch<SegMatch>` (`start`, `set_query`, `commit`, `next_match`, `prev_match`,
-  `refresh`, `input_status`, `match_counter`) and `view::escape`. `SegMatch { item_ix, segment_ix, range, hidden:
-  Option<ToolOutputId> }`.
-* `/` → find bar visible (`Input` small, `cleanable`), focus it; `ViewSearch::start` (V-072).
-* Every query change: `set_query(q, find)` where `find` = core `ViewSearchQuery::parse(q)` matched with
-  `match_ranges_in` over the items' lazy normalized forms (visible text) plus, for collapsed tool outputs, over their
-  full text taken from the model on demand (`DocToolResult::text`, the full body lines, the subagent text) →
-  `hidden: Some(id)`. The rules are the list's keyword rules (upstream d2c0f07): any query word matches at word
-  starts, normalized and case-folded (`istanbul` finds `İstanbul`, `strasse` finds `Straße`; anywhere for CJK
-  queries; `ired` does not match inside `fired`), quoted and `_` literals match exactly (smart case), and words joined
-  by separators on one line (`needle_token` for `needle token`) form one range. Match ranges are counted (AD7). The
-  first match is revealed and its message focused (`MessageNav::focus`, V-073).
-* Reveal: if `hidden` → toggle that output expanded (anchored rebuild, then `refresh` recomputes matches) — PD7
-  auto-expand; then `scroll_to(ListOffset{item_ix, 0})`; on the next frame SelText reports the match y;
-  `scroll_by(y - viewport_top - 3 * line)` so the match sits a few lines from the top (exact, two frames). Only
-  scroll if the match is outside the viewport (n/N parity).
-* Enter → `commit` (Active if matches else Off); focus returns to `viewer_focus`; a query with text and no matches
-  shows the info toast `No matches for /<query>` (the find bar closes, so its `(no matches)` suffix is gone; upstream
-  d2c0f07's status line). Esc in the find input → `escape`.
-* `n`/`N` (or F3/Shift+F3) in Active: `next_match`/`prev_match` (wrap), reveal, focus message.
-* Rebuilds keep Active matches: `refresh` (V-076).
-* Find bar text: `/` + query + `input_status()`; status bar in Active shows `n next  N prev  <i>/<n>  Esc clear`.
-* Throughput target: ≤ 10 ms for 2,000 matches on 3k messages; first search on a 10k-message transcript ≤ 60 ms
-  including the lazy index build.
+### 9.8 Search within the conversation (search.rs, find.rs)
+The Lexical and Exact modes of the agent panel's Within tab. They replaced upstream's `/` find bar (core
+`view::ViewSearch` stays core's, unused by the GUI).
+* **Engine** (`search.rs`, gpui-free): `FindIndex` = every text the viewer can show of the open transcript (the items of
+  a build with tools in full and thinking on) with its normalized form, grouped by message (the entries of one agent
+  message `mN`; an entry that is none, such as inherited history, by itself). So the search does not depend on the
+  display toggles, reads no file, has no result or length limit, and finds what the transcript highlights. It misses
+  what the viewer never draws: labels, timestamps, generated tool summaries, a subagent's thinking.
+* **Matching** (AD7): `ViewSearchQuery::parse` (Lexical) or `::exact` (Exact, one phrase) with `match_ranges_in`: words
+  match at word starts, normalized and case-folded (`istanbul` finds `İstanbul`, `strasse` finds `Straße`; anywhere for
+  CJK queries; `ired` does not match inside `fired`), quoted and `_` literals match exactly except for letter case (see
+  Letter case), words joined by separators on one line (`needle_token` for `needle token`) form one range. Lexical finds a message when **every**
+  word and literal matches somewhere in it (`ViewSearchQuery::mark_terms`); each range is a match and is highlighted.
+  Words in messages that lack another word of the query are not.
+* **Letter case** (fork; upstream uses smart case: a capital letter makes a literal case-sensitive). In the app letter
+  case never matters, in finding and highlighting alike, for quoted phrases, Exact mode and `_` words as for plain
+  words. Whoever reads a query says so, `ParsedQuery::parse(query, LetterCase)`, and everything below takes the parsed
+  query: the list, lexical and semantic (`browser::types::parse_list_query`), the highlights of the rows and of the
+  transcript (`display_format::HighlightQuery`, `ViewSearchQuery`), Deep search and the agent runs of Within
+  (`AgentService::with_letter_case`, set by the agent worker) and the reports of the Tools menu (`maintenance`,
+  `semantic_ops`) use `LetterCase::Ignore`; the headless `agent` subcommand keeps `LetterCase::Smart`, so its output
+  stays the CLI's. `Ignore` compares by the full case folding of keyword search (`text_match::FoldedPhrase`: `straße`
+  finds `STRASSE`); the ranges are of the original text. The store's index holds folded words, so it narrows literals
+  whatever their case, and only the check of a candidate's text depends on it: the store format is the same.
+* **Order**: Oldest / Newest first follow the transcript. Relevance: messages with the whole query in one match first,
+  then dialogue before tools before thinking, then matches against the message's length. All matches are sorted; nothing
+  is cut.
+* **Identity**: a match is `MatchRef { block, nth }`; blocks are the items' stable `ItemKey`s, so it survives rebuilds.
+  `search::locate` maps the matches to the installed items: `At { item, segment, range }`, `Hidden` (in the hidden lines
+  or a clipped line of a collapsed output) or `Absent` (the toggles hide its block). A collapsed output is not searched
+  as it is drawn: hard wrapping makes and breaks word starts, and clipping leaves matches out, so its n-th match need
+  not be the block's. Its visible characters are followed in the block's whole text instead (`visible_matches`), and it
+  shows exactly the matches it has every character of, one that goes over a wrapped line's end included. Where the two
+  texts part (markdown drawn differently), the rest is `Hidden`.
+* **Flow** (`find.rs`): the query's change → `AgentPanelEvent::Find` → a background task builds the index once per
+  conversation (`IndexSlot`, dropped on open), searches and locates; a newer query cancels it; the old highlights stay
+  until the new ones are there → `AgentPanel::set_found` orders the rows. A rebuild carries the results
+  (`BuildJob::Rebuild::found`) and installs the matches' new places with its items.
+* **Going to a match** (F3 / Shift+F3, the buttons, Enter in the query, a click on a row; all wrap; a click and Enter on
+  a row also focus the transcript, the others leave the focus where it is): focus its message (`MessageNav::focus`),
+  `scroll_to` its item if it is not in view, then exactly (SelText reports the match's y; a few lines from the top).
+  `Hidden` → the output is expanded first (PD7). `Absent` → **this view** switches to show the content (tools at least
+  Truncated, thinking on; not remembered, as every reveal, §9.9), so no result leads nowhere.
+* **While typing** the transcript goes to the first result, in the order of the rows, whose content is shown right now
+  (expanding a collapsed output, as `/` did); it never changes the display toggles. If all are hidden it stays, the
+  counter reads `<n> matches`, and the first step shows the first one. A search that was not typed (another
+  conversation, the panel shown again) does not move the transcript either.
+* Closing the panel ends the highlights (a Semantic or Hybrid hit's too) and keeps the query; Esc in the transcript
+  clears it after leaving message navigation, before leaving the viewer (V-077), unless a hit covers the search (§9.8a).
+* Targets: UI time ≤ 60 ms per search on a 10k-message transcript, the first one included (`viewer.search_ms`;
+  `viewer.search_background_ms` reports the background part).
 
 ### 9.8a List hit (hit.rs; upstream 411e227 list preview, L-109)
 * Upstream's TUI shows the selected search result in a third pane beside or below the list. The GUI's viewer already
@@ -2361,12 +2491,12 @@ row), taken from the handle LRU (§9.7).
   only without a match, 59195df): the line of
   the message sharing the most distinctive words (4+ characters, case-folded, at most 64) with the evidence (at least
   three, or all when fewer; within it the line sharing the most), else the first line matching the query
-  (`ViewSearchQuery::has_match`). The query's matches (`ViewSearchQuery::match_ranges`, the `/` search's rules) are
+  (`ViewSearchQuery::has_match`). The query's matches (`ViewSearchQuery::match_ranges`, the Within search's rules) are
   the overlay, emphasized by core `view::preview::match_ranges` (upstream 949ec4e) once per hit for the whole
   conversation (on the build worker or the re-find task, never per paint): the hit's message (the one holding the
   anchor line) has its matches of the whole query (`ViewSearchQuery::covers_all_terms`, every word and literal in
   the match) as the hit, or, when it has none, the matches on the anchor line; they are drawn with the solid
-  current-match style (`Emphasis::Hit`; fork: upstream and earlier builds used the fill of the `/` search's other
+  current-match style (`Emphasis::Hit`; fork: upstream and earlier builds used the fill of a search's other
   matches, too faint to find at a glance). Every other match is secondary, a soft accent wash
   (`Emphasis::Secondary`; upstream 6755b3b: `search_match_soft_bg`; the text keeps its color). Matches widen to the whole words
   they touch (`widen_to_words`, alphanumeric characters), so a prefix match on `tests` covers the word. Lines are
@@ -2379,26 +2509,37 @@ row), taken from the handle LRU (§9.7).
 * A new hit for the conversation shown (`ListPaneEvent::HitChanged`, debounced like a preview, list focus only) is
   found again in the installed items on a background task, without a rebuild; the viewport moves only when the
   anchor line changed. Rebuilds (t / T / i, width, expansion) find the hit again in the new items and keep the
-  viewport (anchored rebuild). A cleared query (`set_list_hit(None)`) drops the highlights and keeps the viewport.
+  viewport (anchored rebuild). A cleared query (`set_list_hit(None)`) drops the list hit's highlights and keeps the
+  viewport.
 * A hit change previews only the conversation the viewer already shows: with another conversation shown and no preview
   of the selected row pending, the row opens on the next selection change (PD2), not on a query edit. An open from the
-  list (double-click, Enter) for the conversation shown makes the request's hit authoritative, `None` included.
+  list (double-click, Enter) for the conversation shown makes the request's hit authoritative, `None` included (no
+  list hit; a Deep search or Within hit stays).
 * Bringing the hit back (fork): a click on the row already shown (`SelectionChanged { user: true }` with the viewer's
   hit) and an open whose hit equals the shown one place the hit again (`ViewerPane::replace_hit`), wherever the
   viewer was scrolled to.
 * Deep search hits (fork): a hit row's reveal carries `RevealRequest::hit` (`RevealHit { hit: ListHit { query: the
-  search's query, evidence: the row's snippet }, last_ordinal: the end of the hit's focus range }`,
-  `HitModel::reveal(query)`); outline and read reveals carry none. The viewer reveals the message as before
-  (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and a running `/` search) with
+  search's query, evidence: the row's snippet }, last_ordinal: the end of the hit's focus range, origin }`,
+  `HitModel::reveal(query, origin)`; a Semantic or Hybrid row of Within reveals the same way); outline and read reveals carry none. The viewer reveals the message as before
+  (visibility hint, rebuild), takes the hit as its search hit (it replaces the list's and covers a Within search) with
   the entries of the focus range as its scope (to the last record of the last message: `last_entry_for_agent_ordinal`) (`hit_scope`, passed to every `hit::find`: the build worker's and the
   re-find task's), finds it in the background and places it like the list's hit. Only lines of the scope may be the
   anchor, so an earlier message that matches just as well never takes it; matches elsewhere stay highlighted as
   secondary. Without a matching line in the scope the message's top stays in view. Erasing the Deep search query
   (typed away, or ✕, which clears it the same way) emits `DeepSearchEvent::QueryCleared`; the workspace calls
-  `ViewerPane::clear_reveal_hit`, which drops the highlights of a hit a reveal brought (`hit_from_reveal`) and leaves
-  a list hit and the viewport alone.
-* The hit's overlay and the `/` search's are never drawn together (one overlay of disjoint matches per segment,
-  §9.4): `/` drops the hit, a new hit ends a running search.
+  `ViewerPane::drop_hit_of(HitOrigin::DeepSearch)`, which leaves another search's hit and the viewport alone.
+* **One search owns the transcript** (fork): the search of the viewer's hit (`HitOrigin::{List, DeepSearch, Within}`,
+  set only by `ViewerPane::put_hit`), or without a hit the Lexical or Exact search of Within. Never two overlays (one
+  overlay of disjoint matches per segment, §9.4), and what tells about matches goes with the highlights:
+  * A new hit covers the Within search, which keeps its results, position and selected row. Meanwhile the status bar has
+    its ordinary hints, the panel's counter has no position (`57 matches`, `20 results`; `put_hit` tells the panel:
+    `AgentPanel::set_viewer_hit`), and Esc in the transcript does not clear the unseen search but leaves.
+  * F3 / Shift+F3 drop the hit and go on from the search's position; a click on a row drops it and shows that row's
+    match; typing a search and Ctrl+F with a query still in the Within tab drop it.
+  * A hit goes when the query of its own search is erased, no other's; the Within matches it covered show again, at
+    their position. A Semantic or Hybrid hit also goes when the panel closes or another search starts.
+  * The panel counts a position in Semantic and Hybrid results (`2/20`) while the viewer shows that hit; a row only
+    selected is shown by the next F3, as in the live modes. The status bar has no counter for them.
 * Hidden tool output is neither searched nor expanded (upstream renders the preview with nothing expanded); an
   unreadable file shows the viewer's `Failed to open` view (upstream's pane: `Cannot preview`).
 
@@ -2456,7 +2597,7 @@ row), taken from the handle LRU (§9.7).
   `s` or [Esc] Cancel closes (upstream's `Children` dialog).
 * Toolbar (toolbar.rs): segmented `Off | Summary | Calls | Truncated | Full` (SetTools*; built with the View menu items
   from one table, `TOOL_DISPLAY_MODES`), toggles `Thinking`, `Timing`
-  (`.selected(bool)`), spacer, find bar (when active), `Outline`, `Resume`, `Fork`, `⋯` dropdown (Export…, Copy to
+  (`.selected(bool)`), spacer, `Outline`, `Resume`, `Fork`, `⋯` dropdown (Export…, Copy to
   clipboard ▸, Copy message, Copy path, Copy session ID, Copy header session ID, Show file path, Reveal in file
   manager, Rename…, Search within conversation…, Read range…, Delete…). Single-file: no Resume/Fork/Rename/Delete;
   unknown-source targets: those items disabled with tooltip `Unknown conversation type`; items the conversation's
@@ -2465,7 +2606,9 @@ row), taken from the handle LRU (§9.7).
   items Rename… and Delete… of a Copilot session are disabled too; the Fork button's tooltip is
   `Forking CP sessions is not supported`).
 * Status bar (status.rs): `[i/N]` (mono), `tools·off|sum|cal|trn|all  think·on|off  info·on|off` (`ToolDisplayMode::
-  status_label`; key letter accent, rest muted — clickable), `│`, hints (§8.7, focus-dependent, priority-trimmed).
+  status_label`; key letter accent, rest muted — clickable), `│`, hints (§8.7, focus-dependent, priority-trimmed);
+  while the matches of a Lexical or Exact Within search are highlighted, the search strip with its counter instead (not
+  while a hit covers them, §9.8a).
 
 ---
 
@@ -2752,7 +2895,8 @@ recorded each frame (for the keyboard context menu position).
    whatever the order (L-002); the load's end orders them. Known limits: lexical hit evidence exists for the 200 best-ranked rows, so a
    date-sorted row further down shows its normal preview (in store mode `fill_visible_evidence` fills it); before
    a generation opens only its newest `SNAPSHOT_ROWS` cards are listed (Oldest orders them until it opens).
-5. Footer activity = `semantic_activity_status_text()`, its progress bar from `semantic_activity_counts()`.
+5. Footer activity = the model's download, else `semantic_activity_status_text()`, its progress bar from
+   `semantic_activity_counts()`; background indexing in lexical mode is not shown (§7.6).
 
 ### 11.5 UUID jump (K2)
 After `set_query`, `uuid_lookup()`:
@@ -2807,7 +2951,7 @@ the worker (§9.6); Active search `refresh`ed. Clicking an expandable control al
    refused up front, step 1); dialog stays open, input kept). `NoTarget` (the conversation left the list meanwhile) → inline `This conversation
    is no longer in the list`.
 
-### 11.9 Delete (Ctrl+X, menus, palette, row menu; list or viewer; K4)
+### 11.9 Delete (menus, palette, row menu, `[keys] delete` if set; list or viewer; K4)
 1. Capture `target`; while loading, unknown source or single-file → no-op; refused by its capabilities (an orphaned
    Codex thread, eea6d37; any Copilot session, fork: `Deleting CP sessions is not supported`, the CLI has no delete
    command) → warning toast with core's refusal (§11.8 step 1), checked again with the live corpus
@@ -2913,7 +3057,8 @@ of another name that starts with a Copilot `session.start` (a raw JSONL export),
 `Ok(None)` → stem-only header and the D1 error state
 `<file> contains no conversation messages`; `Err` → header stem
 + error), target `ConversationTarget::from_parsed_file`. The agent panel asks the agent worker for
-`conversation_key_for_path` (K8) and is disabled with the D-035 text when `None`. Esc/q → `window.remove_window()`;
+`conversation_key_for_path` (K8); with `None`, Outline and Read show the D-035 text and Within searches in the
+Lexical and Exact modes. Esc/q → `window.remove_window()`;
 the app quits when no windows remain.
 
 ### 11.13 Picker mode and Ctrl+O
@@ -2924,9 +3069,9 @@ the app quits when no windows remain.
    `Nothing to print to …` and stay open.
 3. Picker Resume → §11.10 steps 2–5 (copy confirmation still required); then Unix + TTY on stdin and stdout →
    `services.exec_in_current_terminal(&spec)` after closing windows; else step 6 then quit 0. The same path serves
-   Resume (Ctrl+R) and Fork resume (Ctrl+F) in every picker mode (`--show-path`, `--show-id`, `--resume`; fix round,
+   Resume (Ctrl+R) and Fork resume (Alt+R) in every picker mode (`--show-path`, `--show-id`, `--resume`; fix round,
    A-001): upstream's picker returns after a resume, so the process quits with no stdout after a successful launch,
-   and a failed launch keeps the picker open. Under `--resume` the fork flag is the key pressed (Ctrl+R / Ctrl+F),
+   and a failed launch keeps the picker open. Under `--resume` the fork flag is the key pressed (Ctrl+R / Alt+R),
    not `--fork-session`.
 4. No picker → PD5 "Print and exit": `services.stdout_kind()`: Redirected → print; Terminal → confirmation first;
    None → toast. Text = `generate_export(Ledger, settings options)` or `plain_display(transcript, options)` with
@@ -2937,36 +3082,56 @@ the app quits when no windows remain.
 1. Run (Enter / Search): build `AgentSearchArgs` from the form: `query` trimmed non-empty, `top`, `budget` /
    `no_budget`, `flat`, `hits_per_conv`, `all_hits`; scope **Default → neither `local` nor `all`** (core then uses
    `[agent] scope`), All → `all`, Workspace → `local`; mode Default → no override; `time` from the shared time widget;
-   `args.validate()` errors inline. The form initializes from the effective `[agent]` config and shows the resolved
+   the form gives only arguments that `args.validate()` accepts, else its own inline message (`deep_search::errors`).
+   The form initializes from the effective `[agent]` config and shows the resolved
    defaults ("Default (Workspace)", "Default (hybrid)").
 2. `agent_worker.submit(AgentJob { kind: Search, request, env: env_with_workspace, config: effective, cancel })`:
    a running Search job is cancelled (K7) and replaced; the worker builds
    `AgentService::new(env, config).with_embedder_factory(shared.agent_factory()).with_cancellation(token)
-   .with_notice_sink(progress → channel)` → `respond(AgentRequest::Search(args))`. While the semantic gate is
+   .with_letter_case(LetterCase::Ignore).with_index_coverage().with_notice_sink(progress → channel)` → `respond(AgentRequest::Search(args))`. While the semantic gate is
    Exclusive, semantic/hybrid jobs fail fast with `Semantic search is paused while the cache is generated`
    (a user-only search is never gated: core runs it lexically).
-3. Progress notices → status line (`Embedding 12/30`). `UncachedPassages { count, bounded_top_up: false }` → banner
-   `<count> passage(s) are not cached. Generate the semantic cache to include them.` + [Generate semantic cache…]
+3. Progress notices → status line (`Embedding 12/30`). `UncachedPassages { count, beyond_index, bounded_top_up: false }`
+   → banner `<count - beyond_index> passage(s) are not cached. Generate the semantic cache to include them.` +
+   [Generate semantic cache…]; `beyond_index` counts those the index leaves out (§7.6), for which the banner says `The
+   oldest conversations are not searched by meaning: the semantic index is full.`, without the button when there is
+   nothing else to embed
    (the exact upstream line stays in the agent text view's stderr part).
 4. Reply → `AgentResponse`: success → render `AgentResult::Search` (groups/hits from `output`, conversations from
    `conversations`), warnings banner, effective-mode hint (quoted-only → `Exact match forced`), stats; failure →
-   `error: Some(AgentError)` → alert with kind + detail (ambiguous-ref candidates as clickable full refs) or the
-   `error_text()`; ambiguous-ref candidates are expanded to full refs through `discover_agent_keys` and
-   `full_ref_for_candidate` for every source (refs digest the instance root and native id, 429d123), and an anchor
-   that no current message matches fails with `stale-anchor` (the core detail tells the user to search again); cancelled → `Search cancelled`. "Show agent text output" shows `text()` + notices.
+   `error: Some(AgentError)` → alert with the message of `deep_search::errors::message`, or the `error_text()` of an
+   untyped error. The message is for a person: it names the field by its label and says what to do. It is chosen by the
+   typed `AgentError::cause` (`AgentErrorCause`, else the `kind`), never by reading `detail`, which holds the command
+   line's words and is shown only when there is no cause to word (I/O, a malformed transcript, the model). An ambiguous
+   ref's cause has its conversations: each is a clickable full ref with its source and path below; cancelled → `Search cancelled`. "Show agent text output" shows `text()` + notices: the
+   CLI's text for the same hits (the CLI itself finds fewer for a literal with a capital letter, §9.8 Letter case).
 5. Open hit → `DeepSearchEvent::OpenHit { target: from_agent_info(conversation(hit.conversation_ref)), reveal:
    RevealRequest { path, full_ref, AgentOrdinal { ordinal: focus.start, hint: from options } } }`.
 6. Agent panel (Outline / Within / Read): every result set stores `{ target, full_ref, generation }` captured when it
    ran. The viewer's conversation ref = `conversation_key_for_path(env, config, viewer path)` (K8, on the agent
-   worker) → `key.conversation_ref().full_ref()`; `None` → panel disabled (D-035).
+   worker) → `key.conversation_ref().full_ref()`; `None` → no Outline, Read, Semantic or Hybrid (D-035).
    * Outline: `AgentOutlineArgs { conversation: full_ref, output: flags }`; re-runs automatically when the viewer
      target changes while the Outline tab is visible.
-   * Within: `AgentWithinArgs { conversation: viewer full_ref, query, top, budget/no_budget, search_mode }`.
+   * Within, Semantic and Hybrid (Enter / Search): `AgentWithinArgs { conversation: viewer full_ref, query, top,
+     budget/no_budget, search_mode }`. The Top best passages are the result, as every passage has some similarity to a
+     query; the sort order arranges those. Lexical and Exact do not use the agent (§9.8); its text output, a row's
+     anchors and its records come from an `agent within` run on demand (`AgentPanel::run_companion`).
+     The run is core's `AgentService::respond_within_indexing`: without the CLI's limit of 32 new embeddings
+     (`MAX_WITHIN_INTERACTIVE_PASSAGE_EMBEDDINGS`, which the headless `agent within` keeps). It answers from what is
+     embedded (`AgentReply::Partial`; in Hybrid the lexical matches at least), embeds the rest in slices of about 1 s,
+     answers again after the first slice and then at most every 3 s, and ends with `Done`. An update keeps the scroll
+     position and the selected hit; the first row stays selected if nobody went to it. A hit is known by core's
+     identity (`HitId`: conversation, message range and evidence), as the text, the tool calls and the thinking of the
+     same messages are hits of their own; selection, position and element ids go by it. In Hybrid the tool passages
+     depend on the query, so each query embeds its own. Cancel, a new search, an emptied query, another conversation and
+     closing the panel stop it, and what was embedded is saved; the last two only until the conversation is shown again
+     with the same query, then it goes on by itself.
    * Read: `AgentReadArgs { refs: parsed from the Refs field (split on whitespace/commas; default = viewer full ref),
      anchor, focus, lines | match_query + context, output }`.
    * Visibility toggles: `AgentOutputFlags` flags OR the `[agent] tools/tool_results/thinking/subagents` booleans
-     (core ORs them); config-true flags render on and disabled with tooltip `Enabled by [agent] <key> in config`.
-   * On `TargetChanged`, Within/Read sets for another conversation show the stale banner; their rows still reveal in
+     (core ORs them); config-true flags render on and disabled with tooltip `Always on: turned on in
+     Settings → Agent`.
+   * On `TargetChanged`, agent sets of Within and Read for another conversation show the stale banner; their rows still reveal in
      **their own** conversation (`AgentPanelEvent::Reveal { target: set.target, … }` → Workspace opens it first,
      §7.2). Never `viewer.reveal` on a different conversation.
 
@@ -2982,7 +3147,7 @@ and agent result sets holding them close. Then a background refresh runs (Pi/OMP
   `maintenance::load_sorted_conversations_cancellable(env, show_last, None, &TimeFilter::default())` (fresh, no time
   filter, AD9) → `semantic_ops::generate_semantic_cache(env, &convs, scope_workspace, &TimeFilter::default(),
   &mut shared.ops_factory(), &mut progress, &cancel)`; progress lines into the dialog; Cancel → `cancel.cancel()` →
-  `Semantic search cancelled` (also while the load waits for the list's reconcile pass); capacity error text from core; done → `GenerateReport::text`; finally `gate.leave()`
+  `Semantic search cancelled` (also while the load waits for the list's reconcile pass); done → `GenerateReport::text`; finally `gate.leave()`
   (list worker resumes and reloads the cache).
 * Clear: AlertDialog §5.11 → `gate.enter_exclusive(Clear)` → std thread: `entry.wait()` (joins the list worker) →
   shared model dropped (files closed) → `semantic_ops::clear_semantic_cache(env)` (under core's lock; empties
@@ -3004,6 +3169,7 @@ Help/Tools → Check for updates… (or `update` subcommand) → dialog `Checkin
    &edited)` → reload both files → `AppState` update → apply:
    * keys → `keymap::install_user_bindings(cx, &new_keys)` (menus/palette rebuilt, hints refresh);
    * theme → §11.19; terminal/program paths → next launch of a terminal;
+   * `[gui] background_indexing` → `ListPane::apply_background_indexing` (starts or stops it);
    * `[tui] exclude_projects` → `browser.set_excluded_projects`; `[tui] exclude_paths` → `browser.set_excluded_paths`
      (the next Deep Search run reads it from the effective config);
    * `[display] last` → list refresh (previews are chosen at load);
@@ -3106,12 +3272,16 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | List area | `LoadFailed(e)` | Empty (error icon) + [Retry] [Show debug log] | title `Couldn't load history`; body `e` (e.g. `Claude projects directory not found at <path>`; store mode `I/O error: indexing sessions failed: <message>`) | TUI exited with `e` |
 | List area | `NoHistory(e)` | Empty + [Refresh] [Clear time filter] (if active) | `No conversation history found in selected scope` (+ ` within the requested time range`) | (TUI, verbatim) |
 | List area | query has no matches | Empty (muted) + [Clear search] | `No matching conversations` | blank list |
+| List area | the same in semantic mode while the index leaves out conversations (§7.6) | + [Switch to lexical] | + the footer's text | — |
+| List footer | semantic mode, the index leaves out conversations (§7.6) | info icon beside the count, tooltip | `The semantic index is full: the <n> oldest conversations can only be found in Lexical mode` | — |
 | List area | everything excluded / out of scope | Empty + [Show all] | `No conversations in this scope` + `Switch to All or change the workspace.` | blank list |
 | List area | `[tui] exclude_projects` / `exclude_paths` hide every row (L-079) | Empty + [Open Settings] (Workspace scope: [Show all] [Open Settings]) | `Every conversation is in an excluded project` / `… in an excluded working directory` / `Every conversation is excluded` (both) + `Excluded in Settings (exclude_projects): <names>; (exclude_paths): <prefixes>.`; Workspace scope: `No conversations in this scope` + `Switch to All or change the workspace. Excluded projects / working directories / projects and working directories stay hidden: <values>.` | blank list |
 | List area | semantic failed | list cleared (TUI) + Empty + [Switch to lexical] [Retry] | `Semantic search failed` + `semantic_error()` text | suffix `sem failed` |
 | List area | semantic no text | Empty + [Switch to lexical] | `No text to search semantically` | suffix `sem no text` |
 | Search suffix | states | label | `Loading…` / `Loading… <n>` (in memory) / `<i>/<n>` / `0/<n>` / `sem <i>/<n>` / `sem failed` / `sem no text` / `sem paused` | `Browser::search_status_text` |
 | Footer | semantic data read (store mode) / init / embedding / background indexing | spinner / progress | `sem loading conversations` / `sem preparing embeddings` / `sem embedding <p>%  <d>/<t> chunks` / `sem indexing <p>%  <d>/<t> chunks` | `semantic_activity_status_text` (verbatim; `sem loading conversations` is fork wording for upstream 358becb's `LoadingSessions`, which upstream shows no text for; `sem indexing` is upstream c6d0421's) |
+| Footer | the search model is downloaded (any mode) | progress | `Downloading search model…` / `Downloading search model… <p>%` (also the status of the Deep search or Within run that waits for it) | — |
+| Footer | background indexing failed | text for 10 s, error as tooltip | `Couldn't get the search model, will retry later` / `Semantic indexing failed, will retry later` | — |
 | Footer | refresh/reload running | spinner (persistent) | `Refreshing conversations…` | `Refreshing sessions...` (`REFRESHING_STATUS`) |
 | Footer | a reconcile pass shown as indexing (store mode, 04c714b) | progress bar / spinner; replaces the refresh indicator | `Indexing conversations… <done> / <total>` / `Finishing index… <total> conversations` (+ `  ·  results may be incomplete` while a query is typed; thousands separated by `,`) | `Browser::indexing_status_text` (`Indexing sessions… 2,345 / 7,185`, `Finishing index… 7,185 sessions`) |
 | Toast S | a pass shown as indexing ended | replaces the refresh toasts | `Indexed <n> conversations` | `Indexed <n> sessions` (`IndexNotice::status_message`) |
@@ -3119,8 +3289,11 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Footer / View menu / rows | automated and subagent conversations listed (cb990e6) | chip (accent, while on) / check mark / line-2 tag | `Ctrl+G all kinds` / `Show automated and subagent conversations` / `auto`, `sub` | `^G·all kinds` / help `Show/hide automated and subagent sessions` / `Provenance::list_label` |
 | Toolbar / footer / View menu | search limited to the user's own messages (ae7ae39) | toggle button (selected while on) + tooltip / chip (accent, while on) / check mark | `You only`, tooltip `Search only your own messages` (semantic mode: `Search only your own messages (lexical search; semantic search ignores it)`) / `Alt+U you only`, in semantic mode `Alt+U you only: not in semantic` / `Search only your own messages` | `^V·you only` / `you only: not in semantic` / help `Search only your own messages (lexical)` |
 | Toolbar / View menu | sort order of the rows (fork) | dropdown button (disabled in semantic mode) / submenu with check marks (disabled in semantic mode) | `Relevance` / `Newest` / `Oldest`, tooltip `Sort the results` (semantic mode: `Semantic results are ranked by similarity (sorting applies to lexical search)`); items `Relevance`, `Newest first`, `Oldest first` | — |
-| Deep search options | `--user-only` (dcd3978) | checkbox + tooltip | `Only my messages`; tooltip `Search only your own messages; semantic and hybrid modes search lexically instead` | clap help (verbatim tooltip) |
-| Deep search options | `--all-kinds` (cb990e6) | checkbox + tooltip | `Include exec and subagent runs`; tooltip `Also search automated (Codex exec) and subagent conversations` | clap help (verbatim tooltip) |
+| Within / Deep search | search modes | tooltips of the segments | Lexical `All your words, in any order`; Exact `Exact phrase, case-insensitive`; Semantic `Similar meaning, even if the words differ`; Hybrid `Combines Lexical and Semantic: matching words and similar meaning`; Deep search's Default `The mode chosen in Settings` | — |
+| Toolbar | search modes of the list | tooltips of the segments | Lexical `All your words, anywhere in the conversation`; Semantic `Similar meaning anywhere in the conversation, even if the words differ` | — |
+| Deep search options / agent panel | the other agent options | tooltips (`deep_search::tips`) | what the control does, in a few plain words: no option names, no `[section] key`, not the label again | the clap help stays in the CLI only |
+| Deep search options | `--user-only` (dcd3978) | checkbox + tooltip | `Only my messages`; tooltip `Skips replies and tool output. Semantic and Hybrid then search like Lexical` | clap help |
+| Deep search options | `--all-kinds` (cb990e6) | checkbox + tooltip | `Include exec and subagent runs`; tooltip `Also search conversations started by a script or another conversation` | clap help |
 | Toast S | refresh done | replaces previous | `Refreshed conversations: <old> → <new>` | `Refreshed sessions: <old> -> <new>` |
 | Toast W | refresh with project errors | + [Show debug log] | `Refresh incomplete; keeping the current list` | `Refresh incomplete; keeping existing sessions` |
 | Toast E | refresh fatal / interrupted | + [Retry] | `Refresh failed: <err>` / `Refresh failed; keeping the current list` | `Refresh failed: <err>` / `Refresh failed; keeping existing sessions` |
@@ -3141,8 +3314,8 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Viewer | open failed | Empty error + [Retry] [Show debug log] | `Failed to open: <err>` | (TUI) |
 | Viewer | no visible rows | Empty + [Show thinking] [Show tools in full] | `This conversation has no visible messages` | blank viewer |
 | Viewer | truncated output | indicator row | `(N more lines…)` | `(N more lines...)` |
-| Viewer find bar | typing | label | `/<query>` + ` (no matches)` / ` (<i>/<n>)` | `ViewSearch::input_status` (verbatim) |
-| Toast I | Enter in the find bar with a query that has text and no matches (d2c0f07) | | `No matches for /<query>` | `ViewSearch::commit` (upstream status line, verbatim) |
+| Within tab | searching | label by the previous / next buttons | `<n> matches`, `<i>/<n>` once at a match, `No matches`; `<n> results` in the semantic modes | — |
+| Within tab | file outside the history roots | tooltip of the disabled Semantic and Hybrid | `Only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders` | — |
 | Toast | viewer copy/export | | `Path copied to clipboard`, `Session ID copied to clipboard`, `Message copied to clipboard`, `No text content in this message`, `Message not found`, `Copied to clipboard`, `Exported to <full path>`, `Failed to read: <e>`, `Failed to write: <e>` | core `export` constants (verbatim) |
 | Toast I | partial selection copy | | `Copied the visible part of the selection. Use Y, y or Export to copy more.` / `Nothing copied: the selection scrolled out of view.` | — |
 | Toast I | `p` | + [Copy] [Reveal] | `<full path>` | (TUI shows the path) |
@@ -3151,15 +3324,17 @@ W warning, E error. Every error state offers a recovery action (DG §9.13).
 | Toast I | resume/fork ok | | `Opened "<title>" in <launcher>` + `<command>` | — |
 | Toast W | resume plan warnings | | core `ResumePlan::warnings` lines (e.g. `Session directory <dir> does not exist`) | core |
 | Single-file | bad path / empty | error view | `File not found: <p>` / `Not a file: <p>` / `<file> contains no conversation messages` | (TUI) / core D1 |
-| Agent panel | file outside the history roots | panel body | `Outline, Within and Read work only for conversations inside the Claude, Pi or OMP history folders.` | — |
+| Agent panel | Outline or Read, file outside the history roots | panel body | `Outline and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders.` | — |
+| Toast W | `[keys]` puts an action on the key of Search within conversation (once) | sticky | `[keys] <action> = "ctrl+f" is also the key of Search within conversation: …` | — |
 | Startup | config parse error | dialog per file | title `Couldn't read config.toml` / `Couldn't read gui.toml`; body = core `Configuration error: Failed to parse config file at '<path>': <err>` | (TUI exited with it) |
 | Startup | bad CLI args | stderr | `error: …` (core `LaunchArgsError`), exit 2; `Error: Invalid time range: …`, exit 1 | clap / upstream main |
 | Startup | `--workspace` missing dir | toast W | `Workspace not found: <DIR>` | — |
 | Deep search | idle | Empty | `Search all conversations` + `Lexical, semantic, exact or hybrid search across transcripts, with evidence.` | — |
 | Deep search | running | Spinner + [Cancel] | `Searching…` (+ `Embedding 12/30`) | `Semantic search: <progress>` |
 | Deep search | 0 hits | Empty | `No hits` | agent text `… hits=0` |
-| Deep search | typed error | alert | `<kind>: <detail>` (ambiguous candidates clickable) | agent envelope |
-| Deep search | uncached passages | banner + [Generate semantic cache…] | `<n> passage(s) are not cached. Generate the semantic cache to include them.` | stderr line (kept verbatim in the agent text view) |
+| Deep search / agent panel | an error the person can correct | inline (form) / alert (answer) | `deep_search::errors`: the field by its label and what to do, no option names, e.g. `Top must be a whole number, 1 or more`, `Use either Lines or Match, not both`, `Refs asks for m20..m30, but the last message is m25`, `'<ref>' matches 2 conversations. Choose one:` (candidates clickable) | the CLI keeps its own words; "Show agent text output" shows the envelope |
+| Deep search / agent panel | any other error | alert | core's detail, without the kind | agent envelope |
+| Deep search | uncached passages | banner + [Generate semantic cache…] | `<n> passage(s) are not cached. Generate the semantic cache to include them.`; with background indexing `<n> passage(s) are not indexed yet; they are being indexed in the background.`; passages the index leaves out (§7.6) `The oldest conversations are not searched by meaning: the semantic index is full.` | stderr line (kept verbatim in the agent text view) |
 | Deep search | cancelled / paused | info line | `Search cancelled` / `Semantic search is paused while the cache is generated` | — |
 | Agent panel | stale result set | banner + [Run for this conversation] | `Results are for <title>.` | — |
 | Viewer | reveal target missing | toast I | `Message m<N> is not shown in the viewer` | — |
@@ -3260,9 +3435,10 @@ when no config key is set and restore_session is on) or `Default: <value>`; "App
 | Display | Ctrl+O prints plain text | `[display] plain` | Switch | | next Ctrl+O |
 | Display | (pager) | `[display] pager` | read-only "not used by the GUI" | | — |
 | Search | Default search mode | `[search] mode` | Select lexical/semantic/exact/hybrid | list maps exact/hybrid → Lexical; Deep search uses all 4 | next start; Deep search next run |
+| Search | Index in the background | `[gui] background_indexing` | Switch | default on; off also stops the automatic model download (§7.6) | immediately |
 | Search | Excluded projects | `[tui] exclude_projects` | list editor | exact names; `repo` also hides `repo/<worktree>`; also hides from Deep search | immediately (Deep search: next run) |
 | Search | Excluded working directories | `[tui] exclude_paths` (982aea9) | list editor | literal prefixes of the first recorded cwd (case-insensitive on Windows; e.g. `/tmp/`, `C:\Users\me\AppData\Local\Temp\`); also Deep search | immediately; Deep search next run |
-| Keys | Resume, Fork, Rename, Delete, Refresh, Show automated and subagent conversations, Search only your own messages | `[keys] …` (`all_kinds`, `user_only`: default `alt+u`, **[dev]** upstream `ctrl+v`, ae7ae39) | text inputs (`ctrl+r` syntax) + live warnings | §8.5 | immediately |
+| Keys | Resume, Fork, Rename, Delete, Refresh, Show automated and subagent conversations, Search only your own messages | `[keys] …` (`all_kinds`, `user_only`: default `alt+u`, **[dev]** upstream `ctrl+v`, ae7ae39; `delete`: default none) | text inputs (`ctrl+r` syntax; Delete also takes `none` = no key, as a note under it says; other actions refuse it with `Only Delete can have no key`; empty = Reset) + live warnings | §8.5 | immediately |
 | Resume | Claude Code command | `[resume] command` (8a99ccc) | list editor, one word per line | the program (name on PATH or path; `~/`, relative to the launch folder) then its leading arguments; one word is saved as a string, more as an array, none removes the key; shows the same probe as the program row (`runs <command> · resolved: <path>`); a page note explains the words, `~/`, relative paths and that aliases need a script; default `claude` | next resume |
 | Resume | Default arguments | `[resume] default_args` | list editor | Claude only, after the command's arguments | next resume |
 | Resume | Pi / OMP / Codex command | `[resume.pi]` / `[resume.omp]` / `[resume.codex] command` (8a99ccc) | list editor | as the Claude Code command; Codex's also runs `codex delete` | next resume |
@@ -3270,7 +3446,7 @@ when no config key is set and restore_session is on) or `Default: <value>`; "App
 | Resume | Copilot command | `[resume.copilot] command` (fork, gui.toml only) | list editor | as the Claude Code command; precedence `[resume.copilot] command` > `[gui] copilot_path` > `copilot` on `PATH` | next resume |
 | Resume | Copilot default arguments | `[resume.copilot] default_args` (fork, gui.toml only) | list editor | Copilot only, before `--resume=<id>`; page note `One argument per line; passed to copilot before --resume, for example --allow-all-tools.` | next resume |
 | Agent | Scope | `[agent] scope` | global / local | | next run |
-| Agent | Mode | `[agent] mode` | lexical/semantic/exact/hybrid | | next run |
+| Agent | Mode | `[agent] mode` | lexical/semantic/exact/hybrid | Deep search and the headless `agent`; the Within tab remembers its own mode | next run |
 | Agent | Output budget (chars) | `[agent] output_chars` | NumberInput ≥ 1 | 6000 default | next run |
 | Agent | Top / Within top / Hits per conversation | `[agent] top` / `within_top` / `hits_per_conversation` | NumberInput ≥ 1 | 10 / 20 / 2 | next run |
 | Agent | Excluded projects (encoded dir names) | `[agent] exclude_projects` | list editor | e.g. `-Users-me-code-repo` | next run |
@@ -3289,13 +3465,15 @@ Path: `<home>/.local/state/claude-history-gui/state.json` (the directory of `env
   "single_file_window": { "kind": "windowed", "bounds": {"x":0,"y":0,"w":1000,"h":800} },
   "split": { "list_width_rem": 30.0, "deep_width_rem": 34.0, "agent_panel_width_rem": 22.0 },
   "list_collapsed": false,
-  "agent_panel": { "visible": false, "tab": "outline" },
+  "agent_panel": { "visible": false, "tab": "within" },
   "left_tab": "conversations",
   "deep_options_open": false,
   "workspace": "C:\\git\\proj",
   "recent_workspaces": ["C:\\git\\proj", "C:\\git\\api"],
   "search_mode": "lexical",
   "sort_order": "relevance",
+  "within_mode": "lexical",
+  "within_sort": "relevance",
   "view": { "tool_display": "summary", "show_thinking": false, "show_timing": false },
   "last_export_dir": "C:\\Users\\me\\Downloads"
 }
@@ -3304,8 +3482,9 @@ Restored values are clamped (window to current displays, widths to the ranges an
 false` → only `last_export_dir` and `recent_workspaces` are used. A version-1 file is read (its `time_filter_text` is
 ignored). `view.tool_display` is `off|summary|calls|truncated|full` (`off`: d0aca95, `calls`: a60dfe9); a value
 this build does not know reads as never remembered instead of making the file corrupt (a build before a60dfe9
-forgets a remembered `calls`). `sort_order` (fork) is `relevance|newest|oldest`, an unknown value likewise reads as
-never remembered.
+forgets a remembered `calls`). `sort_order` (fork) and `within_sort` are `relevance|newest|oldest`, `within_mode` is
+`lexical|exact|semantic|hybrid`; an unknown value likewise reads as never remembered. `key_conflict_shown` is the last
+key conflict notice shown (§8.5).
 
 ### 13.4 Data locations (core `env.rs`)
 | What | Location |
@@ -3518,6 +3697,8 @@ quit 0
   generation lexical queries run on, empty without one), `list.reconciling` (store mode: a reconcile pass runs or is
   due, or a generation it published is still being opened; `false` once the newest generation is shown in full),
   `list.indexing` (store mode: the footer's indexing text while a pass is shown as indexing, empty otherwise),
+  `list.indexed` (background indexing has embedded all that the index covers), `list.index_status` (the footer's text about the model's
+  download or a failed indexing), `list.model_loaded`,
   `list.query`, `list.mode`, `list.scope`, `list.all_kinds` (automated and subagent conversations listed), `list.user_only` (search limited to the user's own messages, ae7ae39), `list.selected_title`, `list.selected_path`, `list.ui_busy_max`,
   `viewer.path`, `viewer.items`, `viewer.messages`, `viewer.nav_focus`, `viewer.indicator`, `viewer.search.count`,
   `viewer.search.current`, `viewer.tool_display`, `viewer.thinking`, `viewer.timing`, `viewer.frame_p95`,
@@ -3532,7 +3713,7 @@ quit 0
   `<qa-out>/NAME.png`; a timeout marks the step SKIP. `tools/qa/qa-shot-watch.ps1 -Pid <pid> -Dir <qa-out>` captures
   the process's main window with `PrintWindow` (read-only, same code as `scratchpad/tools/shot.ps1`, no input).
 * Scenarios and owners (each WP writes and maintains the scenarios its DoD names): WP7 `smoke.qa`; WP1
-  `startup-load.qa`, `list-search.qa`, `semantic-toggle.qa` (with `--qa-model-dir`), `perf-list.qa`; WP2
+  `startup-load.qa`, `list-search.qa`, `semantic-toggle.qa` and `semantic-indexing.qa` (with `--qa-model-dir`; an empty directory downloads the model), `perf-list.qa`; WP2
   `viewer-basics.qa`, `viewer-search-nav.qa`, `single-file.qa`, `perf-viewer.qa`, `perf-viewer-main.qa` (fix round:
   the viewer's frame in the main window with 20k rows, V-094); WP3 `rename.qa`, `delete.qa`,
   `resume-fork.qa`, `export-copy.qa`, `picker.qa`, `picker-exit.qa`; WP4 `deep-search.qa`, `agent-panel.qa`; WP5
@@ -3607,7 +3788,7 @@ quit 0
      process only: `USERPROFILE`, `HOME` = `<dest>`; `CLAUDE_CONFIG_DIR` = `<dest>\.claude`; `PI_CODING_AGENT_DIR` =
      `<dest>\.pi\agent`; `CODEX_HOME` = `<dest>\.codex`; `COPILOT_HOME` = `<dest>\.copilot`; `XDG_*` under `<dest>`; removes
      `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `CODEX_SQLITE_HOME`, `OMP_PROFILE`, `PI_PROFILE`; starts the watcher when `-Shots`; waits; prints the report.
-  3. Semantic QA: the model downloads into the sandbox cache on first use unless `--qa-model-dir
+  3. Semantic QA: nothing is embedded or downloaded by itself in a sandbox (§7.6). In semantic mode the model downloads into the sandbox cache on first use unless `--qa-model-dir
      <scratchpad>\qa-model-cache` points at a pre-downloaded copy (feature `qa` only). That copy must hold the
      snowflake-arctic-embed-xs model: loading removes superseded models (the old BGE download) from the dir.
   4. Plain dev runs use the same script without `-Scenario`.
@@ -3631,7 +3812,7 @@ verified by core tests that WP-C writes when missing.
 ### 15.7 Review checklist (R)
 The integrator checks, per merge: (1) no string in the UI uses `...` or "session" for the list object (grep +
 screenshots); (2) every icon-only button has a tooltip and accessible label; every row has an accessibility label;
-focus is visible and restored after overlays; (3) tooltips/help texts for agent and time options equal ADD E4 texts;
+focus is visible and restored after overlays; (3) the CLI help of the agent and time options equals the ADD E4 texts, and no tooltip shows CLI syntax;
 (4) no file watcher, no polling loop besides the 30 s ticker; (5) non-goals untouched (no config.toml write, no skill
 install); (6) the safety lint passes and no new allow-list entry was added without a reason; (7) the companion-skill
 note and Windows build notes are in the README.
@@ -3657,11 +3838,12 @@ precondition (no O(corpus) work on the UI thread: e.g. K1/K2/K3 paths are async,
   per row.
 * **Semantic background indexing** (upstream c6d0421, not gated): the semantic worker embeds in slices of about 2 s;
   each slice wakes the list once (the footer's `sem indexing` progress), and a refreshed result costs what any
-  semantic answer costs. The idle-CPU target applies once indexing has ended: after semantic mode met conversations
-  without embeddings, indexing keeps one core busy until they are embedded, also after a switch back to lexical.
+  semantic answer costs. The idle-CPU target applies once indexing has ended: with background indexing on (§7.6) it runs
+  after every start and refresh that finds new conversations, at low priority on half the cores; when nothing is
+  missing it costs one low-priority read and hash of the dialogue.
 * **Viewer** (`perf-viewer.qa`, synthetic 10k messages with 20 tool outputs of 5,000 lines, opened in Full mode):
   first content ≤ 3.5 s after open; install ≤ 50 ms UI time; page-through avg ≤ 12 ms, p95 ≤ 20 ms; idle frame ≤ 3 ms;
-  toggle `t`/`T` ≤ 60 ms UI time; first search ≤ 60 ms; working set ≤ 400 MB, and within ±10% after opening 20
+  toggle `t`/`T` ≤ 60 ms UI time; search ≤ 60 ms UI time, the first one included (it runs in the background, §9.8); working set ≤ 400 MB, and within ±10% after opening 20
   conversations in a row (old documents released). 3k messages: page-through p95 ≤ 16 ms.
 * **As built (Phase C)**: the list targets that span panes (load end, refresh end, rename apply, delete removal,
   UUID paste) and the idle check are measured by `cross-pane.qa` on 20k rows around the whole update an operation ran
@@ -3692,7 +3874,7 @@ precondition (no O(corpus) work on the UI thread: e.g. K1/K2/K3 paths are async,
 * **Linux (x86_64)**: tarball runs on Ubuntu 22.04 (X11 and Wayland), a real resume through the first detected
   terminal, the portal save dialog, light/dark screenshots.
 * **All OSes, first semantic search (S-030)**: with an empty GUI model cache and network access, run the first real
-  semantic search; the model downloads into the GUI cache with no console output (the GUI passes `progress: false`),
+  semantic search; the model downloads into the GUI cache with no console output (core writes nothing to stderr),
   the toast/progress shows in the window, and the search completes. Then repeat offline: it uses the cache.
   `CLAUDE_HISTORY_GUI_ORT_SELFTEST=1 <exe>` prints `onnxruntime ok` in release builds with the bundled library (S-032;
   it loads the library and configures the background inference pool through it, as the GUI's embedder does).
@@ -3751,8 +3933,8 @@ with `harfrust` instead of `rustybuzz`.) As built: until v0.3.0 `Cargo.lock` kep
 except where gpui-kit's tree forced a newer minimum of a shared package. Since v0.3.1 the requirements of the root
 `Cargo.toml` and `Cargo.lock` are at the newest releases (`cargo update`), except `bincode` (1.3: the cache format;
 2.x encodes differently and 3.0.0 is a release that only contains a compile error) and `hf-hub` (0.5: the version
-fastembed 7 requires; 1.0 is another, async client); fastembed 7 takes the tokenizer's regex engine as a feature
-(`onig`, the engine fastembed 6 always used). `rust-toolchain.toml`: `channel = "1.100.1"`,
+fastembed 7 requires, of which core only uses the cache layout; 1.0 is another, async client); fastembed 7 takes the
+tokenizer's regex engine as a feature (`onig`, the engine fastembed 6 always used). `rust-toolchain.toml`: `channel = "1.100.1"`,
 `components = ["rustfmt", "clippy"]`. `.cargo/config.toml`: `[env] RUST_MIN_STACK = "8388608"`; `/STACK:8000000`
 comes from the build scripts (§14.4).
 
@@ -3815,7 +3997,8 @@ ctor.workspace = true
   runners' resolver once failed on `*.ubuntu.com`), then (apt with `-o Acquire::Retries=5`)
   `sudo apt-get install -y gcc g++ clang libfontconfig-dev libwayland-dev
   libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 mesa-vulkan-drivers xvfb xterm`.
-  `Swatinem/rust-cache@v2` (`cache-on-failure: true`); cache the ORT download dir per OS.
+  `Swatinem/rust-cache@v2` (`cache-on-failure: true`), with the ORT download dirs in the same cache
+  (`cache-directories`): `target/` without the download it remembers does not link.
 * Steps (all with `--locked`):
   1. `cargo fmt --all --check`
   2. `bash tools/ci/safety-lint.sh` — fails when, outside the allow-listed files: `from_process_env` (allowed:
@@ -4470,7 +4653,7 @@ changes WP-I must know:
   cx)`); `Workspace::on_corpus_notice` still marks the agent panel. The agent panel's hit menu leaves out Search
   within / Outline / Read range. A multi-conversation Read keeps the viewer's conversation as its target when it was
   read, else the first one read (titles of other conversations fall back to the file stem). Ambiguous-ref
-  candidates are expanded to full refs for every source (through `discover_agent_keys` and `full_ref_for_candidate`, WP-C3, 9718bf8; skipped for a cancelled job; since 429d123 a ref digests the source instance root and the adapter's native id, so Claude candidates need the discovered key too). Refs and anchors issued earlier still resolve; an anchor matching no message of the current history is the typed error `stale-anchor`. Result
+  candidates are full refs for every source (`AgentErrorCause::AmbiguousRef`; 429d123: a ref digests the source instance root and the adapter's native id). Refs and anchors issued earlier still resolve; an anchor matching no message of the current history is the typed error `stale-anchor`. Result
   rows stay `div`s (multi-line cards with nested buttons) with stable domain ids. Probes: `deep.*`, and `agent.*` —
   **the main window now routes `agent.*` to the panel** (integrator; `deep.agent.*` still works); single-file
   windows route only `viewer.*`, `focus`, `window.kind`.
@@ -4548,9 +4731,8 @@ updates) were reviewed; the defects found are fixed above.
   &LaunchOptions)` (cwd default + fresh macOS `.command` path; `prepare_terminal_command` uses it) replaces the
   duplicate in `ops::resume`; `maintenance::execute_session_delete` returns `Result<DeleteReport,
   Box<SessionDeleteFailure { error, partial: DeleteReport }>>` (`From` into `AppError`) and `ops::delete` /
-  `tools::delete_by_id` take the removed copies from `partial`; `agent::service::discover_agent_keys` is public and
-  `agent::refs::full_ref_for_candidate` maps an ambiguous-ref candidate line to its durable full ref, so
-  `deep_search::worker::expand_handles` fills Pi/OMP candidates as full refs too.
+  `tools::delete_by_id` take the removed copies from `partial`; an ambiguous ref's Pi/OMP candidates are durable full
+  refs too (since then through `AgentErrorCause::AmbiguousRef`).
 * [user] the junction `C:\t1` left by WP1 (Phase A note) is still to be removed by the user.
 
 Status of the list above after Phase C: X-038 (`cross-pane.qa`, re-measured), T-016, the `text_view` append /

@@ -44,13 +44,15 @@ syntect.workspace = true
 # Not dev-only: used for atomic cache/transcript writes.
 tempfile.workspace = true
 fastembed.workspace = true
-# Model download into HistoryEnv::semantic_model_dir (see semantic::fastembed).
+# Layout of the model in HistoryEnv::semantic_model_dir (see semantic::fastembed).
 hf-hub.workspace = true
 # The ONNX Runtime environment: the background inference thread pool, and the
 # bundled library with release-dynamic-ort (see semantic::fastembed).
 ort.workspace = true
-# GitHub release check (core::update).
+# GitHub release check (core::update), model download (semantic::fastembed).
 ureq.workspace = true
+# Check of the downloaded model (semantic::fastembed::download).
+sha2.workspace = true
 # Format-preserving gui.toml edits (config::save_gui_config_changes). The
 # same version gpui-kit already brings into the GUI's tree.
 toml_edit.workspace = true

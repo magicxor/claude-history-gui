@@ -2,7 +2,8 @@
 //! reports, the debug log (DESIGN §5.4, §5.13, §5.14). Frozen: written by WP0.
 //!
 //! Backed by a rope-based, virtualized `Textarea` (selectable, copyable,
-//! searchable with Ctrl+F), never a single `StyledText`.
+//! searchable with Ctrl+F in a dialog; in the windows themselves Ctrl+F
+//! searches within the conversation), never a single `StyledText`.
 //!
 //! Live text (the Debug log's Messages tab refreshes every second) uses
 //! [`ReadOnlyText::append_text`] / [`ReadOnlyText::update_text`], which keep
@@ -116,7 +117,7 @@ impl ReadOnlyText {
         &self.state
     }
 
-    /// Focus the text (keyboard selection, Ctrl+A, Ctrl+C, Ctrl+F).
+    /// Focus the text (keyboard selection, Ctrl+A, Ctrl+C).
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.state.focus_handle(cx).focus(window, cx);
     }

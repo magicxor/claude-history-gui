@@ -14,6 +14,7 @@ use crate::deep_search::form::{Flag, ModeChoice};
 use crate::deep_search::outline::FormTab;
 use crate::deep_search::panel::{AgentPanel, AgentPanelEvent, KeyState, OUT_OF_ROOT_TEXT};
 use crate::deep_search::results::Body;
+use crate::deep_search::tips;
 use crate::model::AgentTab;
 use crate::test_support::fixtures_agent::{
     agent_corpus, copy_outside_roots, duplicate_uuid_sessions, install_agent_embedder,
@@ -36,6 +37,25 @@ fn set_text(
 
 fn body(f: &PanelFixture, cx: &TestAppContext, tab: AgentTab) -> Body {
     cx.read(|cx| f.panel.read(cx).results_of(tab).read(cx).body().clone())
+}
+
+/// The last message the panel asked to reveal.
+fn last_reveal(
+    events: &[AgentPanelEvent],
+) -> (
+    crate::model::ConversationTarget,
+    crate::model::RevealRequest,
+) {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentPanelEvent::Reveal { target, reveal, .. } => {
+                Some((target.clone(), reveal.clone()))
+            }
+            _ => None,
+        })
+        .expect("a Reveal event")
 }
 
 /// The viewer's ref (resolved by the worker).
@@ -86,7 +106,11 @@ fn results_belong_to_their_conversation(cx: &mut TestAppContext) {
     assert_eq!(f.probe(cx, "agent.set"), "Token refresh retry");
     let events = f.record(cx);
 
-    // Within for A.
+    // Within for A (an agent search: a live one always follows the viewer).
+    install_agent_embedder(cx);
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_mode(ModeChoice::Hybrid, cx)
+    });
     f.with(cx, |panel, window, cx| {
         panel.show_tab(AgentTab::Within, window, cx)
     });
@@ -121,9 +145,7 @@ fn results_belong_to_their_conversation(cx: &mut TestAppContext) {
     // Clicking a row reveals in A, never in the viewer's conversation.
     let results = f.results(cx, AgentTab::Within);
     results.update(cx, |results, cx| results.open_index(0, false, None, cx));
-    let Some(AgentPanelEvent::Reveal { target, reveal }) = events.borrow().last().cloned() else {
-        panic!("a Reveal event");
-    };
+    let (target, reveal) = last_reveal(&events.borrow());
     assert_eq!(target.path, corpus.retry);
     assert_eq!(reveal.path, corpus.retry);
     // The workspace opened A (the viewer follows the reveal).
@@ -140,34 +162,37 @@ fn results_belong_to_their_conversation(cx: &mut TestAppContext) {
     );
 }
 
-/// D-019: Within has no conversation field; its target line and `No hits`
-/// appear even for 0 hits; the request names the viewer's ref; a small
-/// budget cuts the text.
+/// D-019: Within has no conversation field; the target line and `No hits` of
+/// its agent searches appear even for 0 hits; the request names the viewer's
+/// ref; a small budget cuts the text.
 #[gpui_kit::test]
 fn within_searches_the_viewers_conversation(cx: &mut TestAppContext) {
     let world = TestWorld::new();
     let corpus = agent_corpus(&world);
     let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Within);
-    set_text(&f, cx, |panel| panel.within.query.clone(), "zzz");
+    install_agent_embedder(cx);
+    f.with(cx, |panel, _, cx| {
+        panel.set_within_mode(ModeChoice::Hybrid, cx)
+    });
+    // Quoted: every passage has some similarity to a word.
+    set_text(&f, cx, |panel| panel.within.query.clone(), "\"zzz\"");
     f.with(cx, |panel, _, cx| panel.run_within(cx));
     f.wait_idle(cx);
     let Body::Search(model) = body(&f, cx, AgentTab::Within) else {
         panic!("a search body");
     };
     assert!(model.within && model.rows.is_empty());
-    let line = model.target_line.clone().expect("a target line");
+    // Only the agent text has the protocol's line about the conversation.
+    let text = f.probe(cx, "agent.text");
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("conversation project="))
+        .expect("a target line");
     let full_ref = viewer_ref(&f, cx);
-    let canonical = line
-        .split("ref=")
-        .nth(1)
-        .expect("a ref in the target line")
-        .to_string();
+    let canonical = line.split("ref=").nth(1).expect("a ref in the target line");
     assert!(
-        full_ref.starts_with(&canonical),
+        full_ref.starts_with(canonical.trim()),
         "{full_ref} vs {canonical}"
-    );
-    assert!(
-        line.starts_with("conversation project=pr_") || line.starts_with("conversation project=")
     );
     assert_eq!(f.probe(cx, "agent.error"), "");
 
@@ -217,9 +242,7 @@ fn within_shows_the_embedding_progress(cx: &mut TestAppContext) {
     loop {
         cx.executor().allow_parking();
         cx.run_until_parked();
-        if f.probe(cx, "agent.status")
-            .starts_with("Searching… Embedding ")
-        {
+        if f.probe(cx, "agent.status").ends_with(" passages indexed") {
             break;
         }
         assert!(
@@ -230,7 +253,12 @@ fn within_shows_the_embedding_progress(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
     let status = f.probe(cx, "agent.status");
-    let progress = status.strip_prefix("Searching… Embedding ").unwrap();
+    let progress = status
+        .strip_prefix("Results so far · ")
+        .or(status.strip_prefix("Searching… "))
+        .unwrap()
+        .strip_suffix(" passages indexed")
+        .unwrap();
     let (done, total) = progress.split_once('/').expect("n/m");
     assert!(
         done.parse::<usize>().is_ok() && total.parse::<usize>().unwrap() > 0,
@@ -287,13 +315,8 @@ fn read_shows_cards_grouped_by_conversation(cx: &mut TestAppContext) {
         "{}",
         card.body
     );
-    assert!(
-        card.slice
-            .as_deref()
-            .is_some_and(|slice| slice.contains("match=")),
-        "{:?}",
-        card.slice
-    );
+    assert!(card.marked);
+    assert_eq!(card.slice.as_deref(), Some("1 line contains 'backoff'"));
 
     // Two refs of two conversations: two headers.
     set_text(&f, cx, |panel| panel.read.match_query.clone(), "");
@@ -333,16 +356,14 @@ fn read_reports_typed_errors_and_resolves_uuids(cx: &mut TestAppContext) {
     };
 
     run(&f, cx, "ch_zz");
-    assert!(
-        f.probe(cx, "agent.error").starts_with("invalid-ref: "),
-        "{}",
-        f.probe(cx, "agent.error")
+    assert_eq!(
+        f.probe(cx, "agent.error"),
+        "Refs: 'ch_zz' is not a complete ref: copy it again"
     );
     run(&f, cx, "ch_12");
-    assert!(
-        f.probe(cx, "agent.error").starts_with("invalid-ref: "),
-        "too short: {}",
-        f.probe(cx, "agent.error")
+    assert_eq!(
+        f.probe(cx, "agent.error"),
+        "Refs: 'ch_12' is not a complete ref: copy it again"
     );
 
     // Ambiguous: the same UUID in two projects.
@@ -357,9 +378,12 @@ fn read_reports_typed_errors_and_resolves_uuids(cx: &mut TestAppContext) {
             .cloned()
             .expect("an error")
     });
-    assert!(error.text.starts_with("ambiguous-ref: "), "{}", error.text);
+    assert_eq!(
+        error.text,
+        format!("'{uuid}' matches 2 conversations. Choose one:")
+    );
     assert_eq!(error.candidates.len(), 2);
-    let candidate = error.candidates[0].clone();
+    let candidate = error.candidates[0].full_ref.clone();
     // A real click on the first candidate button (the id the view gives it).
     f.with(cx, |panel, window, cx| {
         panel.show_tab(AgentTab::Read, window, cx)
@@ -399,42 +423,6 @@ fn read_reports_typed_errors_and_resolves_uuids(cx: &mut TestAppContext) {
         panic!("a read body");
     };
     assert_eq!(model.groups.len(), 2, "two refs were sent");
-}
-
-/// D-020: Lines and Match conflict inline; an anchor needs one ref without a
-/// range.
-#[gpui_kit::test]
-fn the_read_form_validates_like_the_cli(cx: &mut TestAppContext) {
-    let world = TestWorld::new();
-    let corpus = agent_corpus(&world);
-    let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Read);
-    set_text(&f, cx, |panel| panel.read.lines.clone(), "1..2");
-    set_text(&f, cx, |panel| panel.read.match_query.clone(), "retry");
-    f.with(cx, |panel, _, cx| panel.run_read(cx));
-    assert_eq!(
-        f.probe(cx, "agent.error"),
-        "the argument '--lines' cannot be used with '--match'"
-    );
-    set_text(&f, cx, |panel| panel.read.lines.clone(), "");
-    set_text(&f, cx, |panel| panel.read.match_query.clone(), "");
-    let retry = viewer_ref(&f, cx);
-    set_text(
-        &f,
-        cx,
-        |panel| panel.read.anchor.clone(),
-        "ma_0123456789abcdef",
-    );
-    f.with(cx, |panel, window, cx| {
-        panel.set_refs(&format!("{retry}:m1..m2"), window, cx);
-        panel.run_read(cx);
-    });
-    f.wait_idle(cx);
-    assert!(
-        f.probe(cx, "agent.error")
-            .contains("--anchor requires exactly one conversation ref without an mN range"),
-        "{}",
-        f.probe(cx, "agent.error")
-    );
 }
 
 /// D-031: Load next / Load previous extend a single-ref range by 5.
@@ -498,11 +486,11 @@ fn config_forced_flags_are_on_and_disabled(cx: &mut TestAppContext) {
         let panel = f.panel.read(cx);
         assert_eq!(
             panel.flag_state(FormTab::Outline, Flag::Tools, cx),
-            (true, true, "Enabled by [agent] tools in config".to_string())
+            (true, true, tips::FORCED)
         );
         let (checked, disabled, tooltip) = panel.flag_state(FormTab::Read, Flag::Thinking, cx);
         assert!(!checked && !disabled);
-        assert_eq!(tooltip, "Include thinking blocks");
+        assert_eq!(tooltip, tips::THINKING);
     });
     // The outline ran with the policy applied (tools are visible).
     let outline = cx.read(|cx| {
@@ -521,10 +509,10 @@ fn config_forced_flags_are_on_and_disabled(cx: &mut TestAppContext) {
     f.render(cx);
 }
 
-/// D-035: a file outside the history roots has no key: the panel says so; an
-/// in-root file works.
+/// D-035: a file outside the history roots has no key: Outline and Read say
+/// so; an in-root file works.
 #[gpui_kit::test]
-fn a_file_outside_the_roots_disables_the_panel(cx: &mut TestAppContext) {
+fn a_file_outside_the_roots_has_no_outline(cx: &mut TestAppContext) {
     let world = TestWorld::new();
     let corpus = agent_corpus(&world);
     let outside = copy_outside_roots(&world, &corpus.retry);
@@ -556,7 +544,7 @@ fn a_file_outside_the_roots_disables_the_panel(cx: &mut TestAppContext) {
     render(cx, handle);
     assert_eq!(
         OUT_OF_ROOT_TEXT,
-        "Outline, Within and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders."
+        "Outline and Read work only for conversations inside the Claude, Codex, Copilot, Pi or OMP history folders."
     );
 
     // The original file inside the roots works.
@@ -709,9 +697,7 @@ fn the_panel_has_its_own_key_context(cx: &mut TestAppContext) {
     // Enter reveals the selected message (and focuses the viewer).
     let events = f.record(cx);
     cx.simulate_keystrokes(f.handle, "enter");
-    let Some(AgentPanelEvent::Reveal { target, reveal }) = events.borrow().last().cloned() else {
-        panic!("a Reveal event");
-    };
+    let (target, reveal) = last_reveal(&events.borrow());
     assert_eq!(target.path, corpus.retry);
     assert!(matches!(
         reveal.kind,

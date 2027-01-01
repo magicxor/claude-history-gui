@@ -1080,7 +1080,8 @@ fn sent_scopes_and_queries(
                 scopes.push(indices.to_vec());
             }
             crate::semantic_worker::SemanticWorkerCommand::Search { .. } => queries += 1,
-            crate::semantic_worker::SemanticWorkerCommand::UpdateCorpus { .. } => {}
+            crate::semantic_worker::SemanticWorkerCommand::UpdateCorpus { .. }
+            | crate::semantic_worker::SemanticWorkerCommand::Index => {}
         }
     }
     (scopes, queries)
@@ -1645,6 +1646,56 @@ fn a_start_shows_the_generation_then_swaps_in_what_the_pass_publishes() {
     assert_eq!(listed_paths(&app), display(&expected));
     assert_eq!(app.selected_path(), Some(paths[1].clone()), "kept");
     assert!(!loader.is_running(), "a background swap is no load");
+}
+
+/// Store mode: background indexing starts once the reconcile pass is over,
+/// reads the cards' semantic data in lexical mode and frees it afterwards; a
+/// newer generation is indexed as well.
+#[test]
+fn background_indexing_embeds_each_generation_once_it_is_complete() {
+    let sandbox = Sandbox::new();
+    write_sessions(&sandbox);
+    let (mut loader, mut app) = loaded_store(&sandbox);
+    assert!(!app.is_background_index_complete());
+    app.set_background_indexing(BackgroundIndexing::Always);
+    poll_until(&mut loader, &mut app, "the index", |app| {
+        assert!(!app.has_search_work_in_flight(), "nobody searches");
+        app.is_background_index_complete()
+    });
+    assert_eq!(app.readiness().reconcile, ReconcileState::Done);
+    assert_eq!(app.list_search_mode(), ListSearchMode::Lexical);
+    assert!(app.semantic_corpus.loaded.is_none(), "freed");
+    let cached = |text: &str| {
+        crate::semantic::cache::cache_contains_text(
+            &crate::semantic::cache::read_embedding_cache(
+                sandbox.env.embedding_cache_file().as_deref(),
+                Default::default(),
+            ),
+            text,
+        )
+    };
+    assert!(cached("first prompt") && cached("third prompt"));
+
+    write_session(&sandbox, "-tmp-beta", "d.jsonl", 4, "fourth prompt");
+    assert!(loader.start_refresh());
+    poll_until(&mut loader, &mut app, "the new conversation", |app| {
+        app.filtered().len() == 4 && app.is_background_index_complete()
+    });
+    assert!(cached("fourth prompt"));
+
+    // Semantic mode leaves the corpus of this generation loaded: the next
+    // one is not taken for indexed with it.
+    app.set_list_search_mode(ListSearchMode::Semantic);
+    poll_until(&mut loader, &mut app, "Semantic mode", |app| {
+        app.semantic_corpus.loaded.is_some() && !app.semantic_worker_busy()
+    });
+    app.set_list_search_mode(ListSearchMode::Lexical);
+    write_session(&sandbox, "-tmp-beta", "e.jsonl", 5, "fifth prompt");
+    assert!(loader.start_refresh());
+    poll_until(&mut loader, &mut app, "the newest conversation", |app| {
+        app.filtered().len() == 5 && app.is_background_index_complete()
+    });
+    assert!(cached("fifth prompt"));
 }
 
 #[test]

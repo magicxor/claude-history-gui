@@ -1,6 +1,6 @@
 use crate::history::Conversation;
 use crate::search::literal::{
-    Literal, LiteralCorpusEntry, build_agent_literal_corpus, build_literal_corpus, exact_fallback,
+    LiteralCorpusEntry, build_agent_literal_corpus, build_literal_corpus, exact_fallback,
     matches_all_literals,
 };
 use crate::search::query::ParsedQuery;
@@ -192,33 +192,33 @@ where
 pub fn search<C, S>(
     conversations: &[C],
     searchable: &[S],
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
 ) -> Vec<usize>
 where
     C: Borrow<Conversation> + Sync,
     S: Borrow<SearchableConversation> + Sync,
 {
-    search_with_surface(conversations, searchable, query, now, false)
+    search_with_surface(conversations, searchable, parsed, now, false)
 }
 
 pub fn agent_search<C, S>(
     conversations: &[C],
     searchable: &[S],
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
 ) -> Vec<usize>
 where
     C: Borrow<Conversation> + Sync,
     S: Borrow<SearchableConversation> + Sync,
 {
-    search_with_surface(conversations, searchable, query, now, true)
+    search_with_surface(conversations, searchable, parsed, now, true)
 }
 
 fn search_with_surface<C, S>(
     conversations: &[C],
     searchable: &[S],
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
     include_agent_text: bool,
 ) -> Vec<usize>
@@ -229,7 +229,7 @@ where
     debug_search_with_surface(
         conversations,
         searchable,
-        query,
+        parsed,
         now,
         include_agent_text,
         |_| true,
@@ -248,7 +248,7 @@ pub struct LexicalDebugSearch {
 pub fn debug_search<C, S>(
     conversations: &[C],
     searchable: &[S],
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
     scope: impl Fn(usize) -> bool + Sync,
 ) -> LexicalDebugSearch
@@ -256,13 +256,13 @@ where
     C: Borrow<Conversation> + Sync,
     S: Borrow<SearchableConversation> + Sync,
 {
-    debug_search_with_surface(conversations, searchable, query, now, false, scope)
+    debug_search_with_surface(conversations, searchable, parsed, now, false, scope)
 }
 
 pub fn debug_agent_search<C, S>(
     conversations: &[C],
     searchable: &[S],
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
     scope: impl Fn(usize) -> bool + Sync,
 ) -> LexicalDebugSearch
@@ -270,13 +270,13 @@ where
     C: Borrow<Conversation> + Sync,
     S: Borrow<SearchableConversation> + Sync,
 {
-    debug_search_with_surface(conversations, searchable, query, now, true, scope)
+    debug_search_with_surface(conversations, searchable, parsed, now, true, scope)
 }
 
 fn debug_search_with_surface<C, S>(
     conversations: &[C],
     searchable: &[S],
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
     include_agent_text: bool,
     scope: impl Fn(usize) -> bool + Sync,
@@ -285,16 +285,18 @@ where
     C: Borrow<Conversation> + Sync,
     S: Borrow<SearchableConversation> + Sync,
 {
-    let parsed = ParsedQuery::parse(query);
     let results = search_debug_with_query(
         conversations,
         searchable,
-        &parsed,
+        parsed,
         now,
         include_agent_text,
         scope,
     );
-    LexicalDebugSearch { parsed, results }
+    LexicalDebugSearch {
+        parsed: parsed.clone(),
+        results,
+    }
 }
 
 fn exact_debug_results<C>(
@@ -349,14 +351,6 @@ where
         .collect()
 }
 
-pub(crate) fn identifier_literals(query: &str) -> Vec<Literal> {
-    query
-        .split_whitespace()
-        .filter(|term| term.contains('_'))
-        .map(|term| Literal::new(term.to_string()))
-        .collect()
-}
-
 pub(crate) fn normalized_query_words(query: &str) -> String {
     normalize_for_search(
         &query
@@ -395,13 +389,7 @@ where
 
     let query_lower = normalized_query_words(intent);
     let query_words: Vec<&str> = query_lower.split_whitespace().collect();
-    let identifier_literals = identifier_literals(intent);
-    let literal_filters = parsed
-        .literals()
-        .iter()
-        .cloned()
-        .chain(identifier_literals)
-        .collect::<Vec<_>>();
+    let literal_filters = parsed.all_literals();
     if query_words.is_empty() {
         if literal_filters.is_empty() {
             return browse_debug_results(conversations, now, scope);
@@ -725,8 +713,13 @@ pub(crate) fn freshness_bonus(timestamp: DateTime<Local>, now: DateTime<Local>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::literal::LetterCase;
     use crate::search::test_fixtures::one_message_conversation;
     use chrono::TimeZone;
+
+    fn parse(query: &str) -> ParsedQuery {
+        ParsedQuery::parse(query, LetterCase::Ignore)
+    }
 
     #[test]
     fn adjacent_pairs_compare_a_prefix_of_the_second_word() {
@@ -770,7 +763,7 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let results = search(&convs, &searchable, "\"\"", now);
+        let results = search(&convs, &searchable, &parse("\"\""), now);
 
         assert_eq!(results, vec![0, 1]);
     }
@@ -784,7 +777,7 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let results = search(&convs, &searchable, "\"RESTAURANT_SIGNALS\"", now);
+        let results = search(&convs, &searchable, &parse("\"RESTAURANT_SIGNALS\""), now);
 
         assert_eq!(results, vec![0]);
     }
@@ -805,7 +798,12 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let results = search(&convs, &searchable, "alpha \"RESTAURANT_SIGNALS\"", now);
+        let results = search(
+            &convs,
+            &searchable,
+            &parse("alpha \"RESTAURANT_SIGNALS\""),
+            now,
+        );
 
         assert_eq!(results, vec![0]);
     }
@@ -820,13 +818,13 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let results = search(&convs, &searchable, "\"needle_literal\"", now);
+        let results = search(&convs, &searchable, &parse("\"needle_literal\""), now);
 
         assert_eq!(results, vec![1, 0]);
     }
 
     #[test]
-    fn quoted_literals_use_smart_case_in_lexical_search() {
+    fn literals_ignore_case_or_use_smart_case_as_the_query_was_parsed() {
         let now = Local::now();
         let convs = vec![
             make_conv("RESTAURANT_SIGNALS uppercase", now - Duration::hours(1)),
@@ -834,11 +832,14 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let insensitive = search(&convs, &searchable, "\"restaurant_signals\"", now);
-        let sensitive = search(&convs, &searchable, "\"RESTAURANT_SIGNALS\"", now);
-
-        assert_eq!(insensitive, vec![1, 0]);
-        assert_eq!(sensitive, vec![0]);
+        for query in ["\"RESTAURANT_SIGNALS\"", "RESTAURANT_SIGNALS"] {
+            assert_eq!(search(&convs, &searchable, &parse(query), now), [1, 0]);
+            let smart = ParsedQuery::parse(query, LetterCase::Smart);
+            assert_eq!(search(&convs, &searchable, &smart, now), [0]);
+            assert_eq!(agent_search(&convs, &searchable, &smart, now), [0]);
+            let lower = ParsedQuery::parse(&query.to_lowercase(), LetterCase::Smart);
+            assert_eq!(search(&convs, &searchable, &lower, now), [1, 0]);
+        }
     }
 
     #[test]
@@ -854,7 +855,7 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let results = search(&convs, &searchable, "restaurant_signals", now);
+        let results = search(&convs, &searchable, &parse("restaurant_signals"), now);
 
         assert_eq!(results, vec![1]);
     }
@@ -871,7 +872,7 @@ mod tests {
         let debug = debug_search(
             &convs,
             &searchable,
-            "alpha \"RESTAURANT_SIGNALS\"",
+            &parse("alpha \"RESTAURANT_SIGNALS\""),
             now,
             |_| true,
         );
@@ -893,7 +894,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("HARDENED_RUNTIME config", now)];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "harden runtime", now);
+        let results = search(&convs, &searchable, &parse("harden runtime"), now);
         assert_eq!(results.len(), 1);
     }
 
@@ -902,7 +903,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("Hardened Runtime enabled", now)];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "harden runtime", now);
+        let results = search(&convs, &searchable, &parse("harden runtime"), now);
         assert_eq!(results.len(), 1);
     }
 
@@ -911,7 +912,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("hardened security", now)];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "harden", now);
+        let results = search(&convs, &searchable, &parse("harden"), now);
         assert_eq!(results.len(), 1);
     }
 
@@ -920,7 +921,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("hardened security", now)];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "harden runtime", now);
+        let results = search(&convs, &searchable, &parse("harden runtime"), now);
         assert_eq!(results.len(), 0); // "runtime" not present
     }
 
@@ -934,7 +935,7 @@ mod tests {
         ];
         let searchable = precompute_search_text(&convs);
 
-        let results = search(&convs, &searchable, "hardened_runtime", now);
+        let results = search(&convs, &searchable, &parse("hardened_runtime"), now);
 
         assert_eq!(results, vec![1]);
     }
@@ -989,15 +990,15 @@ mod tests {
         let searchable = precompute_search_text(&convs);
 
         // Match worktree name
-        let results = search(&convs, &searchable, "main-worktree-fix", now);
+        let results = search(&convs, &searchable, &parse("main-worktree-fix"), now);
         assert_eq!(results.len(), 1);
 
         // Match with project prefix
-        let results = search(&convs, &searchable, "workmux", now);
+        let results = search(&convs, &searchable, &parse("workmux"), now);
         assert_eq!(results.len(), 1);
 
         // Match project/worktree combined
-        let results = search(&convs, &searchable, "workmux main worktree", now);
+        let results = search(&convs, &searchable, &parse("workmux main worktree"), now);
         assert_eq!(results.len(), 1);
     }
 
@@ -1020,7 +1021,7 @@ mod tests {
                 .contains("project lexical sentinel")
         );
         assert_eq!(searchable[0].project_lower, "project lexical sentinel");
-        assert!(search(&convs, &searchable, "project lexical", now).contains(&0));
+        assert!(search(&convs, &searchable, &parse("project lexical"), now).contains(&0));
         assert!(
             !convs[0]
                 .semantic_turns
@@ -1040,18 +1041,28 @@ mod tests {
 
         assert!(!convs[0].full_text.contains("subagent_progress_needle"));
         assert_eq!(
-            search(&convs, &normal_searchable, "subagent_progress_needle", now),
+            search(
+                &convs,
+                &normal_searchable,
+                &parse("subagent_progress_needle"),
+                now
+            ),
             Vec::<usize>::new()
         );
         assert_eq!(
-            agent_search(&convs, &agent_searchable, "subagent_progress_needle", now),
+            agent_search(
+                &convs,
+                &agent_searchable,
+                &parse("subagent_progress_needle"),
+                now
+            ),
             vec![0]
         );
         assert_eq!(
             agent_search(
                 &convs,
                 &agent_searchable,
-                "\"subagent_progress_needle\"",
+                &parse("\"subagent_progress_needle\""),
                 now,
             ),
             vec![0]
@@ -1063,7 +1074,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("main-worktree-fix discussion", now)];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "worktree fix", now);
+        let results = search(&convs, &searchable, &parse("worktree fix"), now);
         assert_eq!(results.len(), 1);
     }
 
@@ -1099,15 +1110,20 @@ mod tests {
         let searchable = precompute_search_text(&convs);
 
         // Should match Chinese text across CJK punctuation boundaries
-        let results = search(&convs, &searchable, "\u{5C5E}\u{4E8E}\u{9884}\u{671F}", now);
+        let results = search(
+            &convs,
+            &searchable,
+            &parse("\u{5C5E}\u{4E8E}\u{9884}\u{671F}"),
+            now,
+        );
         assert_eq!(results.len(), 1);
 
         // Should match text before punctuation
-        let results = search(&convs, &searchable, "\u{9000}\u{51FA}\u{7801}", now);
+        let results = search(&convs, &searchable, &parse("\u{9000}\u{51FA}\u{7801}"), now);
         assert_eq!(results.len(), 1);
 
         // Should match mixed Chinese and English
-        let results = search(&convs, &searchable, "SIGTERM \u{9884}\u{671F}", now);
+        let results = search(&convs, &searchable, &parse("SIGTERM \u{9884}\u{671F}"), now);
         assert_eq!(results.len(), 1);
     }
 
@@ -1121,7 +1137,12 @@ mod tests {
         let searchable = precompute_search_text(&convs);
 
         // Should find substring even without word boundaries
-        let results = search(&convs, &searchable, "\u{6D4B}\u{8BD5}\u{4F1A}\u{8BDD}", now);
+        let results = search(
+            &convs,
+            &searchable,
+            &parse("\u{6D4B}\u{8BD5}\u{4F1A}\u{8BDD}"),
+            now,
+        );
         assert_eq!(results.len(), 1);
     }
 
@@ -1156,7 +1177,7 @@ mod tests {
         );
         let convs = vec![old_exact, new_incidental];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "agents-config", now);
+        let results = search(&convs, &searchable, &parse("agents-config"), now);
         assert_eq!(results[0], 0, "exact project match should rank first");
     }
 
@@ -1179,7 +1200,7 @@ mod tests {
         );
         let convs = vec![with_title, body_only];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "agents config", now);
+        let results = search(&convs, &searchable, &parse("agents config"), now);
         assert_eq!(results[0], 0, "title match should rank higher");
     }
 
@@ -1196,7 +1217,7 @@ mod tests {
         let single = make_conv_full("config was mentioned once here", None, None, None, now);
         let convs = vec![repeated, single];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "config", now);
+        let results = search(&convs, &searchable, &parse("config"), now);
         assert_eq!(results[0], 0, "repeated mentions should score higher");
     }
 
@@ -1213,7 +1234,7 @@ mod tests {
         );
         let convs = vec![adjacent, separated];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "agents config", now);
+        let results = search(&convs, &searchable, &parse("agents config"), now);
         assert_eq!(results[0], 0, "adjacent terms should score higher");
     }
 
@@ -1267,7 +1288,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("bump to v1.1.1 now", now)];
         let searchable = precompute_search_text(&convs);
-        assert_eq!(search(&convs, &searchable, "1.1", now), [0]);
+        assert_eq!(search(&convs, &searchable, &parse("1.1"), now), [0]);
     }
 
     #[test]
@@ -1279,7 +1300,10 @@ mod tests {
         let searchable = precompute_search_text(&convs);
         assert_eq!(adjacent_pairs(&["fiesta", "🎉"]), ["fiesta 🎉"]);
         assert_eq!(adjacent_pairs(&["a", "𠀀x"]), ["a 𠀀"]);
-        assert_eq!(search(&convs, &searchable, "fiesta 🎉", now), [0, 1]);
+        assert_eq!(
+            search(&convs, &searchable, &parse("fiesta 🎉"), now),
+            [0, 1]
+        );
     }
 
     #[test]
@@ -1298,7 +1322,7 @@ mod tests {
         );
         let convs = vec![bolded, plain_separated];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "media pipeline", now);
+        let results = search(&convs, &searchable, &parse("media pipeline"), now);
         assert_eq!(
             results[0], 0,
             "adjacency in **media pipeline** must beat distant terms"
@@ -1312,7 +1336,7 @@ mod tests {
         let now = Local::now();
         let convs = vec![make_conv("look at *media* and (pipeline) and `media`", now)];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "media pipeline", now);
+        let results = search(&convs, &searchable, &parse("media pipeline"), now);
         assert_eq!(
             results.len(),
             1,
@@ -1431,11 +1455,17 @@ mod tests {
             .map(|query| {
                 format!(
                     "{query} => {} | agent => {}",
-                    render(debug_search(&convs, &searchable, query, now, |_| true)),
+                    render(debug_search(
+                        &convs,
+                        &searchable,
+                        &parse(query),
+                        now,
+                        |_| true
+                    )),
                     render(debug_agent_search(
                         &convs,
                         &agent_searchable,
-                        query,
+                        &parse(query),
                         now,
                         |_| true
                     )),
@@ -1483,7 +1513,7 @@ mod tests {
         );
         let convs = vec![old_relevant, new_weak];
         let searchable = precompute_search_text(&convs);
-        let results = search(&convs, &searchable, "agents config", now);
+        let results = search(&convs, &searchable, &parse("agents config"), now);
         assert_eq!(results[0], 0, "strong relevance should beat freshness");
     }
 }

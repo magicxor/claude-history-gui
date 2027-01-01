@@ -95,6 +95,38 @@ fn key_validation_messages_are_the_core_ones() {
     assert!(draft.value(Field::Key(resume)).is_unset());
 }
 
+/// `none` leaves Delete without a key, over a config.toml key too; Reset
+/// (empty text) falls back to config.toml. No other action takes it.
+#[test]
+fn delete_accepts_no_key() {
+    let cli = load_cfg("[keys]\ndelete = \"ctrl+x\"\n");
+    let ui = UiState::default();
+    let field = Field::Key(KeyAction::Delete);
+    let mut draft = SettingsDraft::new(&GuiConfigFile::default());
+    let effective = |draft: &SettingsDraft| effective_keys(&cli, &draft.edited).delete;
+    assert_eq!(effective(&draft), parse_key_binding("ctrl+x").ok());
+
+    keys_page::apply_key_text(&mut draft, &cli, KeyAction::Delete, " None ").unwrap();
+    assert_eq!(draft.value(field), Value::NoKey);
+    assert_eq!(keys_page::initial_text(&draft, KeyAction::Delete), "none");
+    assert_eq!(effective(&draft), None);
+    assert!(keys_page::warnings(&draft, &cli).is_empty());
+    keys_page::apply_key_text(&mut draft, &cli, KeyAction::Delete, "").unwrap();
+    assert!(draft.value(field).is_unset());
+    assert_eq!(effective(&draft), parse_key_binding("ctrl+x").ok());
+
+    assert_eq!(
+        keys_page::apply_key_text(&mut draft, &cli, KeyAction::Fork, "none").unwrap_err(),
+        "Only Delete can have no key"
+    );
+    // The source lines.
+    let line = |cli: &str, gui: &str| source_of(field, &layered(cli, gui), &ui).text;
+    let key = "[keys]\ndelete = \"ctrl+x\"\n";
+    assert_eq!(line("", ""), "Default: none");
+    assert_eq!(line(key, ""), "From config.toml: ctrl+x");
+    assert_eq!(line(key, "[keys]\ndelete = \"none\"\n"), "From gui.toml");
+}
+
 /// §8.5: warnings are shown for plain characters, Ctrl+T, duplicates and
 /// bindings that replace a static one; defaults give none.
 #[test]
@@ -164,7 +196,7 @@ fn sample(field: Field) -> Value {
         | Field::DefaultWorkspace => {
             Value::Text(std::env::temp_dir().join("somewhere").display().to_string())
         }
-        Field::RestoreSession => Value::Bool(false),
+        Field::RestoreSession | Field::BackgroundIndexing => Value::Bool(false),
         Field::PreviewLast | Field::ShowThinking | Field::Plain => Value::Bool(true),
         Field::ToolDisplay => Value::Tools(InitialToolDisplay::Off),
         Field::SearchMode | Field::AgentMode => Value::Mode(SearchMode::Hybrid),
@@ -194,7 +226,7 @@ fn sample(field: Field) -> Value {
 /// Every field round-trips through the gui.toml model and Reset removes it.
 #[test]
 fn every_field_sets_gets_and_resets() {
-    assert_eq!(Field::ALL.len(), 42);
+    assert_eq!(Field::ALL.len(), 43);
     for field in Field::ALL {
         let mut gui = GuiConfigFile::default();
         assert!(get(field, &gui).is_unset(), "{field:?} starts unset");
@@ -211,6 +243,10 @@ fn every_field_sets_gets_and_resets() {
         assert!(!field.label().is_empty() && !field.key_path().is_empty());
         assert!(field.applies().starts_with("Applies"));
     }
+    // Delete's "no key" is a value of its own.
+    let mut gui = GuiConfigFile::default();
+    set(Field::Key(KeyAction::Delete), &mut gui, Value::NoKey);
+    assert_eq!(get(Field::Key(KeyAction::Delete), &gui), Value::NoKey);
     // Ordering follows ALL (used by the dialog's maps).
     let mut sorted = Field::ALL.to_vec();
     sorted.sort();
@@ -731,12 +767,12 @@ fn key_warnings_cover_app_wide_viewer_and_list_search_rows() {
         ("f6", "in the window"),
         ("f10", "in the window"),
         ("ctrl+s", "in the window"),
-        ("f3", "in the viewer"),
+        ("f3", "in the window"),
         ("ctrl+k", "in the list search"),
         ("ctrl+u", "in the list search"),
     ];
     // macOS binds Next match to Cmd+G instead of F3, and a user binding has no
-    // Cmd modifier: nothing in the viewer's own context can be replaced there.
+    // Cmd modifier, so nothing replaces it there.
     if cfg!(target_os = "macos") {
         cases.retain(|(key, _)| *key != "f3");
     }

@@ -1,8 +1,7 @@
 //! Regression tests of the WP4 review findings: explicit out-of-range
 //! reads, result-set ownership of reads, session-action targets, deleted
 //! hits, the virtualized Read list, the semantic gate on a running job and
-//! the pure helpers (match lines, continue-read commands, full-ref
-//! candidates).
+//! the pure helpers (match lines, continue-read commands).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,13 +9,14 @@ use std::time::Instant;
 use claude_history_core::agent::AgentRequest;
 use claude_history_core::agent::args::{AgentSearchArgs, AgentSearchModeArgs};
 use claude_history_core::config::ConfigFile;
+use claude_history_core::history::model::SourceKind;
 use claude_history_core::search::mode::SearchMode;
 use gpui_kit::TestAppContext;
 
 use super::{DeepFixture, PanelFixture};
 use crate::deep_search::results::{Body, continue_commands, is_match_line};
 use crate::deep_search::worker::{
-    AgentJob, AgentJobKind, AgentReply, AgentWorkerHandle, SEMANTIC_PAUSED_TEXT, expand_handles,
+    AgentJob, AgentJobKind, AgentReply, AgentWorkerHandle, SEMANTIC_PAUSED_TEXT,
 };
 use crate::globals::{CorpusBus, CorpusNotice};
 use crate::model::AgentTab;
@@ -36,8 +36,8 @@ fn run_read(f: &PanelFixture, cx: &mut TestAppContext, refs: &str) {
     f.wait_idle(cx);
 }
 
-/// D-014: an explicit range past the end of the transcript keeps the typed
-/// `out-of-range` error and the user's text; only Load next clamps.
+/// D-014: an explicit range past the end of the transcript is an error and
+/// keeps the user's text; only Load next clamps.
 #[gpui_kit::test]
 fn an_explicit_out_of_range_read_is_an_error(cx: &mut TestAppContext) {
     let world = TestWorld::new();
@@ -48,7 +48,7 @@ fn an_explicit_out_of_range_read_is_an_error(cx: &mut TestAppContext) {
     run_read(&f, cx, &typed);
     assert_eq!(
         f.probe(cx, "agent.error"),
-        "out-of-range: message range m20..m30 exceeds transcript length m25"
+        "Refs asks for m20..m30, but the last message is m25"
     );
     assert_eq!(
         cx.read(|cx| f.panel.read(cx).read.refs.read(cx).value().to_string()),
@@ -128,103 +128,6 @@ fn continue_read_lines_become_commands() {
     assert!(continue_commands("nothing to continue").is_empty());
 }
 
-/// D-014: candidates carry the full ref of the discovered key matching the
-/// directory and file of the candidate line (429d123: refs digest the
-/// source instance, so no key means the handle stays).
-#[test]
-fn candidate_handles_expand_to_full_refs() {
-    use claude_history_core::agent::refs::AgentConversationKey;
-    let claude = AgentConversationKey::new(
-        "-proj",
-        "a.jsonl",
-        std::path::PathBuf::from("/projects/-proj/a.jsonl"),
-    );
-    let full = claude.conversation_ref().full_ref();
-    let detail = "ambiguous conversation ref; retry with one of these ch_ handles; candidates: ch_aaaaaaaaaaaa project=pr_1 source=claude directory=-proj file=a.jsonl\n  ch_bbbbbbbbbbbb project=pr_2 source=pi directory=x file=a.jsonl";
-    assert_eq!(
-        expand_handles(detail, &[]),
-        detail,
-        "candidates without a discovered key keep their handle"
-    );
-    let expanded = expand_handles(detail, std::slice::from_ref(&claude));
-    assert!(
-        expanded.contains(&format!("candidates: {full} project=pr_1")),
-        "{expanded}"
-    );
-    assert!(
-        expanded.contains("\n  ch_bbbbbbbbbbbb project=pr_2"),
-        "a candidate without a matching key keeps its handle: {expanded}"
-    );
-    // With the discovered keys a Pi candidate becomes a durable full ref too.
-    let mut pi = claude_history_core::agent::refs::AgentConversationKey::new(
-        "x",
-        "a.jsonl",
-        std::path::PathBuf::from("x/a.jsonl"),
-    );
-    pi.source = claude_history_core::history::model::SourceKind::Pi;
-    pi.session_id = "pi-session".to_string();
-    let with_keys = expand_handles(detail, &[claude.clone(), pi.clone()]);
-    let pi_full = pi.conversation_ref().full_ref();
-    assert!(
-        with_keys.contains(&format!("\n  {pi_full} project=pr_2")),
-        "{with_keys}"
-    );
-    assert_eq!(
-        crate::deep_search::results::ambiguous_candidates(&with_keys),
-        vec![full.clone(), pi_full]
-    );
-    assert_eq!(
-        crate::deep_search::results::ambiguous_candidates(&expanded)[0],
-        full
-    );
-}
-
-/// 9718bf8: a Codex candidate becomes a durable full ref through its
-/// discovered key (the ref digests the canonical Codex home and the thread id).
-#[test]
-fn codex_candidate_handles_expand_through_discovered_keys() {
-    let detail = "ambiguous conversation ref; retry with one of these ch_ handles; candidates: ch_cccccccccccc project=pr_3 source=codex directory=/work/x file=rollout-a.jsonl";
-    assert_eq!(expand_handles(detail, &[]), detail);
-    let mut codex = claude_history_core::agent::refs::AgentConversationKey::new(
-        "/work/x",
-        "rollout-a.jsonl",
-        std::path::PathBuf::from("rollout-a.jsonl"),
-    );
-    codex.source = claude_history_core::history::model::SourceKind::Codex;
-    codex.session_id = "01a00000-0000-7000-8000-000000000003".to_string();
-    let expanded = expand_handles(detail, std::slice::from_ref(&codex));
-    let full = codex.conversation_ref().full_ref();
-    assert!(
-        expanded.contains(&format!("candidates: {full} project=pr_3")),
-        "{expanded}"
-    );
-}
-
-/// Fork: a Copilot candidate (file `<session id>.jsonl`, see
-/// `AgentConversationKey::from_conversation_in`) expands through its key.
-#[test]
-fn copilot_candidate_handles_expand_through_discovered_keys() {
-    let id = "0c0a0000-0000-4000-8000-000000000001";
-    let file = format!("{id}.jsonl");
-    let detail = format!(
-        "ambiguous conversation ref; retry with one of these ch_ handles; candidates: ch_cccccccccccc project=pr_3 source=copilot directory=/work/x file={file}"
-    );
-    assert_eq!(expand_handles(&detail, &[]), detail);
-    let mut key = claude_history_core::agent::refs::AgentConversationKey::new(
-        "/work/x",
-        &file,
-        std::path::PathBuf::from(format!("session-state/{id}/events.jsonl")),
-    );
-    key.source = claude_history_core::history::model::SourceKind::Copilot;
-    key.session_id = id.to_string();
-    let expanded = expand_handles(&detail, std::slice::from_ref(&key));
-    let full = key.conversation_ref().full_ref();
-    assert!(
-        expanded.contains(&format!("candidates: {full} project=pr_3")),
-        "{expanded}"
-    );
-}
-
 /// D-014: the real ambiguity of one UUID in two projects offers full refs.
 #[gpui_kit::test]
 fn ambiguous_candidates_are_full_refs(cx: &mut TestAppContext) {
@@ -245,16 +148,16 @@ fn ambiguous_candidates_are_full_refs(cx: &mut TestAppContext) {
     });
     assert_eq!(candidates.len(), 2);
     for candidate in &candidates {
-        assert_eq!(candidate.len(), 35, "ch_ + 32 hex: {candidate}");
+        assert_eq!(candidate.full_ref.len(), 35, "ch_ + 32 hex: {candidate:?}");
     }
     // A full ref resolves.
-    run_read(&f, cx, &candidates[0]);
+    run_read(&f, cx, &candidates[0].full_ref);
     assert_eq!(f.probe(cx, "agent.error"), "");
 }
 
 /// D-014 / CCR: one Pi (or OMP) session id in two session folders is
-/// ambiguous; the candidates of the real `AgentService` error become durable
-/// full refs through the lazy key discovery, and each one resolves.
+/// ambiguous; the candidates of the real `AgentService` error are durable
+/// full refs, and each one resolves.
 #[gpui_kit::test]
 fn ambiguous_pi_and_omp_candidates_are_full_refs_end_to_end(cx: &mut TestAppContext) {
     use crate::test_support::synth;
@@ -276,28 +179,27 @@ fn ambiguous_pi_and_omp_candidates_are_full_refs_end_to_end(cx: &mut TestAppCont
         }
     }
     let f = PanelFixture::open(cx, &world, &[], &corpus.retry, AgentTab::Read);
-    for (id, source) in [(pi_id, "pi"), (omp_id, "omp")] {
+    for (id, source) in [(pi_id, SourceKind::Pi), (omp_id, SourceKind::Omp)] {
         run_read(&f, cx, id);
-        let (candidates, detail) = cx.read(|cx| {
+        let error = cx.read(|cx| {
             let results = f.panel.read(cx).results_of(AgentTab::Read);
-            let error = results
+            results
                 .read(cx)
                 .error()
                 .cloned()
-                .expect("an ambiguity error");
-            (error.candidates.clone(), error.text.clone())
+                .expect("an ambiguity error")
         });
-        assert!(detail.contains(&format!(" source={source} ")), "{detail}");
-        assert_eq!(candidates.len(), 2, "{detail}");
-        for candidate in &candidates {
+        assert_eq!(error.candidates.len(), 2, "{}", error.text);
+        for candidate in &error.candidates {
+            assert_eq!(candidate.source, source);
             assert_eq!(
-                candidate.len(),
+                candidate.full_ref.len(),
                 35,
-                "ch_ + 32 hex, not a handle: {candidate}"
+                "ch_ + 32 hex, not a handle: {candidate:?}"
             );
+            run_read(&f, cx, &candidate.full_ref);
+            assert_eq!(f.probe(cx, "agent.error"), "", "{candidate:?}");
         }
-        run_read(&f, cx, &candidates[0]);
-        assert_eq!(f.probe(cx, "agent.error"), "", "{source}");
     }
 }
 

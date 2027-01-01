@@ -32,8 +32,9 @@ expect calls.terminal.last contains "resume 01a00000-0000-7000-8000-000000000002
 expect calls.terminal.last contains "CODEX_HOME"
 expect calls.run.count == 0
 
-# Delete: the confirmation, then one recorded `codex delete --force <id>`.
-key ctrl-x
+# Delete (no key by default): the confirmation, then one recorded
+# `codex delete --force <id>`.
+action history::Delete
 wait-for dialog == delete 10s
 shot codex-delete
 key shift-y

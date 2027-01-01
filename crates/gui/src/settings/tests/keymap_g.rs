@@ -7,7 +7,7 @@
 use claude_history_core::config::{KeyBindings, parse_key_binding};
 use gpui_kit::component::input::{
     DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToPreviousWordStart, MoveEnd, MoveLeft,
-    MoveRight, MoveToNextWord, MoveToPreviousWord,
+    MoveToNextWord, MoveToPreviousWord,
 };
 use gpui_kit::{Action, App, KeyContext, TestAppContext};
 
@@ -177,11 +177,6 @@ fn table() -> Vec<Row> {
         row!("home", VIEWER, ScrollTop),
         row!("shift-g", VIEWER, ScrollBottom),
         row!("end", VIEWER, ScrollBottom),
-        row!("/", VIEWER, StartSearch),
-        row!("n", VIEWER, NextMatch),
-        row!("shift-n", VIEWER, PrevMatch),
-        row!("enter", VIEWER_INPUT, CommitSearch),
-        row!("escape", VIEWER_INPUT, CancelSearch),
         row!("t", VIEWER, CycleToolDisplay),
         row!("shift-t", VIEWER, ToggleThinking),
         row!("i", VIEWER, ToggleTiming),
@@ -246,24 +241,42 @@ fn table() -> Vec<Row> {
         row!("ctrl-u", LIST_INPUT, DeleteToBeginningOfLine),
         row!("ctrl-w", LIST_INPUT, DeleteToPreviousWordStart),
         row!("ctrl-b", LIST_INPUT, MoveLeft),
-        row!("ctrl-f", LIST_INPUT, Fork),
+        row!("alt-r", LIST_INPUT, Fork),
         row!("alt-b", LIST_INPUT, MoveToPreviousWord),
         row!("alt-f", LIST_INPUT, MoveToNextWord),
         row!("ctrl-e", "RenameDialog Input", MoveEnd),
-        row!("ctrl-u", VIEWER_INPUT, FindClearQuery),
     ];
+    // Searching within the conversation works wherever the focus is.
+    let (next, prev) = if MAC {
+        ("cmd-g", "cmd-shift-g")
+    } else {
+        ("f3", "shift-f3")
+    };
+    for place in [
+        WS,
+        SF,
+        LIST,
+        LIST_INPUT,
+        VIEWER,
+        SF_VIEWER,
+        AGENT_INPUT,
+        AGENT_ROWS,
+        DEEP_INPUT,
+        DEEP_RESULTS,
+        "SingleFileWindow AgentPanel Input",
+    ] {
+        rows.push(row!("secondary-f", place, SearchWithinConversation));
+        rows.push(row!(next, place, NextMatch));
+        rows.push(row!(prev, place, PrevMatch));
+    }
     if MAC {
         rows.push(row!("cmd-c", WS, SmartCopy));
         rows.push(row!("cmd-a", VIEWER, SelectAllTranscript));
-        rows.push(row!("cmd-g", VIEWER, NextMatch));
-        rows.push(row!("cmd-shift-g", VIEWER, PrevMatch));
     } else {
         rows.push(row!("ctrl-c", WS, SmartCopy));
         rows.push(row!("ctrl-a", VIEWER, SelectAllTranscript));
         rows.push(row!("ctrl-c", SF, SmartCopy));
         rows.push(row!("ctrl-c", LIST_INPUT, SmartCopy));
-        rows.push(row!("f3", VIEWER, NextMatch));
-        rows.push(row!("shift-f3", VIEWER, PrevMatch));
         rows.push(row!("shift-f10", LIST, OpenRowContextMenu));
         rows.push(row!("menu", LIST, OpenRowContextMenu));
         rows.push(row!("alt-f4", "", CloseActiveWindow));
@@ -341,7 +354,6 @@ fn keys_do_not_fire_in_negated_contexts(cx: &mut TestAppContext) {
         none("pagedown", VIEWER_INPUT, &ScrollPageDown);
         none("q", VIEWER_INPUT, &ViewerBack);
         none("t", VIEWER_INPUT, &CycleToolDisplay);
-        none("/", VIEWER_INPUT, &StartSearch);
         none("?", VIEWER_INPUT, &ShowShortcuts);
         // The list's keys stay away from its toolbar buttons.
         for keys in ["enter", "tab", "escape", "up", "down", "ctrl-p"] {
@@ -404,7 +416,7 @@ fn chords_with_all_kinds(
         user_only: KeyBindings::default().user_only,
         fork: parse_key_binding(fork).unwrap(),
         resume: parse_key_binding(resume).unwrap(),
-        delete: parse_key_binding(delete).unwrap(),
+        delete: parse_key_binding(delete).ok(),
     }
 }
 
@@ -650,26 +662,33 @@ fn live_rebinding_keeps_the_static_rows(cx: &mut TestAppContext) {
     });
 }
 
-/// C-034 / C-029: rebinding Fork frees `ctrl-f` for the cursor in the list
-/// search; Ctrl+T on any action removes the mode toggle and restoring brings
-/// it back.
+/// C-034 / C-029: Fork on Ctrl+F wins over the Within search where user
+/// bindings apply (and is reported), and the search has the key back once
+/// Fork is elsewhere; Ctrl+T on any action removes the mode toggle and
+/// restoring brings it back.
 #[gpui_kit::test]
 fn conditional_rows_follow_live_rebinding(cx: &mut TestAppContext) {
     let world = TestWorld::new();
     let (_handle, _ws) = open_main(cx, &world, &[]);
-    cx.update(|cx| {
-        let got = winner(cx, "ctrl-f", LIST_INPUT);
-        assert!(got.is_some_and(|a| a.partial_eq(&Fork)), "Fork on ctrl-f");
-    });
-    rebind(cx, chords("f2", "ctrl+l", "alt+f", "ctrl+r", "ctrl+x"));
-    cx.update(|cx| {
-        let got = winner(cx, "ctrl-f", LIST_INPUT);
-        assert!(
-            got.as_ref().is_some_and(|a| a.partial_eq(&MoveRight)),
-            "ctrl-f moves the cursor once Fork is elsewhere: {}",
-            name_of(&got)
-        );
-    });
+    if !MAC {
+        rebind(cx, chords("f2", "ctrl+l", "ctrl+f", "ctrl+r", "ctrl+x"));
+        cx.update(|cx| {
+            let got = winner(cx, "ctrl-f", LIST_INPUT);
+            assert!(got.is_some_and(|a| a.partial_eq(&Fork)), "Fork on ctrl-f");
+            let got = winner(cx, "ctrl-f", AGENT_INPUT);
+            assert!(got.is_some_and(|a| a.partial_eq(&SearchWithinConversation)));
+        });
+        rebind(cx, chords("f2", "ctrl+l", "alt+f", "ctrl+r", "ctrl+x"));
+        cx.update(|cx| {
+            let got = winner(cx, "ctrl-f", LIST_INPUT);
+            assert!(
+                got.as_ref()
+                    .is_some_and(|a| a.partial_eq(&SearchWithinConversation)),
+                "ctrl-f searches within the conversation again: {}",
+                name_of(&got)
+            );
+        });
+    }
     rebind(cx, chords("f2", "ctrl+t", "ctrl+f", "ctrl+r", "ctrl+x"));
     cx.update(|cx| {
         let got = winner(cx, "ctrl-t", LIST);
@@ -726,7 +745,7 @@ fn reserved_keys_are_never_bound(cx: &mut TestAppContext) {
     let (_handle, _ws) = open_main(cx, &world, &[]);
     for reserved in ["ctrl+c", "ctrl+v", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+w"] {
         let keys = KeyBindings {
-            delete: parse_key_binding(reserved).unwrap(),
+            delete: parse_key_binding(reserved).ok(),
             ..KeyBindings::default()
         };
         let result = cx.update(|cx| keymap::install_user_bindings(cx, &keys));
@@ -738,9 +757,39 @@ fn reserved_keys_are_never_bound(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     cx.update(|cx| {
-        let got = winner(cx, "ctrl-x", LIST);
-        assert!(got.is_some_and(|a| a.partial_eq(&Delete)));
+        let got = winner(cx, "ctrl-w", LIST_INPUT);
+        assert!(got.is_some_and(|a| a.partial_eq(&DeleteToPreviousWordStart)));
+        assert!(keymap::binding_labels(&Delete, "", cx).is_empty());
     });
+}
+
+/// Delete has no key by default: Ctrl+X does nothing in the list and the
+/// transcript and cuts in the search field. Taking a set key away live
+/// brings that back.
+#[gpui_kit::test]
+fn ctrl_x_reaches_delete_only_when_it_is_set(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let (_handle, _ws) = open_main(cx, &world, &[]);
+    let unbound = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            for declaration in [LIST, VIEWER] {
+                let got = winner(cx, "ctrl-x", declaration);
+                assert_eq!(name_of(&got), "nothing", "{declaration}");
+            }
+            let got = winner(cx, "secondary-x", LIST_INPUT);
+            assert_eq!(name_of(&got), "input::Cut");
+        });
+    };
+    unbound(cx);
+    rebind(cx, chords("f2", "ctrl+l", "alt+r", "ctrl+r", "ctrl+x"));
+    cx.update(|cx| {
+        for declaration in [LIST, LIST_INPUT, VIEWER] {
+            let got = winner(cx, "ctrl-x", declaration);
+            assert_eq!(name_of(&got), Delete.name(), "{declaration}");
+        }
+    });
+    rebind(cx, KeyBindings::default());
+    unbound(cx);
 }
 
 /// C-053: a static key a user binding took over is not listed as live.
@@ -765,4 +814,40 @@ fn shortcuts_dialog_omits_keys_a_user_binding_took_over(cx: &mut TestAppContext)
             "F3 now renames, not shown for next match: {label}"
         );
     });
+}
+
+/// An action on the key of the Within search is reported once, not at every
+/// start.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn a_key_conflict_with_the_within_search_is_reported_once(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    use crate::globals::update_app_state;
+    use crate::workspace::startup::show_key_conflict;
+    let world = TestWorld::new();
+    let (handle, _ws) = open_main(cx, &world, &[]);
+    // The conflict notices shown so far.
+    let report = |cx: &mut TestAppContext| -> Vec<String> {
+        cx.update_window(handle, |_, window, cx| show_key_conflict(window, cx))
+            .unwrap();
+        cx.read(crate::notify::toast_log)
+            .into_iter()
+            .map(|(_, text)| text.to_string())
+            .filter(|text| text.contains("Search within conversation"))
+            .collect()
+    };
+    assert!(report(cx).is_empty(), "the defaults have no conflict");
+    cx.update(|cx| {
+        update_app_state(cx, |state, _| {
+            state.settings.keys.fork = parse_key_binding("ctrl+f").unwrap()
+        })
+    });
+    let notices = report(cx);
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].contains("[keys] fork = \"ctrl+f\""),
+        "{notices:?}"
+    );
+    assert_eq!(report(cx).len(), 1, "said once");
 }

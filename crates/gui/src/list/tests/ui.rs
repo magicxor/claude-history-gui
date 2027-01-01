@@ -61,12 +61,13 @@ fn footer_hints_follow_the_keymap_and_the_focus(cx: &mut TestAppContext) {
             f.list.read(cx).footer_model_for_width(60.0, window, cx)
         })
         .unwrap();
+    // Delete has no key by default, so no chip.
+    assert!(chip(&loading, ChipKind::Delete).is_none());
     for kind in [
         ChipKind::Open,
         ChipKind::Resume,
         ChipKind::Fork,
         ChipKind::Rename,
-        ChipKind::Delete,
     ] {
         let chip = loading
             .chips
@@ -103,12 +104,18 @@ fn footer_hints_follow_the_keymap_and_the_focus(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let keys = KeyBindings {
             resume: parse_key_binding("alt+r").unwrap(),
+            delete: parse_key_binding("alt+d").ok(),
             ..KeyBindings::default()
         };
         keymap::install_user_bindings(cx, &keys).unwrap();
     });
     cx.run_until_parked();
     let model = wide(&f, cx);
+    assert_eq!(
+        chip(&model, ChipKind::Delete),
+        Some(format!("{} delete", kbd("alt-d"))),
+        "a key brings the chip back"
+    );
     assert_eq!(
         chip(&model, ChipKind::Resume),
         Some(format!("{} resume", kbd("alt-r")))
@@ -246,9 +253,9 @@ fn the_row_menu_keeps_its_captured_target(cx: &mut TestAppContext) {
     }
     assert_eq!(model.shortcut("Open"), Some(kbd("enter").as_str()));
     assert_eq!(model.shortcut("Resume"), Some(kbd("ctrl-r").as_str()));
-    assert_eq!(model.shortcut("Fork"), Some(kbd("ctrl-f").as_str()));
+    assert_eq!(model.shortcut("Fork"), Some(kbd("alt-r").as_str()));
     assert_eq!(model.shortcut("Rename…"), Some("F2"));
-    assert_eq!(model.shortcut("Delete…"), Some(kbd("ctrl-x").as_str()));
+    assert_eq!(model.shortcut("Delete…"), None, "no key by default");
     let MenuEntry::Submenu { entries, .. } = model.item("Copy to clipboard").unwrap() else {
         panic!("Copy to clipboard is a submenu");
     };

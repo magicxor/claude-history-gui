@@ -1,6 +1,7 @@
 use crate::case_fold::{drops_following_dot_above, push_folded};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 fn is_cjk_punctuation(c: char) -> bool {
     matches!(
@@ -364,6 +365,210 @@ impl NormalizedForm {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Fork addition: phrases found whatever their letter case
+// ---------------------------------------------------------------------------
+
+/// A phrase to find in texts whatever the letter case, by the full case
+/// folding of keyword search (see `case_fold`), so a phrase and the same
+/// words typed without quotes agree: `straße` finds `STRASSE`, `istanbul`
+/// finds `İstanbul`, `λόγος` finds `ΛΌΓΟΣ`. Unlike [`NormalizedForm`] it
+/// keeps separators apart and folds only where the phrase may start, so a
+/// text is searched without a copy of it. Not in upstream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldedPhrase {
+    folded: String,
+    starts: StartBytes,
+}
+
+/// The last UTF-8 bytes of the chars a match can start with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StartBytes {
+    One(u8),
+    Two(u8, u8),
+    Three(u8, u8, u8),
+    /// `START` and `LETTER` per byte.
+    Many(Box<[u8; 256]>),
+}
+
+const START: u8 = 1;
+const LETTER: u8 = 2;
+
+impl StartBytes {
+    /// For the chars whose folding starts with `first`, a folded char.
+    fn new(first: char) -> Self {
+        let last_byte = |ch: char| {
+            let mut utf8 = [0; 4];
+            *ch.encode_utf8(&mut utf8).as_bytes().last().unwrap_or(&0)
+        };
+        let mut bytes: Vec<u8> = chars_folding_to(first)
+            .iter()
+            .copied()
+            .chain([first])
+            .map(last_byte)
+            .collect();
+        bytes.sort_unstable();
+        bytes.dedup();
+        match bytes[..] {
+            [a] => Self::One(a),
+            [a, b] => Self::Two(a, b),
+            [a, b, c] => Self::Three(a, b, c),
+            _ => {
+                let mut table = Box::new([0; 256]);
+                (b'a'..=b'z')
+                    .chain(b'A'..=b'Z')
+                    .for_each(|byte| table[byte as usize] = LETTER);
+                bytes.iter().for_each(|&byte| table[byte as usize] |= START);
+                Self::Many(table)
+            }
+        }
+    }
+
+    /// The first of the bytes in `text` at or after `from`. May leave out
+    /// letters inside ASCII words, where no word starts.
+    fn find(&self, text: &[u8], from: usize) -> Option<usize> {
+        let rest = &text[from..];
+        let found = match self {
+            Self::One(a) => memchr::memchr(*a, rest),
+            Self::Two(a, b) => memchr::memchr2(*a, *b, rest),
+            Self::Three(a, b, c) => memchr::memchr3(*a, *b, *c, rest),
+            Self::Many(table) => {
+                let mut before = from.checked_sub(1).map_or(0, |at| table[text[at] as usize]);
+                rest.iter().position(|&byte| {
+                    let class = table[byte as usize];
+                    let inside = class & before & LETTER != 0;
+                    before = class;
+                    class & START != 0 && !inside
+                })
+            }
+        };
+        found.map(|at| from + at)
+    }
+}
+
+/// The chars, other than `first` itself, whose folding starts with `first`.
+fn chars_folding_to(first: char) -> &'static [char] {
+    static VARIANTS: std::sync::OnceLock<HashMap<char, Vec<char>>> = std::sync::OnceLock::new();
+    VARIANTS
+        .get_or_init(|| {
+            let mut variants: HashMap<char, Vec<char>> = HashMap::new();
+            let mut folded = String::new();
+            for ch in cased_ranges().flatten() {
+                folded.clear();
+                push_folded(&mut folded, ch);
+                if let Some(first) = folded.chars().next().filter(|&first| first != ch) {
+                    variants.entry(first).or_default().push(ch);
+                }
+            }
+            variants
+        })
+        .get(&first)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Ranges that hold every char folding changes (a test checks all others).
+/// Kept small: the first phrase of the process walks them, on the UI thread.
+fn cased_ranges() -> impl Iterator<Item = std::ops::RangeInclusive<char>> {
+    [
+        '\0'..='\u{2FFF}',
+        '\u{A000}'..='\u{ABFF}',
+        '\u{FB00}'..='\u{FFFF}',
+        '\u{10400}'..='\u{10DFF}',
+        '\u{11800}'..='\u{118FF}',
+        '\u{16E00}'..='\u{16EFF}',
+        '\u{1DF00}'..='\u{1DFFF}',
+        '\u{1E900}'..='\u{1E9FF}',
+    ]
+    .into_iter()
+}
+
+impl FoldedPhrase {
+    /// `phrase` should be in NFC, as the texts are.
+    pub fn new(phrase: &str) -> Self {
+        let mut folded = String::with_capacity(phrase.len());
+        phrase.chars().for_each(|ch| push_folded(&mut folded, ch));
+        let starts = StartBytes::new(folded.chars().next().unwrap_or('\0'));
+        Self { folded, starts }
+    }
+
+    /// Byte ranges of the non-overlapping occurrences in `text` that start at
+    /// a word start; only the first one with `first_only`. A char that folds
+    /// to several belongs to the match as a whole.
+    pub fn match_ranges(&self, text: &str, first_only: bool) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        if self.folded.is_empty() {
+            return ranges;
+        }
+        let bytes = text.as_bytes();
+        let mut scratch = String::new();
+        let mut from = 0;
+        while let Some(found) = self.starts.find(bytes, from) {
+            let next = found + 1;
+            from = next;
+            // Most candidates are letters inside ASCII words.
+            if next >= 2
+                && bytes[next - 1].is_ascii_alphabetic()
+                && bytes[next - 2].is_ascii_alphabetic()
+            {
+                continue;
+            }
+            // The byte can also be inside a char.
+            if !text.is_char_boundary(next) {
+                continue;
+            }
+            let mut start = next - 1;
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            if !is_word_start(text, start) {
+                continue;
+            }
+            if let Some(len) = self.prefix_len(&text[start..], &mut scratch) {
+                ranges.push((start, start + len));
+                if first_only {
+                    break;
+                }
+                from = start + len;
+            }
+        }
+        ranges
+    }
+
+    /// Byte length of the shortest prefix of `text` whose folding starts with
+    /// the phrase's, if any. `scratch` is reused.
+    fn prefix_len(&self, text: &str, scratch: &mut String) -> Option<usize> {
+        let mut matched = 0;
+        for (at, ch) in text.char_indices() {
+            if ch.is_ascii() {
+                if self.folded.as_bytes()[matched] != ch.to_ascii_lowercase() as u8 {
+                    return None;
+                }
+                matched += 1;
+                if matched == self.folded.len() {
+                    return Some(at + 1);
+                }
+                continue;
+            }
+            // Folding drops the dot after an `i` or `j`.
+            if ch == '\u{307}' && self.folded[..matched].ends_with(['i', 'j']) {
+                continue;
+            }
+            scratch.clear();
+            push_folded(scratch, ch);
+            for folded in scratch.chars() {
+                if !self.folded[matched..].starts_with(folded) {
+                    return None;
+                }
+                matched += folded.len_utf8();
+                if matched == self.folded.len() {
+                    return Some(at + ch.len_utf8());
+                }
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +611,92 @@ mod tests {
                     assert!(found.contains(&at), "{first:?} misses {c:?}");
                 }
             }
+        }
+    }
+
+    /// The phrase by folding the whole text: what `FoldedPhrase` must find.
+    fn reference_phrase_ranges(text: &str, phrase: &str) -> Vec<(usize, usize)> {
+        let fold = |text: &str| {
+            let mut out = String::new();
+            text.chars().for_each(|ch| push_folded(&mut out, ch));
+            out
+        };
+        let phrase = fold(phrase);
+        let mut ranges = Vec::new();
+        let mut resume = 0;
+        for (start, _) in text.char_indices() {
+            if start < resume || !is_word_start(text, start) {
+                continue;
+            }
+            let ends = text[start..]
+                .char_indices()
+                .map(|(at, ch)| start + at + ch.len_utf8());
+            let end = ends
+                .take(phrase.chars().count() * 3 + 3)
+                .find(|&end| fold(&text[start..end]).starts_with(&phrase));
+            if let Some(end) = end {
+                ranges.push((start, end));
+                resume = end;
+            }
+        }
+        ranges
+    }
+
+    #[test]
+    fn folded_phrases_match_folding_the_whole_text() {
+        const PIECES: &[&str] = &[
+            "a", "A", "s", "S", "ss", "SS", "ß", "ẞ", "ſ", "ﬆ", "t", "T", "İ", "i", "I", "\u{307}",
+            "j", "ǰ", "K", "k", "é", "É", "п", "П", "в", "В", "ᲀ", "σ", "ς", "Σ", "θ", "ϴ", "ϑ",
+            "ΐ", "_", "-", " ", " ", ".", "测", "测试", "ǅ", "ǆ", "1", "Ꮳ", "ꮳ", "𐐀", "𐐨", "🎉",
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut found = 0;
+        for _ in 0..20_000 {
+            let pieces: String = (0..30).map(|_| PIECES[next(PIECES.len())]).collect();
+            let text = nfc(&pieces).into_owned();
+            // One to four chars of the text in some case, or another piece.
+            let phrase: String = text.chars().skip(next(30)).take(1 + next(4)).collect();
+            let phrase = match next(4) {
+                0 => phrase.to_uppercase(),
+                1 => phrase.to_lowercase(),
+                2 => phrase + PIECES[next(PIECES.len())],
+                _ => phrase,
+            };
+            let phrase = nfc(&phrase).into_owned();
+            if phrase.is_empty() {
+                continue;
+            }
+            let ranges = FoldedPhrase::new(&phrase).match_ranges(&text, false);
+            assert_eq!(
+                ranges,
+                reference_phrase_ranges(&text, &phrase),
+                "{text:?} {phrase:?}"
+            );
+            assert_eq!(
+                FoldedPhrase::new(&phrase).match_ranges(&text, true),
+                ranges[..ranges.len().min(1)]
+            );
+            found += ranges.len();
+        }
+        assert!(found > 3_000, "{found}");
+    }
+
+    #[test]
+    fn a_phrase_can_start_with_any_char_that_folds_to_its_first() {
+        for ch in ('\0'..='\u{10FFFF}').filter(|&ch| ch != '\u{307}') {
+            let mut folded = String::new();
+            push_folded(&mut folded, ch);
+            let first = folded.chars().next().unwrap();
+            assert!(
+                first == ch || chars_folding_to(first).contains(&ch),
+                "{ch:?} folds to {folded:?}"
+            );
         }
     }
 

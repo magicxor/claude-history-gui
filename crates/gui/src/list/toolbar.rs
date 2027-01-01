@@ -22,6 +22,11 @@ use crate::widgets::time_range::{TimeRangeChoice, time_range_button};
 
 use super::ListPane;
 
+/// The modes' tooltips: as in Within and Deep search (`deep_search::tips`),
+/// for whole conversations. The words may be in different messages.
+pub const LEXICAL_TOOLTIP: &str = "All your words, anywhere in the conversation";
+pub const SEMANTIC_TOOLTIP: &str =
+    "Similar meaning anywhere in the conversation, even if the words differ";
 /// The tooltip of the disabled Workspace segment (L-084).
 pub const NO_WORKSPACE_TOOLTIP: &str = "Choose a workspace to filter by project";
 /// The tooltip of the enabled Workspace segment.
@@ -154,6 +159,7 @@ pub fn render_toolbar(list: &ListPane, cx: &mut Context<ListPane>) -> impl IntoE
                                 model.mode == ListSearchMode::Lexical,
                                 cx,
                             )
+                            .tooltip(LEXICAL_TOOLTIP)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(SetModeLexical), cx)
                             }),
@@ -164,6 +170,7 @@ pub fn render_toolbar(list: &ListPane, cx: &mut Context<ListPane>) -> impl IntoE
                                 model.mode == ListSearchMode::Semantic,
                                 cx,
                             )
+                            .tooltip(SEMANTIC_TOOLTIP)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(SetModeSemantic), cx)
                             }),

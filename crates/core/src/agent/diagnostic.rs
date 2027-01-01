@@ -1,5 +1,8 @@
-use crate::agent::protocol::escape_atom;
+use crate::agent::protocol::{MessageLineRange, escape_atom};
+use crate::agent::refs::MessageRange;
+use crate::agent::response::AgentConversationInfo;
 use crate::agent::sanitize::sanitize_agent_text;
+use crate::time_filter::TimeFilterError;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,11 +36,60 @@ impl AgentErrorKind {
     }
 }
 
+/// What was wrong with a request, as data: for a front end that words the
+/// error itself (fork, for a GUI). The offending text is the error's
+/// `reference`. The protocol's own words are `detail`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentErrorCause {
+    /// Neither a `ch_` ref nor a UUID nor a session file name.
+    NotARef,
+    /// `ch_` followed by too few, too many or other than hexadecimal digits.
+    MalformedRef,
+    /// Neither `mN` nor `mN..mM`.
+    NotAMessageRange,
+    /// `m0`.
+    MessageZero,
+    /// `m9..m5`.
+    ReversedMessageRange,
+    /// The conversations a ref matches.
+    AmbiguousRef(Vec<AgentConversationInfo>),
+    /// One of the others, or an unknown ref (`None`), in the focus instead of
+    /// in the refs to read.
+    Focus(Option<Box<AgentErrorCause>>),
+    /// A focus without a ref, reading several conversations.
+    FocusNeedsRef,
+    /// A focus on messages that are not read.
+    FocusNotRead(MessageRange),
+    /// An anchor together with several refs or a message range.
+    AnchorNeedsOneConversation,
+    NotAnAnchor,
+    /// An anchor that several messages with the same content share.
+    AmbiguousAnchor,
+    /// `lines` or `match_query` without exactly one message.
+    SliceNeedsOneMessage,
+    /// Messages after the last one of the conversation.
+    MessagesPastEnd {
+        range: MessageRange,
+        last: usize,
+    },
+    /// Lines after the last one of the message.
+    LinesPastEnd {
+        range: MessageLineRange,
+        message: usize,
+        last: usize,
+    },
+    /// The local scope without a workspace.
+    NoWorkspace,
+    TimeRange(TimeFilterError),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentError {
     pub kind: AgentErrorKind,
     pub reference: Option<String>,
     pub detail: String,
+    /// Not part of the protocol.
+    pub cause: Option<Box<AgentErrorCause>>,
 }
 
 impl AgentError {
@@ -46,7 +98,13 @@ impl AgentError {
             kind,
             reference: reference.map(str::to_string),
             detail: detail.into(),
+            cause: None,
         }
+    }
+
+    pub fn because(mut self, cause: AgentErrorCause) -> Self {
+        self.cause = Some(Box::new(cause));
+        self
     }
 
     pub fn invalid_ref(reference: &str, detail: impl Into<String>) -> Self {

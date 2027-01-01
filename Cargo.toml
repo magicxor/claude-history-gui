@@ -43,14 +43,19 @@ fastembed = { version = "=7.8.2", default-features = false, features = ["hf-hub-
 # release-dynamic-ort adds load-dynamic.
 ort = { version = "=2.0.0-rc.15", default-features = false }
 # Used directly (same version and features fastembed's hf-hub-rustls-tls
-# resolves, so it adds no crates) to fetch the model into the HistoryEnv
-# model dir without fastembed's HF_HOME / HF_ENDPOINT / real-home token reads.
+# resolves, so it adds no crates) for its cache layout in the HistoryEnv model
+# dir, without fastembed's HF_HOME / HF_ENDPOINT / real-home token reads. Core
+# downloads the files itself (semantic::fastembed::download): hf-hub's client
+# has no read timeout.
 # Not 1.x while fastembed requires 0.5: hf-hub 1.0 is another client (async
 # only, on reqwest, tokio and hf-xet) and would be a second hf-hub in the tree.
 hf-hub = { version = "=0.5.0", default-features = false, features = ["ureq", "rustls-tls"] }
-# Update check (HTTPS with rustls). Already in the tree through fastembed's
-# hf-hub, so it adds no crates.
+# Update check and model download (HTTPS with rustls). Already in the tree
+# through fastembed's hf-hub, so it adds no crates (and brings its SOCKS proxy
+# support).
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+# The check of the downloaded model. Already in gpui-kit's tree.
+sha2 = { version = "0.11", default-features = false }
 # Store generation manifests (Pod records read in place from a memory map),
 # as upstream. Both are already in gpui-kit's tree (bytemuck 1.25.2 with
 # bytemuck_derive 1.12.1, memmap2 0.9.12), so they add no crates.

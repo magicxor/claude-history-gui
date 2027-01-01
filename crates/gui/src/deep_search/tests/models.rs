@@ -7,17 +7,18 @@ use claude_history_core::agent::args::{
     AgentOutlineArgs, AgentReadArgs, AgentSearchArgs, AgentWithinArgs,
 };
 use claude_history_core::agent::diagnostic::{AgentWarning, AgentWarningKind};
+use claude_history_core::agent::retrieval::AgentHitSource;
 use claude_history_core::agent::{AgentNotice, AgentRequest, AgentResponse, AgentResult, execute};
 use claude_history_core::config::ConfigFile;
 use claude_history_core::semantic::index::SemanticIndexProgress;
 
 use crate::deep_search::agent_text::stderr_part;
 use crate::deep_search::results::{
-    ErrorModel, HitModel, OutlineModel, OutlineRow, ReadModel, SearchModel, SearchRow,
-    ambiguous_candidates, format_chars, progress_text, range_label, uncached_banner,
+    BEYOND_INDEX_TEXT, ErrorModel, HitModel, OutlineModel, OutlineRow, ReadModel, SearchModel,
+    SearchRow, UncachedBanner, format_chars, progress_text, range_label, uncached_banner,
     warnings_summary,
 };
-use crate::model::{ContentVisibilityHint, RevealKind};
+use crate::model::{ContentVisibilityHint, HitOrigin, RevealKind};
 use crate::test_support::TestWorld;
 use crate::test_support::fixtures_agent::{agent_corpus, duplicate_uuid_sessions};
 
@@ -159,12 +160,8 @@ fn within_and_read_models() {
     assert!(within.is_success(), "{}", within.stderr);
     let within_model = search_model(&within);
     assert!(within_model.within && within_model.rows.is_empty());
-    let line = within_model.target_line.expect("a target line");
-    assert!(
-        line.starts_with("conversation project=")
-            && line.contains(" uuid=")
-            && line.contains(" ref=")
-    );
+    // The agent text names the conversation; the panel does in "For:".
+    assert!(within.stdout.contains("conversation project="));
 
     // Two refs of two conversations: two groups; ranges give the cards.
     let retry_ref = ref_of(&world, &corpus.retry);
@@ -267,6 +264,7 @@ fn the_read_command_follows_the_hit() {
         project: "proj".into(),
         anchors: vec!["ma_1f".into(), "ma_2a".into()],
         source: "lexical",
+        evidence: AgentHitSource::Dialogue,
         score: 0.5,
         breakdown: None,
         focus: (12, 12),
@@ -350,7 +348,9 @@ fn a_hit_reveals_its_focus_ordinal_in_its_conversation() {
             SearchRow::Group(_) => None,
         })
         .expect("a hit");
-    let spec = hit.reveal(&model.query).expect("its conversation is known");
+    let spec = hit
+        .reveal(&model.query, HitOrigin::DeepSearch)
+        .expect("its conversation is known");
     // The hit travels with the reveal: the query, the row's snippet as the
     // evidence that picks the line (§9.8a).
     let carried = spec.hit.clone().expect("a non-blank query carries its hit");
@@ -360,7 +360,12 @@ fn a_hit_reveals_its_focus_ordinal_in_its_conversation() {
         carried.last_ordinal, hit.focus.1,
         "the anchor stays in the focus"
     );
-    assert!(hit.reveal("  ").unwrap().hit.is_none());
+    assert!(
+        hit.reveal("  ", HitOrigin::DeepSearch)
+            .unwrap()
+            .hit
+            .is_none()
+    );
     let (target, reveal) = spec.request();
     assert_eq!(target.path, corpus.retry);
     assert_eq!(
@@ -420,21 +425,55 @@ fn a_malformed_transcript_is_one_warning() {
 /// D-006: the banner text, the progress line and the stderr part.
 #[test]
 fn notices_become_banners_and_status() {
-    let uncached = AgentNotice::UncachedPassages {
+    let uncached = |beyond_index| AgentNotice::UncachedPassages {
         count: 120,
+        beyond_index,
         bounded_top_up: false,
     };
+    let banner = |beyond_index, background| {
+        uncached_banner(&[uncached(beyond_index)], background).expect("a banner")
+    };
+    let shown = |text: &str, can_generate| UncachedBanner {
+        text: text.to_string(),
+        can_generate,
+    };
     assert_eq!(
-        uncached_banner(std::slice::from_ref(&uncached)).as_deref(),
-        Some("120 passage(s) are not cached. Generate the semantic cache to include them.")
+        banner(0, false),
+        shown(
+            "120 passage(s) are not cached. Generate the semantic cache to include them.",
+            true
+        )
     );
-    assert!(
-        uncached_banner(&[AgentNotice::UncachedPassages {
-            count: 3,
-            bounded_top_up: true
-        }])
-        .unwrap()
-        .contains("remain uncached")
+    assert_eq!(
+        banner(0, true),
+        shown(
+            "120 passage(s) are not indexed yet; they are being indexed in the background.",
+            true
+        )
+    );
+    // What the index leaves out is never announced as being indexed.
+    assert_eq!(
+        banner(100, true),
+        shown(
+            "20 passage(s) are not indexed yet; they are being indexed in the background. \
+             The oldest conversations are not searched by meaning: the semantic index is full.",
+            true
+        )
+    );
+    for background in [false, true] {
+        assert_eq!(banner(120, background), shown(BEYOND_INDEX_TEXT, false));
+    }
+    // The CLI's bounded `within` only: the panel never asks for another run.
+    assert_eq!(
+        uncached_banner(
+            &[AgentNotice::UncachedPassages {
+                count: 3,
+                beyond_index: 0,
+                bounded_top_up: true
+            }],
+            false
+        ),
+        None
     );
     assert_eq!(
         progress_text(&AgentNotice::SemanticProgress(
@@ -446,19 +485,22 @@ fn notices_become_banners_and_status() {
         .as_deref(),
         Some("Embedding 3/10")
     );
-    assert!(progress_text(&uncached).is_none());
-    assert!(uncached_banner(&[]).is_none());
+    assert!(progress_text(&uncached(0)).is_none());
+    assert!(uncached_banner(&[], false).is_none());
 }
 
 /// D-014: typed errors, the cancelled response and the stderr part.
 #[test]
-fn errors_show_kind_and_detail() {
+fn errors_have_a_text() {
     let world = TestWorld::new();
     agent_corpus(&world);
     let response = run(&world, AgentRequest::Read(AgentReadArgs::new(["ch_zz"])));
     assert!(!response.is_success());
     let error = ErrorModel::from_response(&response).expect("an error");
-    assert!(error.text.starts_with("invalid-ref: "), "{}", error.text);
+    assert_eq!(
+        error.text,
+        "Refs: 'ch_zz' is not a complete ref: copy it again"
+    );
     assert!(error.candidates.is_empty());
     assert_eq!(stderr_part(&response), "", "no notices before the envelope");
 
@@ -477,24 +519,23 @@ fn errors_show_kind_and_detail() {
     assert!(ErrorModel::from_response(&search(&world, "alpha")).is_none());
 }
 
-/// D-014: ambiguous candidates are the handles of the error detail.
+/// D-014: the candidates of a UUID in two projects.
 #[test]
-fn ambiguous_candidates_are_parsed() {
-    let detail = "ambiguous conversation ref; retry with one of these ch_ handles; candidates: ch_aaaaaaaaaaaa project=pr_1 source=claude directory=a file=x.jsonl\n  ch_bbbbbbbbbbbb project=pr_2 source=claude directory=b file=x.jsonl";
-    assert_eq!(
-        ambiguous_candidates(detail),
-        vec!["ch_aaaaaaaaaaaa", "ch_bbbbbbbbbbbb"]
-    );
-    assert!(ambiguous_candidates("no candidates here").is_empty());
-
-    // Real core output: a UUID in two projects.
+fn an_ambiguous_ref_has_candidates() {
     let world = TestWorld::new();
-    let (first, _second) = duplicate_uuid_sessions(&world, 77);
+    let (first, second) = duplicate_uuid_sessions(&world, 77);
     let uuid = first.file_stem().unwrap().to_string_lossy().to_string();
-    let response = run(&world, AgentRequest::Read(AgentReadArgs::new([uuid])));
-    let error = ErrorModel::from_response(&response).expect("an error");
-    assert_eq!(error.candidates.len(), 2, "{}", error.text);
-    assert!(error.text.starts_with("ambiguous-ref: "));
+    let request = AgentRequest::Read(AgentReadArgs::new([uuid.as_str()]));
+    let error = ErrorModel::from_response(&run(&world, request)).expect("an error");
+    assert_eq!(
+        error.text,
+        format!("'{uuid}' matches 2 conversations. Choose one:")
+    );
+    let mut paths: Vec<_> = error.candidates.iter().map(|c| c.path.clone()).collect();
+    paths.sort();
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(paths, expected);
 }
 
 #[test]

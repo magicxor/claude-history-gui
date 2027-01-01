@@ -1,4 +1,4 @@
-use crate::agent::diagnostic::{AgentError, AgentErrorKind};
+use crate::agent::diagnostic::{AgentError, AgentErrorCause, AgentErrorKind};
 use crate::agent::refs::ResolvedConversation;
 use crate::agent::sanitize::sanitize_agent_text;
 use crate::agent::visibility::ContentVisibility;
@@ -273,6 +273,7 @@ impl AgentTranscript {
                 Some(anchor),
                 format!("message anchor {anchor} matches {} messages", matches.len()),
             )
+            .because(AgentErrorCause::AmbiguousAnchor)
             .into()),
         }
     }
@@ -339,6 +340,7 @@ fn validate_anchor(anchor: &str) -> Result<()> {
             anchor,
             "message anchor must use ma_ followed by 16 hexadecimal characters",
         )
+        .because(AgentErrorCause::NotAnAnchor)
         .into())
     }
 }

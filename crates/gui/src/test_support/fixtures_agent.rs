@@ -240,6 +240,18 @@ pub fn workspace_needle_corpus(world: &TestWorld) -> (PathBuf, PathBuf) {
     (proj, api)
 }
 
+/// A conversation whose `_` word and Cyrillic phrase are written in one
+/// letter case, to be found by queries in another.
+pub fn letter_case_session(world: &TestWorld) -> PathBuf {
+    SessionBuilder::new(60, project_cwd("proj"))
+        .summary("Limits")
+        .user("Where is the max_tokens limit set?")
+        .assistant("In the settings file.")
+        .user("вот ПРОВЕРКА поиска в тексте")
+        .assistant("Готово.")
+        .write(world)
+}
+
 // ---------------------------------------------------------------------------
 // Fake embedders
 // ---------------------------------------------------------------------------

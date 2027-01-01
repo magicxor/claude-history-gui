@@ -26,7 +26,7 @@
 use super::index::{CorpusIndex, ScopeSettings, remove_positions_in_place, without_positions};
 use super::{Browser, ListSearchMode, Readiness, UuidLookup};
 use crate::history::Conversation;
-use crate::search::query::ParsedQuery;
+use crate::search::query::is_effectively_empty;
 use crate::search::{self, SearchableConversation};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -765,7 +765,7 @@ impl Browser {
             && self.readiness.lexical
         {
             let query = self.query.trim().to_string();
-            if !ParsedQuery::parse(&query).is_effectively_empty() && !search::is_uuid(&query) {
+            if !is_effectively_empty(&query) && !search::is_uuid(&query) {
                 self.dispatch_lexical_search(query);
             }
         }

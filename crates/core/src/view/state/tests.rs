@@ -874,9 +874,10 @@ fn document_search_follows_keyword_rules_and_maps_back_to_original_bytes() {
     // Any word matches; words on one line joined by separators are one match.
     assert_eq!(found("fired plan"), ["fired plan"]);
     assert_eq!(found("straße zzz"), ["Straße"]);
-    // Quoted and `_` literals match exactly (smart case).
+    // Quoted and `_` literals keep their separators and ignore case as words do.
     assert_eq!(found("\"Straße\""), ["Straße"]);
-    assert!(found("\"STRASSE\"").is_empty());
+    assert_eq!(found("\"STRASSE\""), ["Straße"]);
+    assert_eq!(found("FIRED_PLAN"), Vec::<String>::new());
 
     let index = text_index("Приветствие ABC");
     let text = index.text(0, 0, None).unwrap();

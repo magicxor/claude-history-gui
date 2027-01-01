@@ -1,4 +1,4 @@
-use crate::agent::diagnostic::{AgentError, AgentErrorKind};
+use crate::agent::diagnostic::{AgentError, AgentErrorCause, AgentErrorKind};
 use crate::error::{AppError, Result};
 use crate::history::Conversation;
 use crate::history::model::SourceKind;
@@ -369,6 +369,7 @@ pub fn validate_resolved_focus_in_ranges(
                 "focus",
                 "bare focus is ambiguous for multiple conversations; use ch_...:mN",
             )
+            .because(AgentErrorCause::FocusNeedsRef)
             .into());
         }
         first_ref
@@ -395,6 +396,7 @@ pub fn validate_resolved_focus_in_ranges(
                 focus.range.start, focus.range.end
             ),
         )
+        .because(AgentErrorCause::FocusNotRead(focus.range))
         .into())
     }
 }
@@ -551,30 +553,12 @@ fn finish_resolution(
                 Some(reference),
                 format!("ambiguous conversation ref; retry with one of these ch_ handles; candidates: {candidates}"),
             )
+            .because(AgentErrorCause::AmbiguousRef(
+                matches.iter().map(Into::into).collect(),
+            ))
             .into())
         }
     }
-}
-
-/// The durable full ref (`ch_` + 32 hex) of the candidate an ambiguous-ref
-/// error lists (`<handle> project=<id> source=<label> directory=<dir>
-/// file=<name>`): the key of `keys` (from
-/// [`crate::agent::service::discover_agent_keys`]) with that source,
-/// directory and file name. Every candidate needs the discovered key,
-/// because refs digest the source instance root and the adapter's native id.
-pub fn full_ref_for_candidate(
-    keys: &[AgentConversationKey],
-    source_label: &str,
-    directory: &str,
-    file: &str,
-) -> Option<String> {
-    keys.iter()
-        .find(|key| {
-            key.source.label() == source_label
-                && key.project_dir_name == directory
-                && key.session_filename == file
-        })
-        .map(|key| key.conversation_ref().full_ref())
 }
 
 /// The agent key of the transcript at `path` (K8): among every Claude, Pi,
@@ -688,6 +672,7 @@ fn validate_conversation_ref(reference: &str) -> Result<ConversationRefInput> {
                     "conversation ref is too short; use at least {MIN_PREFIX_HEX_LEN} hex characters"
                 ),
             )
+            .because(AgentErrorCause::MalformedRef)
             .into());
         }
         if hex.len() > DIGEST_HEX_LEN {
@@ -697,6 +682,7 @@ fn validate_conversation_ref(reference: &str) -> Result<ConversationRefInput> {
                     "conversation ref is too long; use at most {DIGEST_HEX_LEN} hex characters"
                 ),
             )
+            .because(AgentErrorCause::MalformedRef)
             .into());
         }
         if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -704,6 +690,7 @@ fn validate_conversation_ref(reference: &str) -> Result<ConversationRefInput> {
                 reference,
                 "conversation ref must contain hexadecimal digits",
             )
+            .because(AgentErrorCause::MalformedRef)
             .into());
         }
         return Ok(ConversationRefInput::Digest(hex.to_ascii_lowercase()));
@@ -721,7 +708,9 @@ fn validate_conversation_ref(reference: &str) -> Result<ConversationRefInput> {
     {
         return Ok(ConversationRefInput::Filename(stem.to_owned()));
     }
-    Err(AgentError::invalid_ref(reference, "use a full UUID, UUID-based session basename/filename (not a path), or ref=ch_... from agent output").into())
+    Err(AgentError::invalid_ref(reference, "use a full UUID, UUID-based session basename/filename (not a path), or ref=ch_... from agent output")
+        .because(AgentErrorCause::NotARef)
+        .into())
 }
 
 /// `root`, canonical where it resolves, so a ref does not depend on how the
@@ -755,7 +744,9 @@ fn is_uuid(value: &str) -> bool {
 fn parse_message_range(input: &str) -> Result<MessageRange> {
     if input.contains("...") {
         return Err(
-            AgentError::invalid_ref(input, "invalid message range; use mN or mN..mM").into(),
+            AgentError::invalid_ref(input, "invalid message range; use mN or mN..mM")
+                .because(AgentErrorCause::NotAMessageRange)
+                .into(),
         );
     }
     if let Some((start, end)) = input.split_once("..") {
@@ -764,13 +755,16 @@ fn parse_message_range(input: &str) -> Result<MessageRange> {
                 input,
                 "open-ended message ranges are not supported",
             )
+            .because(AgentErrorCause::NotAMessageRange)
             .into());
         }
         let start = parse_message_number(start)?;
         let end = parse_message_number(end)?;
         if start > end {
             return Err(
-                AgentError::invalid_ref(input, "message range start must be before end").into(),
+                AgentError::invalid_ref(input, "message range start must be before end")
+                    .because(AgentErrorCause::ReversedMessageRange)
+                    .into(),
             );
         }
         Ok(MessageRange { start, end })
@@ -780,17 +774,19 @@ fn parse_message_range(input: &str) -> Result<MessageRange> {
 }
 
 fn parse_message_number(input: &str) -> Result<usize> {
-    let Some(number) = input.strip_prefix('m') else {
-        return Err(AgentError::invalid_ref(input, "invalid message ref; expected mN").into());
+    let invalid = || {
+        AgentError::invalid_ref(input, "invalid message ref; expected mN")
+            .because(AgentErrorCause::NotAMessageRange)
     };
+    let number = input.strip_prefix('m').ok_or_else(invalid)?;
     if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
-        return Err(AgentError::invalid_ref(input, "invalid message ref; expected mN").into());
+        return Err(invalid().into());
     }
-    let parsed = number
-        .parse::<usize>()
-        .map_err(|_| AgentError::invalid_ref(input, "invalid message ref; expected mN"))?;
+    let parsed = number.parse::<usize>().map_err(|_| invalid())?;
     if parsed == 0 {
-        return Err(AgentError::invalid_ref(input, "message refs are 1-based").into());
+        return Err(AgentError::invalid_ref(input, "message refs are 1-based")
+            .because(AgentErrorCause::MessageZero)
+            .into());
     }
     Ok(parsed)
 }
@@ -895,15 +891,6 @@ mod tests {
         assert_eq!(a.project_dir_name, b.project_dir_name);
         assert_ne!(a.conversation_ref(), b.conversation_ref());
         for key in [a, b] {
-            assert_eq!(
-                full_ref_for_candidate(
-                    &keys,
-                    "copilot",
-                    &key.project_dir_name,
-                    &key.session_filename
-                ),
-                Some(key.conversation_ref().full_ref())
-            );
             for reference in [key.session_id.clone(), key.session_filename.clone()] {
                 let resolved = resolve_conversation_ref(&keys, &reference).unwrap();
                 assert_eq!(resolved.key.path, key.path, "{reference}");
@@ -1352,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn candidate_lines_map_back_to_full_refs_for_every_source() {
+    fn an_ambiguous_ref_names_the_full_refs_of_its_candidates() {
         let uuid = "01a082ad-c8d8-7149-8d3e-dd8f74bb7ed4";
         let mut pi = key("/work/a", &format!("2026-01-01T00-00-00-000Z_{uuid}.jsonl"));
         pi.source = SourceKind::Pi;
@@ -1361,53 +1348,25 @@ mod tests {
         pi_b.project_dir_name = "/work/b".to_owned();
         // Refs digest the native id: the copy lives in its own session directory.
         pi_b.native_id = format!("--work-b--/{}", pi_b.session_filename);
-        let claude = key("-work-a", "12345678-1234-4234-9234-123456789abc.jsonl");
-        let keys = vec![pi.clone(), pi_b.clone(), claude.clone()];
-
-        // Ambiguity of one Pi session id: every candidate line is mappable.
-        let error = resolve_conversation_ref(&keys, uuid)
-            .unwrap_err()
-            .to_string();
-        for key in [&pi, &pi_b] {
-            assert!(error.contains(&format!(
-                "directory={} file={}",
-                key.project_dir_name, key.session_filename
-            )));
-            let full = full_ref_for_candidate(
-                &keys,
-                key.source.label(),
-                &key.project_dir_name,
-                &key.session_filename,
-            )
-            .unwrap();
-            assert_eq!(full, key.conversation_ref().full_ref());
-            assert_eq!(full.len(), 35);
-            assert_eq!(resolve_conversation_ref(&keys, &full).unwrap().key, *key);
-        }
-        assert_eq!(
-            full_ref_for_candidate(
-                &keys,
-                "claude",
-                &claude.project_dir_name,
-                &claude.session_filename
-            ),
-            Some(claude.conversation_ref().full_ref())
-        );
-        assert_eq!(
-            full_ref_for_candidate(&keys, "omp", "/work/a", &pi.session_filename),
-            None
-        );
-        // An OMP session maps to its own full ref, also when ambiguous.
-        let mut omp = key("/work/a", &format!("2026-01-01T00-00-00-000Z_{uuid}.jsonl"));
+        let mut omp = pi.clone();
         omp.source = SourceKind::Omp;
-        omp.session_id = uuid.to_owned();
-        let keys = vec![pi.clone(), omp.clone()];
-        let full = full_ref_for_candidate(&keys, "omp", "/work/a", &omp.session_filename).unwrap();
-        assert_eq!(full, omp.conversation_ref().full_ref());
-        assert_ne!(
-            Some(full),
-            full_ref_for_candidate(&keys, "pi", "/work/a", &pi.session_filename)
-        );
+        let other = key("-work-a", "12345678-1234-4234-9234-123456789abc.jsonl");
+        let keys = vec![pi.clone(), pi_b.clone(), omp.clone(), other];
+
+        let AppError::Agent(error) = resolve_conversation_ref(&keys, uuid).unwrap_err() else {
+            panic!("an agent error");
+        };
+        let Some(AgentErrorCause::AmbiguousRef(candidates)) = error.cause.as_deref() else {
+            panic!("candidates: {:?}", error.cause);
+        };
+        assert_eq!(candidates.len(), 3);
+        for (candidate, key) in candidates.iter().zip([&pi, &pi_b, &omp]) {
+            assert_eq!(candidate.full_ref, key.conversation_ref().full_ref());
+            assert_eq!(candidate.full_ref.len(), 35);
+            assert_eq!(candidate.source, key.source);
+            let resolved = resolve_conversation_ref(&keys, &candidate.full_ref).unwrap();
+            assert_eq!(resolved.key, *key);
+        }
     }
 
     #[test]

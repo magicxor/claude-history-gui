@@ -57,7 +57,7 @@ pub fn placeholder(field: Field, config: &LayeredConfig) -> SharedString {
         Field::DefaultWorkspace => "none".into(),
         Field::Key(action) => {
             let effective = draft::effective_keys(&config.cli, &Default::default());
-            keymap::chord_of(&effective, action).config_string().into()
+            keymap::key_text(keymap::chord_of(&effective, action)).into()
         }
         Field::AgentOutputChars | Field::AgentTop | Field::AgentWithinTop | Field::AgentHits => {
             let cli = draft::cli_value(field, &config.cli);
@@ -582,6 +582,7 @@ impl SettingsDialog {
             &mode,
             cx,
         );
+        let indexing = self.switch(Field::BackgroundIndexing, cx);
         let exclude = self.list_input(Field::ExcludeProjects, 6.0);
         let exclude_paths = self.list_input(Field::ExcludePaths, 4.0);
         let rows = vec![
@@ -590,6 +591,17 @@ impl SettingsDialog {
                 modes,
                 Some(self.note(
                     "The list maps exact and hybrid to Lexical; Deep search uses all four.",
+                    cx,
+                )),
+                cx,
+            ),
+            self.row(
+                Field::BackgroundIndexing,
+                indexing,
+                Some(self.note(
+                    "Prepares new conversations for semantic search while the app is open, and \
+                     downloads the search model (about 90 MB) when it is missing. Off: both \
+                     happen when you first search in Semantic or Hybrid mode.",
                     cx,
                 )),
                 cx,
@@ -629,7 +641,9 @@ impl SettingsDialog {
             .map(|action| {
                 let field = Field::Key(action);
                 let control = self.text_input(field);
-                self.row(field, control, None, cx)
+                let note = (action == KeyAction::Delete)
+                    .then(|| self.note("none = no key, whatever config.toml sets.", cx));
+                self.row(field, control, note, cx)
             })
             .collect();
         let warnings = self.key_warnings();

@@ -11,11 +11,13 @@
 //! reveals the message in *that* conversation.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use claude_history_core::agent::diagnostic::{AgentErrorKind, AgentWarning};
-use claude_history_core::agent::protocol::{OutlineItem, ReadMessage};
+use claude_history_core::agent::diagnostic::{AgentErrorCause, AgentErrorKind, AgentWarning};
+use claude_history_core::agent::protocol::{OutlineItem, ReadMessage, ReadSlice};
 use claude_history_core::agent::retrieval::AgentHitSource;
 use claude_history_core::agent::search::{AgentHitKind, AgentOutputHit, AgentProtocolKind};
 use claude_history_core::agent::transcript::AgentMessageRole;
@@ -23,21 +25,22 @@ use claude_history_core::agent::{
     AgentConversationInfo, AgentNotice, AgentOutlineResult, AgentReadResult, AgentResponse,
     AgentResult, AgentSearchResult,
 };
-use claude_history_core::browser::ListHit;
+use claude_history_core::browser::{ListHit, ListSortOrder};
 use claude_history_core::search::mode::SearchMode;
-use claude_history_core::search::query::ParsedQuery;
+use claude_history_core::search::query::is_quoted_only;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, list, px,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, list, px,
 };
 
 use crate::actions::{
@@ -45,13 +48,16 @@ use crate::actions::{
     DeepSelectPrev, GenerateSemanticCache, ToggleAgentText,
 };
 use crate::deep_search::agent_text::{AgentTextView, toggle_bar};
+use crate::deep_search::errors;
 use crate::model::{
-    AgentTab, ContentVisibilityHint, ConversationTarget, RevealHit, RevealKind, RevealRequest,
+    AgentTab, ContentVisibilityHint, ConversationTarget, HitOrigin, RevealHit, RevealKind,
+    RevealRequest,
 };
 use crate::notify;
 use crate::qa_ext::QaExt as _;
 use crate::services::services;
 use crate::theme_tokens;
+use crate::viewer::search::{Found, FoundMessage, TextSource};
 
 // ---------------------------------------------------------------------------
 // Models
@@ -157,6 +163,16 @@ impl RevealSpec {
     }
 }
 
+/// What makes two hits the same one, by core's rule (`same_evidence_identity`
+/// in `agent::search`): the text, the tool calls and the thinking of the same
+/// messages are hits of their own. Unique in a result set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitId {
+    conversation_ref: String,
+    focus: (usize, usize),
+    evidence: AgentHitSource,
+}
+
 /// One evidence hit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitModel {
@@ -168,7 +184,10 @@ pub struct HitModel {
     /// The project as the list shows it.
     pub project: String,
     pub anchors: Vec<String>,
+    /// The protocol's source atom. How a dialogue hit was found is part of it
+    /// and can change while a search goes on: `evidence` cannot.
     pub source: &'static str,
+    pub evidence: AgentHitSource,
     pub score: f64,
     /// `(semantic, lexical)` of a semantic or hybrid hit.
     pub breakdown: Option<(f32, f32)>,
@@ -196,6 +215,7 @@ impl HitModel {
             project: project_label(info, &hit.project_id, lookup),
             anchors: hit.anchors.clone(),
             source: source_atom(hit),
+            evidence: hit.evidence_source,
             score: hit.score,
             breakdown: hit
                 .semantic_score_breakdown
@@ -210,6 +230,14 @@ impl HitModel {
                 subagents: hit.render_options.subagents,
             },
             info: info.cloned(),
+        }
+    }
+
+    pub fn id(&self) -> HitId {
+        HitId {
+            conversation_ref: self.conversation_ref.clone(),
+            focus: self.focus,
+            evidence: self.evidence,
         }
     }
 
@@ -234,32 +262,42 @@ impl HitModel {
         }
     }
 
-    /// The row's tooltip: the full ref handle and the score.
-    pub fn tooltip(&self) -> String {
-        format!("{}\nscore {}", self.full_ref, self.score_text())
+    /// The row's tooltip: the full ref handle and the score. `within`: a hit
+    /// of a search in one conversation, which the panel names once above the
+    /// rows; it leaves out what is the same for every row.
+    pub fn tooltip(&self, within: bool) -> String {
+        let score = format!("score {}", self.score_text());
+        match within {
+            true => score,
+            false => format!("{}\n{score}", self.full_ref),
+        }
     }
 
-    /// The row's accessible name.
-    pub fn accessibility_label(&self) -> String {
-        format!(
-            "{} \u{b7} {} \u{b7} {} {} \u{b7} score {}",
-            self.title,
-            self.project,
+    /// The row's accessible name (`within` as for [`Self::tooltip`]).
+    pub fn accessibility_label(&self, within: bool) -> String {
+        let hit = format!(
+            "{} {} \u{b7} score {}",
             self.source,
             self.focus_label(),
             self.score_text()
-        )
+        );
+        match within {
+            true => hit,
+            false => format!("{} \u{b7} {} \u{b7} {hit}", self.title, self.project),
+        }
     }
 
     /// The reveal of the hit's message, showing the hit of `query` in it
-    /// (the row's snippet picks the line, §9.8a).
-    pub fn reveal(&self, query: &str) -> Option<RevealSpec> {
+    /// (the row's snippet picks the line, §9.8a); `origin`: the search the
+    /// row belongs to.
+    pub fn reveal(&self, query: &str, origin: HitOrigin) -> Option<RevealSpec> {
         let hit = (!query.trim().is_empty()).then(|| RevealHit {
             hit: ListHit {
                 query: query.to_string(),
                 evidence: (!self.preview.trim().is_empty()).then(|| self.preview.clone()),
             },
             last_ordinal: self.focus.1,
+            origin,
         });
         Some(RevealSpec {
             info: self.info.clone()?,
@@ -273,22 +311,7 @@ impl HitModel {
     /// D-012: `claude-history agent read <ref>:mC..mD --focus mA..mB
     /// [--tools] [--tool-results] [--thinking] [--subagents]`.
     pub fn read_command(&self) -> String {
-        let mut command = format!(
-            "claude-history agent read {}:m{}..m{} --focus m{}..m{}",
-            self.full_ref, self.read.0, self.read.1, self.focus.0, self.focus.1
-        );
-        for (on, flag) in [
-            (self.hint.tools, "--tools"),
-            (self.hint.tool_results, "--tool-results"),
-            (self.hint.thinking, "--thinking"),
-            (self.hint.subagents, "--subagents"),
-        ] {
-            if on {
-                command.push(' ');
-                command.push_str(flag);
-            }
-        }
-        command
+        read_command(&self.full_ref, self.read, self.focus, self.hint)
     }
 
     /// The lines of the agent text that belong to this hit: its `hit`
@@ -296,13 +319,17 @@ impl HitModel {
     /// cut it from the text.
     pub fn agent_records(&self, text: &str) -> Option<String> {
         let ref_atom = format!(" ref={} ", self.conversation_ref);
-        let anchors_atom = format!(" anchors={} ", self.anchors.join(","));
+        let evidence_atoms = format!(
+            " anchors={} source={} ",
+            self.anchors.join(","),
+            self.source
+        );
         let focus_atom = format!(" focus=m{}..m{} ", self.focus.0, self.focus.1);
         let lines: Vec<&str> = text.lines().collect();
         let at = lines.iter().position(|line| {
             line.starts_with("hit ")
                 && line.contains(&ref_atom)
-                && line.contains(&anchors_atom)
+                && line.contains(&evidence_atoms)
                 && line.contains(&focus_atom)
         })?;
         let mut records = format!("{}\n", lines[at]);
@@ -314,6 +341,31 @@ impl HitModel {
         }
         Some(records)
     }
+}
+
+/// `claude-history agent read <ref>:mC..mD --focus mA..mB [--tools] …`.
+fn read_command(
+    full_ref: &str,
+    read: (usize, usize),
+    focus: (usize, usize),
+    hint: ContentVisibilityHint,
+) -> String {
+    let mut command = format!(
+        "claude-history agent read {full_ref}:m{}..m{} --focus m{}..m{}",
+        read.0, read.1, focus.0, focus.1
+    );
+    for (on, flag) in [
+        (hint.tools, "--tools"),
+        (hint.tool_results, "--tool-results"),
+        (hint.thinking, "--thinking"),
+        (hint.subagents, "--subagents"),
+    ] {
+        if on {
+            command.push(' ');
+            command.push_str(flag);
+        }
+    }
+    command
 }
 
 /// A conversation card of grouped output.
@@ -378,8 +430,6 @@ pub struct SearchModel {
     pub mode: SearchMode,
     pub flat: bool,
     pub within: bool,
-    /// Within: `conversation project=… uuid=… ref=…` (also with 0 hits).
-    pub target_line: Option<String>,
     pub query: String,
     /// Quoted-only query: the exact mode was forced.
     pub exact_forced: bool,
@@ -445,19 +495,12 @@ impl SearchModel {
             .iter()
             .filter(|row| matches!(row, SearchRow::Hit(_)))
             .count();
-        let exact_forced =
-            output.mode == SearchMode::Exact && ParsedQuery::parse(&output.query).is_quoted_only();
+        let exact_forced = output.mode == SearchMode::Exact && is_quoted_only(&output.query);
         SearchModel {
             rows,
             mode: output.mode,
             flat: output.flat,
             within,
-            target_line: output.target.as_ref().map(|target| {
-                format!(
-                    "conversation project={} uuid={} ref={}",
-                    target.project_id, target.conversation_uuid, target.conversation_ref
-                )
-            }),
             query: output.query.clone(),
             exact_forced,
             groups: if grouped { output.groups.len() } else { 0 },
@@ -481,6 +524,30 @@ impl SearchModel {
         )
     }
 
+    /// Put the hits of a within result in the order of the conversation
+    /// (they come best first). The best Top passages are the result of a
+    /// semantic search, as every passage has some similarity; the order
+    /// arranges those.
+    pub fn sort(&mut self, order: ListSortOrder) {
+        if !self.within || order == ListSortOrder::Relevance {
+            return;
+        }
+        self.rows.sort_by_key(|row| match row {
+            SearchRow::Hit(hit) => hit.focus,
+            SearchRow::Group(_) => (0, 0),
+        });
+        if order == ListSortOrder::Newest {
+            self.rows.reverse();
+        }
+    }
+
+    /// Whether a hit row names its conversation: flat output mixes the
+    /// conversations. A group card names it above its hits, and the hits of
+    /// a within result are all in the conversation the agent panel names.
+    pub fn titled_hits(&self) -> bool {
+        self.flat && !self.within
+    }
+
     pub fn hit(&self, hit_index: usize) -> Option<&HitModel> {
         self.rows
             .iter()
@@ -489,6 +556,71 @@ impl SearchModel {
                 SearchRow::Group(_) => None,
             })
             .nth(hit_index)
+    }
+}
+
+/// The rows of a Lexical or Exact search within the viewer's conversation:
+/// one per found message, every one of them.
+#[derive(Clone, Debug)]
+pub struct MatchModel {
+    pub found: Arc<Found>,
+    /// Indices into `found.messages`, in row order.
+    pub order: Vec<u32>,
+}
+
+impl PartialEq for MatchModel {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.found, &other.found) && self.order == other.order
+    }
+}
+
+impl MatchModel {
+    pub fn new(found: Arc<Found>, sort: ListSortOrder) -> Self {
+        let order = found.order(sort);
+        Self { found, order }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn row(&self, row: usize) -> &FoundMessage {
+        &self.found.messages[self.order[row] as usize]
+    }
+
+    /// `12 messages · 57 matches`.
+    pub fn stats_line(&self) -> String {
+        let count = |n: usize, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {many}"),
+        };
+        format!(
+            "{} \u{b7} {}",
+            count(self.rows(), "message", "messages"),
+            count(self.found.total, "match", "matches")
+        )
+    }
+
+    /// `claude-history agent read …` for a row (`None`: not an agent
+    /// message).
+    pub fn read_command(&self, row: usize, full_ref: &str) -> Option<String> {
+        let message = self.row(row);
+        let ordinal = message.ordinal?;
+        let mut hint = ContentVisibilityHint::default();
+        for m in &message.matches {
+            let block = self.found.index.block(m.block);
+            let tool = block.source == TextSource::Tool;
+            hint.tools |= tool;
+            hint.tool_results |= tool;
+            hint.thinking |= block.source == TextSource::Thinking;
+            hint.subagents |= block.subagent;
+        }
+        let last = self.found.index.last_ordinal();
+        let read = (
+            ordinal.saturating_sub(1).max(1),
+            (ordinal + 1).min(last.max(ordinal)),
+        );
+        Some(read_command(full_ref, read, (ordinal, ordinal), hint))
     }
 }
 
@@ -604,7 +736,10 @@ pub struct ReadCard {
     pub role: &'static str,
     pub line: usize,
     pub anchor: String,
+    /// Above the lines Lines or Match chose.
     pub slice: Option<String>,
+    /// The body is numbered lines, with a `>` before each match.
+    pub marked: bool,
     pub body: String,
     pub focused: bool,
     pub subagent: bool,
@@ -650,7 +785,7 @@ impl ReadModel {
                 .conversations
                 .iter()
                 .find(|conversation| conversation.full_ref == message.conversation_full_ref);
-            let card = card_of(message, info);
+            let card = card_of(message, info, result.slice.as_ref());
             match groups
                 .iter_mut()
                 .find(|group| group.conversation_ref == message.conversation_ref)
@@ -682,6 +817,16 @@ impl ReadModel {
             continue_commands: Vec::new(),
         }
     }
+
+    /// Why a read without cards shows nothing.
+    pub fn nothing_text(&self) -> &'static str {
+        let hint = self.hint;
+        if hint.tools && hint.tool_results && hint.thinking && hint.subagents {
+            "No messages"
+        } else {
+            "Nothing to show: turn on tools, tool results, thinking or subagents"
+        }
+    }
 }
 
 /// The commands behind the `continue read ref=…` / `continue read refs=a;b`
@@ -702,17 +847,36 @@ pub fn continue_commands(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn card_of(message: &ReadMessage, info: Option<&AgentConversationInfo>) -> ReadCard {
+fn card_of(
+    message: &ReadMessage,
+    info: Option<&AgentConversationInfo>,
+    slice: Option<&ReadSlice>,
+) -> ReadCard {
     ReadCard {
         ordinal: message.ordinal,
         role: role_label(message.role),
         line: message.jsonl_line,
         anchor: message.anchor.clone(),
-        slice: message.slice.clone(),
+        slice: slice.map(|slice| slice_label(slice, &message.body)),
+        marked: matches!(slice, Some(ReadSlice::Match { .. })),
         body: message.body.clone(),
         focused: message.focused,
         subagent: message.subagent,
         info: info.cloned(),
+    }
+}
+
+/// `Lines 2..5`, or how many lines of `body` match.
+fn slice_label(slice: &ReadSlice, body: &str) -> String {
+    match slice {
+        ReadSlice::Lines(range) => format!("Lines {}..{}", range.start, range.end),
+        ReadSlice::Match { query, .. } => {
+            match body.lines().filter(|line| is_match_line(line)).count() {
+                0 => format!("No line contains '{query}'"),
+                1 => format!("1 line contains '{query}'"),
+                count => format!("{count} lines contain '{query}'"),
+            }
+        }
     }
 }
 
@@ -752,21 +916,51 @@ pub fn warnings_summary(warnings: &[AgentWarning]) -> Option<(String, Vec<String
     Some((format!("{total} {noun}: {}", counts.join(", ")), details))
 }
 
-/// The uncached-passages banner (D-006) of a response, if any.
-pub fn uncached_banner(notices: &[AgentNotice]) -> Option<String> {
+/// Says that the semantic index leaves out the oldest conversations.
+pub const BEYOND_INDEX_TEXT: &str =
+    "The oldest conversations are not searched by meaning: the semantic index is full.";
+
+/// The uncached-passages banner (D-006).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UncachedBanner {
+    pub text: String,
+    /// Whether Generate semantic cache would add passages.
+    pub can_generate: bool,
+}
+
+/// The banner of a response, if any. `background`: the list embeds what the
+/// index covers without being asked.
+pub fn uncached_banner(notices: &[AgentNotice], background: bool) -> Option<UncachedBanner> {
     notices.iter().rev().find_map(|notice| match notice {
         AgentNotice::UncachedPassages {
             count,
+            beyond_index,
             bounded_top_up: false,
-        } => Some(format!(
-            "{count} passage(s) are not cached. Generate the semantic cache to include them."
-        )),
+        } => {
+            let waiting = count.saturating_sub(*beyond_index);
+            let waiting_text = (waiting > 0).then(|| {
+                if background {
+                    format!(
+                        "{waiting} passage(s) are not indexed yet; they are being indexed in the background."
+                    )
+                } else {
+                    format!(
+                        "{waiting} passage(s) are not cached. Generate the semantic cache to include them."
+                    )
+                }
+            });
+            let beyond_text = (*beyond_index > 0).then(|| BEYOND_INDEX_TEXT.to_string());
+            let texts: Vec<String> = waiting_text.into_iter().chain(beyond_text).collect();
+            (!texts.is_empty()).then(|| UncachedBanner {
+                text: texts.join(" "),
+                can_generate: waiting > 0,
+            })
+        }
+        // Within in the panel has no limit; only the CLI reports this.
         AgentNotice::UncachedPassages {
-            count,
             bounded_top_up: true,
-        } => Some(format!(
-            "{count} passage(s) remain uncached after the bounded top-up. Run the search again to cache more."
-        )),
+            ..
+        } => None,
         AgentNotice::SemanticProgress(_) => None,
     })
 }
@@ -786,28 +980,14 @@ pub fn progress_text(notice: &AgentNotice) -> Option<String> {
     }
 }
 
-/// The ambiguous-ref candidates: the `ch_…` handles at the start of each
-/// candidate line of the error detail.
-pub fn ambiguous_candidates(detail: &str) -> Vec<String> {
-    let list = detail
-        .split_once("candidates:")
-        .map(|(_, rest)| rest)
-        .unwrap_or_default();
-    list.lines()
-        .filter_map(|line| {
-            let handle = line.split_whitespace().next()?;
-            handle.starts_with("ch_").then(|| handle.to_string())
-        })
-        .collect()
-}
-
 /// How a failed response is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ErrorModel {
-    /// `invalid-ref: <detail>` or the CLI text of an untyped error.
+    /// [`errors::message`], or the text of an untyped error.
     pub text: String,
     pub kind: Option<AgentErrorKind>,
-    pub candidates: Vec<String>,
+    /// The conversations an ambiguous ref of the Refs field matches.
+    pub candidates: Vec<AgentConversationInfo>,
 }
 
 /// The text of a cancelled search shown instead of an error.
@@ -820,12 +1000,11 @@ impl ErrorModel {
         }
         Some(match &response.error {
             Some(error) => ErrorModel {
-                text: format!("{}: {}", error.kind.as_str(), error.detail),
+                text: errors::message(error),
                 kind: Some(error.kind),
-                candidates: if error.kind == AgentErrorKind::AmbiguousRef {
-                    ambiguous_candidates(&error.detail)
-                } else {
-                    Vec::new()
+                candidates: match error.cause.as_deref() {
+                    Some(AgentErrorCause::AmbiguousRef(conversations)) => conversations.clone(),
+                    _ => Vec::new(),
                 },
             },
             None => ErrorModel {
@@ -863,6 +1042,7 @@ pub enum RunState {
 pub enum Body {
     None,
     Search(SearchModel),
+    Matches(Rc<MatchModel>),
     Outline(OutlineModel),
     Read(Rc<ReadModel>),
 }
@@ -906,6 +1086,18 @@ impl HitAction {
     }
 }
 
+/// What a row or the footer of a Lexical or Exact search needs from core's
+/// `agent within`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentNeed {
+    /// The agent text output.
+    Text,
+    /// Copy the anchors of message `mN`.
+    Anchors(usize),
+    /// Copy the agent records of message `mN`.
+    Records(usize),
+}
+
 /// Events of a results view.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResultsEvent {
@@ -917,6 +1109,10 @@ pub enum ResultsEvent {
         focus_viewer: bool,
         tab: Option<AgentTab>,
     },
+    /// Show the match of row `row` of a Lexical or Exact search.
+    OpenMatch { row: usize },
+    /// Run core's `agent within` for a Lexical or Exact search.
+    NeedAgent(AgentNeed),
     /// An ambiguous-ref candidate was clicked: put its handle in the Refs
     /// field.
     FillRefs(String),
@@ -931,6 +1127,8 @@ pub enum ResultsEvent {
 /// its `Selectable::child`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReadItem {
+    /// Instead of the cards when there are none.
+    Nothing,
     /// The header of conversation group `group`.
     Header(usize),
     Card {
@@ -969,7 +1167,7 @@ pub struct ResultsView {
     error: Option<ErrorModel>,
     warnings: Option<(String, Vec<String>)>,
     warnings_open: bool,
-    uncached: Option<String>,
+    uncached: Option<UncachedBanner>,
     selectables: Vec<Selectable>,
     selected: Option<usize>,
     expanded: HashSet<usize>,
@@ -977,14 +1175,28 @@ pub struct ResultsView {
     text: AgentTextView,
     /// Paging buttons of a single-ref read: the range they extend.
     paging: Option<(usize, usize)>,
+    /// The order of a within result's rows.
+    sort: ListSortOrder,
+    /// The full ref of the conversation of a `Matches` body, when it has one
+    /// (its rows can then be copied as agent refs, anchors and records).
+    matches_ref: Option<String>,
     /// The Read body's virtualized rows (rule 18): a read has one card per
-    /// message and an unbudgeted result can have thousands.
+    /// message and an unbudgeted result can have thousands. The rows of a
+    /// `Matches` body are in the same list.
     read_list: ListState,
     read_items: Rc<Vec<ReadItem>>,
     /// The latest keystroke was `secondary-enter` (the window's modifier
     /// state lags behind keystrokes that are not preceded by a modifier
     /// event, e.g. scripted ones).
     enter_secondary: bool,
+    /// The part of a Within search that is indexed, in percent.
+    percent: Option<f32>,
+    /// The run needs the embedding model: the status says when that is being
+    /// downloaded.
+    needs_model: bool,
+    /// `Downloading search model… 45%`
+    download: Option<String>,
+    _model: gpui_kit::Subscription,
     _keystrokes: Option<gpui_kit::Subscription>,
 }
 
@@ -1009,6 +1221,12 @@ impl ResultsView {
                     .ok();
             })
         });
+        let monitor = crate::embedder::monitor(cx);
+        let download = monitor.read(cx).state().text();
+        let model = cx.observe(&monitor, |this, monitor, cx| {
+            this.download = monitor.read(cx).state().text();
+            cx.notify();
+        });
         Self {
             id,
             key_context: if deep {
@@ -1032,9 +1250,15 @@ impl ResultsView {
             deleted: Vec::new(),
             text: AgentTextView::new(),
             paging: None,
+            sort: ListSortOrder::Relevance,
+            matches_ref: None,
             read_list: ListState::new(0, ListAlignment::Top, px(400.)),
             read_items: Rc::new(Vec::new()),
             enter_secondary: false,
+            percent: None,
+            needs_model: false,
+            download,
+            _model: model,
             _keystrokes: keystrokes,
         }
     }
@@ -1078,7 +1302,7 @@ impl ResultsView {
     }
 
     pub fn uncached_text(&self) -> Option<&str> {
-        self.uncached.as_deref()
+        self.uncached.as_ref().map(|banner| banner.text.as_str())
     }
 
     pub fn text_view(&self) -> &AgentTextView {
@@ -1102,7 +1326,7 @@ impl ResultsView {
     pub fn status_text(&self) -> String {
         match &self.state {
             RunState::Idle | RunState::Done => String::new(),
-            RunState::Running { label, progress } => match progress {
+            RunState::Running { label, progress } => match self.download().or(progress.as_ref()) {
                 Some(progress) => format!("{label} {progress}"),
                 None => (*label).to_string(),
             },
@@ -1110,8 +1334,19 @@ impl ResultsView {
         }
     }
 
+    /// The model's download, when the run waits for it.
+    fn download(&self) -> Option<&String> {
+        self.download.as_ref().filter(|_| self.needs_model)
+    }
+
+    /// Whether the run started last needs the embedding model.
+    pub fn set_needs_model(&mut self, needs_model: bool) {
+        self.needs_model = needs_model;
+    }
+
     /// A run started: the old rows stay until the answer replaces them.
     pub fn set_running(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        self.percent = None;
         self.state = RunState::Running {
             label,
             progress: None,
@@ -1125,6 +1360,12 @@ impl ResultsView {
             *progress = Some(text);
             cx.notify();
         }
+    }
+
+    /// A Within search has indexed `completed` of `total` missing passages.
+    pub fn set_indexing(&mut self, completed: usize, total: usize, cx: &mut Context<Self>) {
+        self.percent = Some(completed as f32 * 100.0 / total.max(1) as f32);
+        self.set_progress(format!("{completed}/{total} passages indexed"), cx);
     }
 
     pub fn set_cancelled(&mut self, cx: &mut Context<Self>) {
@@ -1151,6 +1392,84 @@ impl ResultsView {
         cx.notify();
     }
 
+    /// The rows of a Lexical or Exact search with row `selected` selected
+    /// (`None`: forget the result set).
+    pub fn set_matches(
+        &mut self,
+        matches: Option<(Rc<MatchModel>, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state = RunState::Idle;
+        self.response = None;
+        self.error = None;
+        self.warnings = None;
+        self.uncached = None;
+        self.expanded.clear();
+        self.paging = None;
+        self.text.forget();
+        let selected = matches.as_ref().map_or(0, |(_, selected)| *selected);
+        let rows = matches.as_ref().map_or(0, |(model, _)| model.rows());
+        self.body = matches.map_or(Body::None, |(model, _)| Body::Matches(model));
+        self.rebuild_selectables();
+        self.read_items = Rc::new(Vec::new());
+        self.read_list.reset(rows);
+        self.selected = None;
+        if rows > 0 {
+            self.select(selected, cx);
+        } else {
+            self.announce_selection(cx);
+        }
+        cx.notify();
+    }
+
+    /// The ref of the conversation of a Lexical or Exact search.
+    pub fn set_matches_ref(&mut self, full_ref: Option<String>) {
+        self.matches_ref = full_ref;
+    }
+
+    /// The agent text of a Lexical or Exact search (it was asked for).
+    pub fn set_agent_text(
+        &mut self,
+        response: &AgentResponse,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.text.set_response(Some(response), window, cx);
+        cx.notify();
+    }
+
+    /// The body of a search or within response.
+    fn search_body(&self, result: &AgentSearchResult, cx: &App) -> Body {
+        // D-010: the project names of the conversation list.
+        let list = crate::globals::main_panes(cx).list();
+        let lookup = |path: &std::path::Path| {
+            let list = list.as_ref()?;
+            list.read(cx).conversation(path)?.project_name.clone()
+        };
+        let mut model = SearchModel::from_result_with(result, Some(&lookup));
+        model.sort(self.sort);
+        Body::Search(model)
+    }
+
+    /// The order of a within result's rows; the selected hit stays selected.
+    pub fn set_sort(&mut self, sort: ListSortOrder, cx: &mut Context<Self>) {
+        self.sort = sort;
+        let Some(AgentResult::Within(result)) = self
+            .response
+            .as_ref()
+            .and_then(|response| response.result.as_ref())
+        else {
+            return;
+        };
+        let body = self.search_body(result, cx);
+        let selected = self.selected_hit().map(|hit| hit.id());
+        self.body = body;
+        self.rebuild_selectables();
+        let row = selected.and_then(|id| self.row_of_hit(|hit| hit.id() == id));
+        self.select(row.unwrap_or(0), cx);
+        cx.notify();
+    }
+
     /// The answer of the run. `titles` names the conversations of a read
     /// (full ref → title).
     pub fn set_response(
@@ -1160,30 +1479,124 @@ impl ResultsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text.set_response(Some(&response), window, cx);
+        self.answer(response, titles, true, window, cx);
+        if self.state == RunState::Cancelled {
+            // The rows of before stay.
+            cx.notify();
+            return;
+        }
+        self.selected = (!self.selectables.is_empty()).then_some(0);
+        self.scroll.scroll_to_top_of_item(0);
+        self.read_list.scroll_to(gpui_kit::ListOffset::default());
+        self.announce_selection(cx);
+        cx.notify();
+    }
+
+    /// The first answer of a search that goes on: its rows replace the old
+    /// ones.
+    pub fn set_first_partial(
+        &mut self,
+        response: AgentResponse,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let progress = match &self.state {
+            RunState::Running { progress, .. } => progress.clone(),
+            _ => None,
+        };
+        self.set_response(response, &BTreeMap::new(), window, cx);
+        self.state = RunState::Running {
+            label: "Results so far ·",
+            progress,
+        };
+    }
+
+    /// A newer answer (`done`: the last one) of the search the rows belong
+    /// to. What the person does with them goes on: the list stays where it
+    /// is scrolled to and the selected hit stays selected, unless it is the
+    /// first row and nobody went to it (`placed`). Returns whether that hit
+    /// is still there; if not, another hit of its messages is selected, as
+    /// Hybrid has one hit for all of them, of the kind that ranks best so
+    /// far. An answer without a result (indexing failed) keeps the
+    /// rows and shows its error.
+    pub fn update_response(
+        &mut self,
+        response: AgentResponse,
+        done: bool,
+        placed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if response.result.is_none() && !response.is_cancelled() {
+            self.state = RunState::Done;
+            self.error = ErrorModel::from_response(&response);
+            cx.notify();
+            return true;
+        }
+        let selected = self
+            .selected_hit()
+            .filter(|_| placed || self.selected != Some(0))
+            .map(|hit| hit.id());
+        let running = self.state.clone();
+        let offset = self.scroll.offset();
+        self.answer(response, &BTreeMap::new(), done, window, cx);
+        if !done {
+            self.state = running;
+        }
+        let row = selected
+            .as_ref()
+            .and_then(|id| self.row_of_hit(|hit| hit.id() == *id));
+        self.selected = row
+            .or_else(|| {
+                let messages = selected.as_ref()?.focus;
+                self.row_of_hit(|hit| hit.focus == messages)
+            })
+            .or((!self.selectables.is_empty()).then_some(0));
+        self.scroll.set_offset(offset);
+        self.announce_selection(cx);
+        cx.notify();
+        selected.is_none() || row.is_some()
+    }
+
+    /// The first row of a within result whose hit `is` the one looked for.
+    fn row_of_hit(&self, is: impl Fn(&HitModel) -> bool) -> Option<usize> {
+        match &self.body {
+            Body::Search(model) => (0..model.hits).find(|ix| model.hit(*ix).is_some_and(&is)),
+            _ => None,
+        }
+    }
+
+    /// Takes `response` as the result set. `done`: the run is over.
+    fn answer(
+        &mut self,
+        response: AgentResponse,
+        titles: &BTreeMap<String, String>,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Somebody reading the agent text keeps it until the search is over.
+        if done || !self.text.is_shown() {
+            self.text.set_response(Some(&response), window, cx);
+        }
         self.warnings = warnings_summary(&response.warnings);
         self.warnings_open = false;
-        self.uncached = uncached_banner(&response.notices);
+        let background = crate::embedder::background_indexing(cx)
+            == claude_history_core::browser::BackgroundIndexing::Always;
+        self.uncached = uncached_banner(&response.notices, background);
         self.expanded.clear();
         self.paging = None;
         if response.is_cancelled() {
             self.state = RunState::Cancelled;
             self.error = None;
             self.response = Some(response);
-            cx.notify();
             return;
         }
         self.state = RunState::Done;
         self.error = ErrorModel::from_response(&response);
         match &response.result {
             Some(AgentResult::Search(result)) | Some(AgentResult::Within(result)) => {
-                // D-010: the project names of the conversation list.
-                let list = crate::globals::main_panes(cx).list();
-                let lookup = |path: &std::path::Path| {
-                    let list = list.as_ref()?;
-                    list.read(cx).conversation(path)?.project_name.clone()
-                };
-                self.body = Body::Search(SearchModel::from_result_with(result, Some(&lookup)));
+                self.body = self.search_body(result, cx);
             }
             Some(AgentResult::Outline(result)) => {
                 self.body = Body::Outline(OutlineModel::from_result(result));
@@ -1198,11 +1611,6 @@ impl ResultsView {
         self.response = Some(response);
         self.rebuild_selectables();
         self.rebuild_read_items();
-        self.selected = (!self.selectables.is_empty()).then_some(0);
-        self.scroll.scroll_to_top_of_item(0);
-        self.read_list.scroll_to(gpui_kit::ListOffset::default());
-        self.announce_selection(cx);
-        cx.notify();
     }
 
     /// The range the Load previous / Load next buttons extend (single-ref
@@ -1219,6 +1627,9 @@ impl ResultsView {
         let mut items = Vec::new();
         if let Body::Read(model) = &self.body {
             let mut selectable = 0;
+            if model.groups.is_empty() {
+                items.push(ReadItem::Nothing);
+            }
             for (group_ix, group) in model.groups.iter().enumerate() {
                 items.push(ReadItem::Header(group_ix));
                 for card_ix in 0..group.cards.len() {
@@ -1264,7 +1675,7 @@ impl ResultsView {
     /// Every conversation path of the result.
     pub fn conversation_paths(&self) -> Vec<PathBuf> {
         match &self.body {
-            Body::None => Vec::new(),
+            Body::None | Body::Matches(_) => Vec::new(),
             Body::Search(model) => model
                 .rows
                 .iter()
@@ -1288,15 +1699,24 @@ impl ResultsView {
         let mut selectables = Vec::new();
         match &self.body {
             Body::None => {}
+            Body::Matches(model) => {
+                selectables.extend((0..model.rows()).map(|child| Selectable {
+                    child,
+                    reveal: None,
+                    hit: None,
+                }));
+            }
             Body::Search(model) => {
                 let mut hit_index = 0;
-                // The within target line comes before the rows.
-                let offset = usize::from(model.target_line.is_some());
+                let origin = match self.deep {
+                    true => HitOrigin::DeepSearch,
+                    false => HitOrigin::Within,
+                };
                 for (child, row) in model.rows.iter().enumerate() {
                     if let SearchRow::Hit(hit) = row {
                         selectables.push(Selectable {
-                            child: child + offset,
-                            reveal: hit.reveal(&model.query),
+                            child,
+                            reveal: hit.reveal(&model.query, origin),
                             hit: Some(hit_index),
                         });
                         hit_index += 1;
@@ -1357,7 +1777,7 @@ impl ResultsView {
         if index < self.selectables.len() {
             self.selected = Some(index);
             let child = self.selectables[index].child;
-            if matches!(self.body, Body::Read(_)) {
+            if matches!(self.body, Body::Read(_) | Body::Matches(_)) {
                 self.read_list.scroll_to_reveal_item(child);
             } else {
                 self.scroll.scroll_to_item(child);
@@ -1412,6 +1832,12 @@ impl ResultsView {
         tab: Option<AgentTab>,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.body, Body::Matches(_)) {
+            if index < self.selectables.len() {
+                cx.emit(ResultsEvent::OpenMatch { row: index });
+            }
+            return;
+        }
         let Some(reveal) = self
             .selectables
             .get(index)
@@ -1493,6 +1919,42 @@ impl ResultsView {
         }
     }
 
+    /// A context-menu or button action on row `row` of a Lexical or Exact
+    /// search.
+    pub fn match_action(
+        &mut self,
+        row: usize,
+        action: HitAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Body::Matches(model) = &self.body else {
+            return;
+        };
+        if row >= model.rows() {
+            return;
+        }
+        let model = model.clone();
+        let ordinal = model.row(row).ordinal;
+        self.select(row, cx);
+        match (action, self.matches_ref.clone(), ordinal) {
+            (HitAction::Open, ..) => self.open_index(row, false, None, cx),
+            (HitAction::CopyRef, Some(full_ref), _) => self.copy_ref(full_ref, window, cx),
+            (HitAction::CopyReadCommand, Some(full_ref), Some(_)) => {
+                if let Some(command) = model.read_command(row, &full_ref) {
+                    self.copy_command(command, window, cx);
+                }
+            }
+            (HitAction::CopyAnchors, Some(_), Some(ordinal)) => {
+                cx.emit(ResultsEvent::NeedAgent(AgentNeed::Anchors(ordinal)));
+            }
+            (HitAction::CopyAgentRecords, Some(_), Some(ordinal)) => {
+                cx.emit(ResultsEvent::NeedAgent(AgentNeed::Records(ordinal)));
+            }
+            _ => {}
+        }
+    }
+
     /// Copy the full `ch_` ref of a group or hit conversation.
     pub fn copy_ref(&mut self, full_ref: String, window: &mut Window, cx: &mut Context<Self>) {
         services(cx).clipboard_write(full_ref, cx);
@@ -1512,6 +1974,13 @@ impl ResultsView {
     }
 
     pub fn set_text_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A Lexical or Exact search has no agent text of its own.
+        if shown && matches!(self.body, Body::Matches(_)) {
+            if self.matches_ref.is_none() {
+                return;
+            }
+            cx.emit(ResultsEvent::NeedAgent(AgentNeed::Text));
+        }
         self.text.set_shown(shown, window, cx);
         cx.notify();
     }
@@ -1607,16 +2076,29 @@ impl Render for ResultsView {
         // Status line while running or after a cancel.
         let status = self.status_text();
         if !status.is_empty() {
+            let percent = self
+                .percent
+                .filter(|_| self.is_running() && self.download().is_none());
             column = column.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-status")))
+                    .qa_id(format!("{id}:status"))
                     .gap_2()
                     .px_2()
                     .py_1()
+                    .items_center()
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(IconName::Info).xsmall())
-                    .child(status),
+                    .child(div().min_w_0().child(status))
+                    .when_some(percent, |this, percent| {
+                        this.child(
+                            div().w_12().flex_none().child(
+                                Progress::new(SharedString::from(format!("{id}-indexed")))
+                                    .value(percent),
+                            ),
+                        )
+                    }),
             );
         }
 
@@ -1699,8 +2181,7 @@ impl Render for ResultsView {
             }
             column = column.child(block);
         }
-        if let Some(text) = &self.uncached {
-            let generate = !text.contains("remain uncached");
+        if let Some(banner) = &self.uncached {
             column = column.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-uncached")))
@@ -1713,8 +2194,8 @@ impl Render for ResultsView {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(IconName::Info).xsmall())
-                    .child(div().flex_1().child(text.clone()))
-                    .when(generate, |this| {
+                    .child(div().flex_1().child(banner.text.clone()))
+                    .when(banner.can_generate, |this| {
                         this.child(
                             Button::new(SharedString::from(format!("{id}-generate")))
                                 .label("Generate semantic cache…")
@@ -1744,17 +2225,24 @@ impl Render for ResultsView {
                         .child(div().flex_1().child(error.text.clone())),
                 );
             for (ix, candidate) in candidates.into_iter().enumerate() {
-                let handle = candidate.clone();
-                block = block.child(
-                    Button::new(SharedString::from(format!("{id}-candidate-{ix}")))
-                        .label(candidate)
-                        .link()
-                        .xsmall()
-                        .tooltip("Use this conversation")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ResultsEvent::FillRefs(handle.clone()));
-                        })),
+                let place = format!(
+                    "{} · {}",
+                    candidate.source.label(),
+                    candidate.path.display()
                 );
+                let full_ref = candidate.full_ref;
+                block = block
+                    .child(
+                        Button::new(SharedString::from(format!("{id}-candidate-{ix}")))
+                            .label(full_ref.clone())
+                            .link()
+                            .xsmall()
+                            .tooltip("Use this conversation")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ResultsEvent::FillRefs(full_ref.clone()));
+                            })),
+                    )
+                    .child(div().text_color(muted).child(place));
             }
             column = column.child(block);
         }
@@ -1776,10 +2264,14 @@ impl Render for ResultsView {
         // Footer: stats and the text toggle.
         let footer_text = match &self.body {
             Body::Search(model) => Some(model.stats_line()),
+            Body::Matches(model) => Some(model.stats_line()),
             Body::Outline(model) => Some(model.summary()),
             _ => None,
         };
         let has_response = self.response.is_some();
+        let live = matches!(self.body, Body::Matches(_));
+        let text_enabled = has_response || live && self.matches_ref.is_some();
+        let copyable = has_response || live && !self.text.text().is_empty();
         column = column.child(
             v_flex()
                 .flex_none()
@@ -1800,7 +2292,8 @@ impl Render for ResultsView {
                 .child(toggle_bar(
                     self.static_id("toggle"),
                     self.text.is_shown(),
-                    has_response,
+                    text_enabled,
+                    copyable,
                     |this: &mut ResultsView, shown, window, cx| {
                         this.set_text_shown(shown, window, cx)
                     },
@@ -1871,22 +2364,44 @@ impl ResultsView {
         let id = self.id;
         match &self.body {
             Body::None => {}
+            Body::Matches(model) if model.rows() == 0 => rows.push(
+                div()
+                    .id(SharedString::from(format!("{id}-empty")))
+                    .px_2()
+                    .py_2()
+                    .text_sm()
+                    .text_color(roles.muted_foreground)
+                    .child("No matches")
+                    .into_any_element(),
+            ),
+            Body::Matches(model) => {
+                let model = model.clone();
+                let refs = self.matches_ref.is_some();
+                let view = view.clone();
+                let mono = mono.clone();
+                read_list = Some(
+                    list(self.read_list.clone(), move |ix, _, _| {
+                        if ix >= model.rows() {
+                            return div().into_any_element();
+                        }
+                        match_row(
+                            id,
+                            ix,
+                            model.row(ix),
+                            refs,
+                            selected_child == Some(ix),
+                            focused,
+                            &view,
+                            &roles,
+                            &mono,
+                        )
+                    })
+                    .size_full()
+                    .into_any_element(),
+                );
+            }
             Body::Search(model) => {
-                if let Some(line) = &model.target_line {
-                    rows.push(
-                        div()
-                            .id(SharedString::from(format!("{id}-target")))
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(roles.muted_foreground)
-                            .child(line.clone())
-                            .into_any_element(),
-                    );
-                }
-                let offset = rows.len();
-                if model.rows.is_empty() {
+                if model.rows.is_empty() && !self.is_running() {
                     rows.push(
                         div()
                             .id(SharedString::from(format!("{id}-empty")))
@@ -1913,13 +2428,13 @@ impl ResultsView {
                             border,
                         )),
                         SearchRow::Hit(hit) => {
-                            let is_selected = selected_child == Some(child + offset);
+                            let is_selected = selected_child == Some(child);
                             rows.push(hit_row(
                                 id,
                                 hit_index,
                                 selectable,
                                 hit,
-                                model.flat || model.within,
+                                model.titled_hits(),
                                 self.deep,
                                 is_selected,
                                 focused,
@@ -1982,7 +2497,7 @@ impl ResultsView {
                 );
             }
         }
-        let is_read = read_list.is_some();
+        let is_list = read_list.is_some();
         let container = v_flex()
             .id(SharedString::from(format!("{id}-rows")))
             .key_context(ctx)
@@ -2004,7 +2519,7 @@ impl ResultsView {
                 .children(rows),
         };
         let frame = div().flex_1().min_h_0().relative().child(body);
-        if is_read {
+        if is_list {
             frame
                 .child(Scrollbar::vertical(&self.read_list))
                 .into_any_element()
@@ -2093,7 +2608,7 @@ fn group_card(
                     .ghost()
                     .xsmall()
                     .accessibility_label("Copy ref")
-                    .tooltip("Copy ref (full ch_ handle)")
+                    .tooltip(format!("Copy ref ({})", group.full_ref))
                     .on_click(move |_, window, cx| {
                         let full_ref = full_ref.clone();
                         copy_view
@@ -2115,6 +2630,37 @@ fn group_card(
         .into_any_element()
 }
 
+/// The state of a result row, the same for every kind of row and as in the
+/// conversation list: a selected row has the selected fill whatever has the
+/// focus and also under the mouse. The focus of the row list (j / k / Enter
+/// act on it) is an outline, not another fill.
+fn row_state(
+    row: Stateful<Div>,
+    selected: bool,
+    focused: bool,
+    roles: &theme_tokens::Roles,
+) -> Stateful<Div> {
+    let hover = if selected {
+        roles.list_active
+    } else {
+        roles.list_hover
+    };
+    row.relative()
+        .when(selected, |this| this.bg(roles.list_active))
+        // Registered for the selected row too: a hover style that comes and
+        // goes leaves a stale one behind (gpui-kit's `ListItem`).
+        .hover(move |this| this.bg(hover))
+        .when(selected && focused, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(roles.accent),
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hit_row(
     id: &'static str,
@@ -2131,27 +2677,36 @@ fn hit_row(
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
     let anchors = hit.anchors.join(",");
-    // Stable domain key: the message range of its conversation.
-    let key = format!("{}-m{}-m{}", hit.conversation_ref, hit.focus.0, hit.focus.1);
+    let key = hit_key(hit);
     let click_view = view.downgrade();
     let anchor_view = view.downgrade();
     let menu_view = view.clone();
-    let background = if selected {
-        Some(if focused {
-            roles.list_active
-        } else {
-            roles.list_hover
-        })
-    } else {
-        None
+    // The scores of a semantic hit take the width of a panel: its preview
+    // gets lines of its own.
+    let stacked = !deep || hit.breakdown.is_some();
+    let preview = div()
+        .id(SharedString::from(format!("{id}-hit-{key}-preview")))
+        .test_support()
+        .min_w_0()
+        .text_xs()
+        .text_color(roles.muted_foreground)
+        // Two lines, the second ends with `…` (a long path has no break and
+        // was cut under the copy button).
+        .line_clamp(2)
+        .text_ellipsis()
+        .child(hit.preview.clone());
+    let (own_lines, inline_preview) = match stacked {
+        true => (Some(preview.w_full()), None),
+        false => (None, Some(preview)),
     };
     v_flex()
         .id(SharedString::from(format!("{id}-hit-{key}")))
         .qa_id(format!("{id}:hit:{hit_index}"))
         .role(gpui_kit::Role::ListItem)
-        .aria_label(hit.accessibility_label())
+        // The agent panel's hits are those of a within result.
+        .aria_label(hit.accessibility_label(!deep))
         .tooltip({
-            let tip = hit.tooltip();
+            let tip = hit.tooltip(!deep);
             move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             }
@@ -2159,12 +2714,13 @@ fn hit_row(
         .px_2()
         .py_1()
         .gap_0p5()
-        .when_some(background, |this, background| this.bg(background))
         .when(deleted, |this| this.opacity(0.5))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
         .when(show_title, |this| {
             this.child(
                 div()
+                    .id(SharedString::from(format!("{id}-hit-{key}-title")))
+                    .test_support()
                     .text_xs()
                     .font_medium()
                     .truncate()
@@ -2193,24 +2749,16 @@ fn hit_row(
                 )
                 .child(
                     div()
-                        .flex_none()
+                        .map(|this| match stacked {
+                            true => this.flex_1().min_w_0().truncate(),
+                            false => this.flex_none(),
+                        })
                         .text_xs()
                         .font_family(mono.clone())
                         .text_color(roles.muted_foreground)
                         .child(hit.score_text()),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(roles.muted_foreground)
-                        // Two lines, the second ends with `…` (a long path
-                        // has no break and was cut under the copy button).
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .child(hit.preview.clone()),
-                )
+                .children(inline_preview.map(|preview| preview.flex_1()))
                 .child(
                     Button::new(SharedString::from(format!("{id}-copy-anchor-{key}")))
                         .icon(IconName::Copy)
@@ -2226,6 +2774,7 @@ fn hit_row(
                         }),
                 ),
         )
+        .children(own_lines)
         .on_click(move |_: &ClickEvent, window, cx| {
             click_view
                 .update(cx, |this, cx| this.click_row(selectable, window, cx))
@@ -2239,12 +2788,185 @@ fn hit_row(
         .into_any_element()
 }
 
+/// The highlight of a match in the preview of a row.
+pub(super) fn match_style(roles: &theme_tokens::Roles) -> gpui_kit::HighlightStyle {
+    gpui_kit::HighlightStyle {
+        background_color: Some(roles.match_background),
+        color: Some(theme_tokens::legible_on(
+            roles.match_background,
+            roles.match_foreground,
+            roles.background,
+        )),
+        ..Default::default()
+    }
+}
+
+/// The preview of a found message with its matches highlighted.
+fn match_preview(
+    text: &str,
+    matches: &[Range<usize>],
+    roles: &theme_tokens::Roles,
+) -> gpui_kit::StyledText {
+    let style = match_style(roles);
+    gpui_kit::StyledText::new(text.to_string())
+        .with_highlights(matches.iter().map(|range| (range.clone(), style)))
+}
+
+/// A row of a Lexical or Exact search: `m12 You  3 matches` over the text
+/// around the first one.
+#[allow(clippy::too_many_arguments)]
+fn match_row(
+    id: &'static str,
+    row: usize,
+    message: &FoundMessage,
+    refs: bool,
+    selected: bool,
+    focused: bool,
+    view: &Entity<ResultsView>,
+    roles: &theme_tokens::Roles,
+    mono: &SharedString,
+) -> gpui_kit::AnyElement {
+    let count = match message.matches.len() {
+        1 => "1 match".to_string(),
+        n => format!("{n} matches"),
+    };
+    let place = message
+        .ordinal
+        .map(|ordinal| format!("m{ordinal}"))
+        .unwrap_or_default();
+    // Agent refs exist only for messages the agent protocol numbers.
+    let refs = refs && message.ordinal.is_some();
+    let click_view = view.downgrade();
+    let anchor_view = view.downgrade();
+    let menu_view = view.clone();
+    v_flex()
+        .id(SharedString::from(format!("{id}-match-{row}")))
+        .qa_id(format!("{id}:match:{row}"))
+        .role(gpui_kit::Role::ListItem)
+        .aria_label(format!(
+            "{place} {} \u{b7} {count} \u{b7} {}",
+            message.label, message.preview
+        ))
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_0p5()
+        .map(|this| row_state(this, selected, focused, roles))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .when(!place.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .font_family(mono.clone())
+                            .child(place.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(roles.accent)
+                        .child(message.label.clone()),
+                )
+                .when_some(message.source.badge(), |this, badge| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .font_family(mono.clone())
+                            .text_color(roles.muted_foreground)
+                            .child(badge),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(roles.muted_foreground)
+                        .child(count),
+                )
+                .when(refs, |this| {
+                    this.child(
+                        Button::new(SharedString::from(format!("{id}-copy-anchor-{row}")))
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("Copy anchors")
+                            .tooltip("Copy anchors")
+                            .on_click(move |_, window, cx| {
+                                anchor_view
+                                    .update(cx, |this, cx| {
+                                        this.match_action(row, HitAction::CopyAnchors, window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_xs()
+                .text_color(roles.muted_foreground)
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(match_preview(
+                    &message.preview,
+                    &message.preview_matches,
+                    roles,
+                )),
+        )
+        .on_click(move |_: &ClickEvent, window, cx| {
+            click_view
+                .update(cx, |this, cx| this.click_row(row, window, cx))
+                .ok();
+        })
+        .test_support()
+        .context_menu(move |menu, window, _| {
+            HitAction::ALL
+                .into_iter()
+                .filter(|action| match action {
+                    HitAction::Open => true,
+                    HitAction::SearchWithin | HitAction::Outline | HitAction::ReadRange => false,
+                    _ => refs,
+                })
+                .fold(menu, |menu, action| {
+                    let menu = if action == HitAction::CopyReadCommand {
+                        menu.separator()
+                    } else {
+                        menu
+                    };
+                    menu.item(
+                        PopupMenuItem::new(action.label()).on_click(window.listener_for(
+                            &menu_view,
+                            move |this: &mut ResultsView, _, window, cx| {
+                                this.match_action(row, action, window, cx)
+                            },
+                        )),
+                    )
+                })
+        })
+        .into_any_element()
+}
+
+/// The stable key of a hit's elements: its [`HitId`].
+pub fn hit_key(hit: &HitModel) -> String {
+    let evidence = match hit.evidence {
+        AgentHitSource::Dialogue => "dialogue",
+        AgentHitSource::Tool => "tool",
+        AgentHitSource::Thinking => "thinking",
+    };
+    let (start, end) = hit.focus;
+    format!("{}-m{start}-m{end}-{evidence}", hit.conversation_ref)
+}
+
 /// The element id of search hit `hit` in the results view `id` (tests).
 pub fn hit_element_id(id: &str, hit: &HitModel) -> SharedString {
-    SharedString::from(format!(
-        "{id}-hit-{}-m{}-m{}",
-        hit.conversation_ref, hit.focus.0, hit.focus.1
-    ))
+    SharedString::from(format!("{id}-hit-{}", hit_key(hit)))
 }
 
 /// The hit context menu (§5.4).
@@ -2297,11 +3019,6 @@ fn outline_row(
     roles: &theme_tokens::Roles,
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
-    let background = selected.then_some(if focused {
-        roles.list_active
-    } else {
-        roles.list_hover
-    });
     let click_view = view.downgrade();
     // Stable domain key: the message (or segment start) ordinal.
     let key = match row {
@@ -2336,9 +3053,9 @@ fn outline_row(
         })
         .px_2()
         .py_0p5()
-        .when_some(background, |this, background| this.bg(background))
         .when(deleted, |this| this.opacity(0.5))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
+        .test_support()
         .on_click(move |_: &ClickEvent, window, cx| {
             click_view
                 .update(cx, |this, cx| this.click_row(child, window, cx))
@@ -2518,6 +3235,14 @@ fn read_item_row(
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
     match item {
+        ReadItem::Nothing => div()
+            .id(SharedString::from(format!("{id}-empty")))
+            .px_2()
+            .py_2()
+            .text_sm()
+            .text_color(roles.muted_foreground)
+            .child(model.nothing_text())
+            .into_any_element(),
         ReadItem::Header(group_ix) => {
             let group = &model.groups[*group_ix];
             h_flex()
@@ -2611,7 +3336,7 @@ fn read_item_row(
     }
 }
 
-/// A match line of a `match=` slice: core numbers them `>N: text`. A
+/// A match line of a read with Match: core numbers them `>N: text`. A
 /// markdown quote (`> note`) is not one.
 pub fn is_match_line(line: &str) -> bool {
     line.strip_prefix('>')
@@ -2630,19 +3355,10 @@ fn read_card_row(
     roles: &theme_tokens::Roles,
     mono: &SharedString,
 ) -> gpui_kit::AnyElement {
-    let background = selected.then_some(if focused {
-        roles.list_active
-    } else {
-        roles.list_hover
-    });
     let click_view = view.downgrade();
     let anchor_view = view.downgrade();
     let anchor = card.anchor.clone();
     let lines: Vec<&str> = card.body.lines().collect();
-    let match_slice = card
-        .slice
-        .as_deref()
-        .is_some_and(|slice| slice.starts_with("match="));
     let shown = lines.len().min(READ_BODY_LINES);
     let mut body = v_flex()
         .gap_0()
@@ -2650,7 +3366,7 @@ fn read_card_row(
         .font_family(mono.clone())
         .text_color(roles.foreground);
     for line in lines.iter().take(shown) {
-        let marked = match_slice && is_match_line(line);
+        let marked = card.marked && is_match_line(line);
         body = body.child(
             div()
                 .when(marked, |this| this.bg(roles.match_background))
@@ -2678,12 +3394,12 @@ fn read_card_row(
         .px_2()
         .py_1()
         .gap_0p5()
-        .when_some(background, |this, background| this.bg(background))
         .when(card.focused, |this| {
             this.border_l_2().border_color(roles.focus_mark)
         })
         .when(deleted, |this| this.opacity(0.5))
-        .hover(|this| this.bg(roles.list_hover))
+        .map(|this| row_state(this, selected, focused, roles))
+        .test_support()
         .on_click(move |_: &ClickEvent, window, cx| {
             click_view
                 .update(cx, |this, cx| this.click_row(selectable, window, cx))

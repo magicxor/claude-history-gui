@@ -4,9 +4,9 @@
 //!
 //! * The model is loaded from a directory the caller passes
 //!   ([`FastembedEmbedder::new_in`], normally
-//!   [`crate::env::HistoryEnv::semantic_model_dir`]), fetched with hf-hub
-//!   directly (see `new_in`), and refused in tests and `hermetic` builds
-//!   ([`HERMETIC_REFUSAL`]).
+//!   [`crate::env::HistoryEnv::semantic_model_dir`]), fetched by core itself
+//!   (see `new_in` and the `download` module), and refused in tests and
+//!   `hermetic` builds ([`HERMETIC_REFUSAL`]).
 //! * [`EmbedPriority`] (upstream 8322afe, 9ee0a03) sizes the inference
 //!   threads and, as upstream, a process whose first embedder is a
 //!   background one runs ONNX Runtime's inference threads in one global pool
@@ -29,28 +29,36 @@
 //!   lives as long as the process, see `init_onnx_runtime`).
 //! * [`verify_onnx_runtime`] (the release self-test) sets ONNX Runtime up
 //!   for background embedding, as the GUI's shared embedder does.
+//! * [`FastembedEmbedder::new_reporting`] reports the bytes of the model
+//!   download ([`ModelDownload`]). A download runs on the calling thread,
+//!   fails when no bytes arrive for a minute, and holds its lock no longer
+//!   than that, so the next attempt continues it.
+
+mod download;
 
 use crate::error::{AppError, Result};
 use crate::semantic::embed::SemanticEmbedder;
 use crate::semantic::types::MODEL_BATCH_SIZE;
+use download::ModelSource;
 use fastembed::{
     AutoDevicePolicy, EmbeddingModel, InitOptionsUserDefined, TextEmbedding, TokenizerFiles,
     UserDefinedEmbeddingModel,
 };
-use hf_hub::Cache;
-use hf_hub::api::sync::{ApiBuilder, ApiRepo};
-use std::path::PathBuf;
-use std::sync::OnceLock;
-
 #[cfg(feature = "release-dynamic-ort")]
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// The embedding model: snowflake-arctic-embed-xs (6 layers, 384 dims,
 /// 512-token window; upstream 2e618bd, replacing bge-small-en-v1.5).
 const MODEL: EmbeddingModel = EmbeddingModel::SnowflakeArcticEmbedXS;
-/// The Hugging Face endpoint. fastembed honored `HF_ENDPOINT`; core does
-/// not read the process environment outside [`crate::env::HistoryEnv`].
-const HF_ENDPOINT: &str = "https://huggingface.co";
+
+/// Progress of a model file being downloaded, in bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModelDownload {
+    pub done: u64,
+    pub total: u64,
+}
 
 pub struct FastembedEmbedder {
     model: TextEmbedding,
@@ -82,7 +90,7 @@ impl FastembedEmbedder {
     /// Load (downloading on first use) the snowflake-arctic-embed-xs model into `model_dir`
     /// (normally [`crate::env::HistoryEnv::semantic_model_dir`]).
     ///
-    /// The files are fetched with hf-hub directly instead of fastembed's
+    /// The files are fetched by core instead of fastembed's
     /// `TextEmbedding::try_new`, which let `HF_HOME` relocate the model
     /// (so `clear_semantic_cache` missed it), honored `HF_ENDPOINT`, read
     /// the real `~/.cache/huggingface/token` (sending it as a bearer token)
@@ -91,8 +99,7 @@ impl FastembedEmbedder {
     /// so a pre-downloaded model is reused; the model is built exactly as
     /// `try_new` builds it (same files, pooling, quantization and output).
     ///
-    /// GUI callers must pass `show_download_progress = false`: `true` makes
-    /// hf-hub draw an indicatif progress bar on stderr (upstream CLI only).
+    /// Nothing is written to stderr (upstream's CLI drew a progress bar).
     /// `priority` sizes the inference thread pool, and the first embedder of
     /// the process sets ONNX Runtime up for its priority (upstream 9ee0a03):
     /// with `Background`, one global pool of half the cores at a lower
@@ -104,20 +111,27 @@ impl FastembedEmbedder {
     /// (the GUI's tests) it fails with [`HERMETIC_REFUSAL`] before touching
     /// `model_dir` or the network, also when a caller bypasses the default
     /// embedder factories.
-    pub fn new_in(
+    pub fn new_in(model_dir: PathBuf, priority: EmbedPriority) -> Result<Self> {
+        Self::new_reporting(model_dir, priority, &mut |_| {})
+    }
+
+    /// [`FastembedEmbedder::new_in`], calling `on_download` on this
+    /// thread as the bytes of the model arrive (never when it is already in
+    /// `model_dir`). The four small tokenizer files are not reported.
+    pub fn new_reporting(
         model_dir: PathBuf,
-        show_download_progress: bool,
         priority: EmbedPriority,
+        on_download: &mut dyn FnMut(ModelDownload),
     ) -> Result<Self> {
         refuse_in_hermetic_builds()?;
-        Self::load_in(model_dir, show_download_progress, priority)
+        Self::load_in(model_dir, priority, on_download)
     }
 
     /// The loader behind [`FastembedEmbedder::new_in`], without its guard.
     fn load_in(
         model_dir: PathBuf,
-        show_download_progress: bool,
         priority: EmbedPriority,
+        on_download: &mut dyn FnMut(ModelDownload),
     ) -> Result<Self> {
         let environment = init_onnx_runtime(priority)?;
         let info = TextEmbedding::get_model_info(&MODEL).map_err(to_config_error)?;
@@ -128,11 +142,8 @@ impl FastembedEmbedder {
                 "{MODEL:?} needs external model files, which are not supported"
             )));
         }
-        let repo = model_api_builder(model_dir.clone(), show_download_progress)
-            .build()
-            .map_err(to_config_error)?
-            .model(info.model_code.clone());
-        let files = read_model_files(&repo, &info.model_file)?;
+        let source = ModelSource::new(model_dir.clone(), info.model_code.clone());
+        let files = read_model_files(&source, &info.model_file, on_download)?;
         let mut user_defined = UserDefinedEmbeddingModel::new(files.onnx, files.tokenizer)
             .with_quantization(TextEmbedding::get_quantization_mode(&MODEL));
         user_defined.pooling = TextEmbedding::get_default_pooling_method(&MODEL);
@@ -158,18 +169,16 @@ impl FastembedEmbedder {
     }
 }
 
-/// The production embedder in `model_dir`, quiet (no hf-hub progress bar
-/// on stderr). Every default embedder (semantic worker, agent service,
-/// semantic operations) goes through here, so in tests and `hermetic`
-/// builds it refuses like [`FastembedEmbedder::new_in`]. Upstream's
-/// `new_quiet(priority)`, without lowering the calling thread's priority.
+/// The production embedder in `model_dir`. Every default embedder (semantic
+/// worker, agent service, semantic operations) goes through here, so in
+/// tests and `hermetic` builds it refuses like
+/// [`FastembedEmbedder::new_in`]. Upstream's `new_quiet(priority)`, without
+/// lowering the calling thread's priority.
 pub(crate) fn quiet_embedder_in(
     model_dir: PathBuf,
     priority: EmbedPriority,
 ) -> Result<Box<dyn crate::semantic::embed::SemanticEmbedder>> {
-    Ok(Box::new(FastembedEmbedder::new_in(
-        model_dir, false, priority,
-    )?))
+    Ok(Box::new(FastembedEmbedder::new_in(model_dir, priority)?))
 }
 
 /// The error of [`FastembedEmbedder::new_in`] in tests and `hermetic`
@@ -193,17 +202,7 @@ fn refuse_in_hermetic_builds() -> Result<()> {
 /// (`#[ignore]` plus `CLAUDE_HISTORY_NETWORK_TESTS=1`).
 #[cfg(test)]
 pub(crate) fn real_model_for_network_test(model_dir: PathBuf) -> Result<FastembedEmbedder> {
-    FastembedEmbedder::load_in(model_dir, false, EmbedPriority::Background)
-}
-
-/// The hf-hub API over the cache in `model_dir` only: the fixed public
-/// endpoint and no token (`with_token(None)` drops the token `from_cache`
-/// looks for beside `model_dir`, inside core's own cache namespace).
-fn model_api_builder(model_dir: PathBuf, show_download_progress: bool) -> ApiBuilder {
-    ApiBuilder::from_cache(Cache::new(model_dir))
-        .with_token(None)
-        .with_endpoint(HF_ENDPOINT.to_string())
-        .with_progress(show_download_progress)
+    FastembedEmbedder::load_in(model_dir, EmbedPriority::Background, &mut |_| {})
 }
 
 struct ModelFiles {
@@ -212,16 +211,18 @@ struct ModelFiles {
 }
 
 /// The files `TextEmbedding::try_new` reads (the model and the four
-/// tokenizer files), from the cache or downloaded into it.
-fn read_model_files(repo: &ApiRepo, model_file: &str) -> Result<ModelFiles> {
-    let read = |file: &str| -> Result<Vec<u8>> {
-        let path = repo.get(file).map_err(|error| {
-            AppError::ConfigError(format!("Failed to retrieve {file}: {error}"))
-        })?;
-        Ok(std::fs::read(path)?)
-    };
+/// tokenizer files), from the cache or downloaded into it. Only the model's
+/// download is reported.
+fn read_model_files(
+    source: &ModelSource,
+    model_file: &str,
+    on_download: &mut dyn FnMut(ModelDownload),
+) -> Result<ModelFiles> {
+    let onnx = std::fs::read(source.fetch(model_file, on_download)?)?;
+    let read =
+        |file: &str| -> Result<Vec<u8>> { Ok(std::fs::read(source.fetch(file, &mut |_| {})?)?) };
     Ok(ModelFiles {
-        onnx: read(model_file)?,
+        onnx,
         tokenizer: TokenizerFiles {
             tokenizer_file: read("tokenizer.json")?,
             config_file: read("config.json")?,
@@ -543,13 +544,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let model_dir = temp.path().join("semantic").join("fastembed");
         for priority in [EmbedPriority::Foreground, EmbedPriority::Background] {
-            for progress in [false, true] {
-                let error = match FastembedEmbedder::new_in(model_dir.clone(), progress, priority) {
-                    Ok(_) => panic!("the real model must not load in tests"),
-                    Err(error) => error.to_string(),
-                };
-                assert!(error.contains(HERMETIC_REFUSAL), "{error}");
-            }
+            let error = match FastembedEmbedder::new_in(model_dir.clone(), priority) {
+                Ok(_) => panic!("the real model must not load in tests"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(HERMETIC_REFUSAL), "{error}");
             let error = match quiet_embedder_in(model_dir.clone(), priority) {
                 Ok(_) => panic!("the real model must not load in tests"),
                 Err(error) => error.to_string(),
@@ -648,30 +647,6 @@ mod tests {
     }
 
     #[test]
-    fn model_api_uses_only_the_model_dir_cache_the_public_endpoint_and_no_token() {
-        // fastembed's try_new read HF_HOME / HF_ENDPOINT and the real
-        // ~/.cache/huggingface/token. The builder must not depend on any of
-        // them; even a token placed where hf-hub looks for one beside the
-        // cache is ignored.
-        let temp = tempfile::tempdir().unwrap();
-        let semantic = temp.path().join("semantic");
-        let model_dir = semantic.join("fastembed");
-        std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::write(semantic.join("token"), "hf_secret_token").unwrap();
-
-        let debug = format!("{:?}", model_api_builder(model_dir.clone(), false));
-
-        assert!(debug.contains("token: None"), "{debug}");
-        assert!(!debug.contains("hf_secret_token"), "{debug}");
-        assert!(debug.contains(&format!("path: {model_dir:?}")), "{debug}");
-        assert!(
-            debug.contains("endpoint: \"https://huggingface.co\""),
-            "{debug}"
-        );
-        assert!(debug.contains("progress: false"), "{debug}");
-    }
-
-    #[test]
     fn model_files_are_read_from_the_model_dir_cache_layout() {
         // The layout fastembed's try_new used under `with_cache_dir`, so a
         // model downloaded before keeps being used (no network here: every
@@ -697,11 +672,10 @@ mod tests {
             std::fs::write(&path, format!("<{file}>")).unwrap();
         }
 
-        let repo = model_api_builder(model_dir, false)
-            .build()
-            .unwrap()
-            .model(info.model_code.clone());
-        let read = read_model_files(&repo, &info.model_file).unwrap();
+        let source = ModelSource::new(model_dir, info.model_code.clone());
+        let mut downloads = 0;
+        let read = read_model_files(&source, &info.model_file, &mut |_| downloads += 1).unwrap();
+        assert_eq!(downloads, 0, "nothing was downloaded");
 
         assert_eq!(read.onnx, b"<onnx/model.onnx>");
         assert_eq!(read.tokenizer.tokenizer_file, b"<tokenizer.json>");

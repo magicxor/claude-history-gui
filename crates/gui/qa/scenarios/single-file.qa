@@ -21,9 +21,9 @@ expect dialog == none
 set-stdout none
 key ctrl-r
 expect dialog == none
-key ctrl-f
+key alt-r
 expect dialog == none
-key ctrl-x
+action history::Delete
 expect dialog == none
 key f2
 expect dialog == none

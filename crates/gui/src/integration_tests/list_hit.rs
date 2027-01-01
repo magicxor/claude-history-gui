@@ -1,16 +1,21 @@
 //! The list's search hit in the previewed conversation (upstream 411e227
 //! list preview; L-109, DESIGN §9.8a): the debounced preview of a search
 //! result opens at its hit, a refined query re-anchors it without a new
-//! build, a cleared query or a `/` search drops the hit's highlights.
+//! build, a cleared query or a search within it drops the hit's highlights.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use claude_history_core::browser::ListHit;
+use claude_history_core::display_format::HighlightQuery;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px};
 
 use super::{probe, render, viewer_of};
+use crate::keymap::NEXT_MATCH_KEY;
+use crate::list::rows::{RowContext, build_row_model, literal_mode};
+use crate::model::{HitOrigin, OpenRequest, RevealHit, RevealKind, RevealRequest};
 use crate::test_support::TestWorld;
-use crate::test_support::fixtures_list::{ListFixture, SessionSpec};
+use crate::test_support::fixtures_list::{ListFixture, SessionSpec, install_fake_embedder};
 use crate::test_support::fixtures_viewer::wait_viewer_ready;
 use crate::viewer::ViewerPane;
 use crate::viewer::nav;
@@ -286,10 +291,10 @@ fn l109_typing_more_re_anchors_without_a_rebuild(cx: &mut TestAppContext) {
     });
 }
 
-/// L-109: a `/` search replaces the hit's highlights; clearing the list's
+/// L-109: a search within the conversation replaces the hit's highlights; clearing the list's
 /// query drops them and leaves the conversation where it is.
 #[gpui_kit::test]
-fn l109_a_find_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
+fn l109_a_search_within_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
     let (world, path) = dialogue_world(30);
     let f = ListFixture::open_loaded(cx, &world, &[]);
     f.type_text(cx, "token");
@@ -313,7 +318,7 @@ fn l109_a_find_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
         );
     });
 
-    // Again at the hit, then `/` in the viewer.
+    // Again at the hit, then a search within the conversation.
     f.type_text(cx, "token");
     let viewer = preview(cx, &f);
     assert!(cx.read(|cx| viewer.read(cx).hit_matches().is_some()));
@@ -322,15 +327,109 @@ fn l109_a_find_or_a_cleared_query_drops_the_hit(cx: &mut TestAppContext) {
     })
     .unwrap();
     render(cx, f.handle);
-    f.press(cx, "/");
+    f.press(cx, "secondary-f");
     cx.simulate_input(f.handle, "tunnel");
     render(cx, f.handle);
     cx.read(|cx| {
         let viewer = viewer.read(cx);
-        assert!(viewer.list_hit().is_none(), "the find replaced the hit");
+        assert!(viewer.list_hit().is_none(), "the search replaced the hit");
         assert!(viewer.hit_matches().is_none());
-        assert_eq!(viewer.view_search().count(), 2);
+        assert_eq!(viewer.found().map(|found| found.total), Some(2));
     });
+
+    // The list's hit covers the search; Ctrl+F in the list goes back to it.
+    f.press(cx, "secondary-1");
+    f.press(cx, "escape");
+    f.type_text(cx, "token");
+    let viewer = preview(cx, &f);
+    assert!(cx.read(|cx| viewer.read(cx).hit_matches().is_some()));
+    f.press(cx, "secondary-f");
+    f.wait_idle(cx);
+    render(cx, f.handle);
+    cx.read(|cx| {
+        let viewer = viewer.read(cx);
+        assert!(viewer.list_hit().is_none(), "the search is shown again");
+        assert_eq!(viewer.found().map(|found| found.total), Some(2));
+    });
+}
+
+/// §9.8a: the list's hit covers the counter of a Within search together with
+/// its matches; F3 goes on with the search, and erasing the list's query
+/// brings the matches back but leaves a hit Deep search opened.
+#[gpui_kit::test]
+fn the_lists_hit_covers_the_within_counter(cx: &mut TestAppContext) {
+    let (world, path) = dialogue_world(30);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    let viewer = preview(cx, &f);
+    f.press(cx, "secondary-f");
+    cx.simulate_input(f.handle, "tunnel");
+    // The status bar's counter, the panel's, the hit's query.
+    let state = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        render(cx, f.handle);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            (
+                v.qa_probe("viewer.search.counter", cx).unwrap(),
+                v.agent_panel().read(cx).match_counter(),
+                v.list_hit().map(|hit| hit.query.clone()),
+            )
+        })
+    };
+    let at = |status: &str, panel: &str, hit: Option<&str>| {
+        (status.to_string(), panel.to_string(), hit.map(String::from))
+    };
+    preview(cx, &f);
+    assert_eq!(state(cx), at("1/2", "1/2", None));
+
+    f.press(cx, "secondary-1");
+    f.type_text(cx, "token");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("", "2 matches", Some("token")));
+    f.press(cx, NEXT_MATCH_KEY);
+    assert_eq!(state(cx), at("2/2", "2/2", None));
+
+    // The list's hit again, then its query erased.
+    f.press(cx, "secondary-1");
+    f.press(cx, "escape");
+    f.type_text(cx, "rotate");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("", "2 matches", Some("rotate")));
+    f.press(cx, "escape");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("2/2", "2/2", None));
+
+    // A Deep search hit does not go with the list's query.
+    f.type_text(cx, "token");
+    preview(cx, &f);
+    let target = cx.read(|cx| viewer.read(cx).target().cloned()).unwrap();
+    let reveal = RevealRequest {
+        path,
+        full_ref: None,
+        kind: RevealKind::AgentOrdinal {
+            ordinal: 34,
+            hint: Default::default(),
+        },
+        hit: Some(RevealHit {
+            hit: ListHit {
+                query: "restarted".to_string(),
+                evidence: None,
+            },
+            last_ordinal: 34,
+            origin: HitOrigin::DeepSearch,
+        }),
+    };
+    cx.update_window(f.handle, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            let req = OpenRequest::new(target, false).with_reveal(reveal);
+            ws.open_request(req, true, window, cx)
+        })
+    })
+    .unwrap();
+    assert_eq!(state(cx), at("", "2 matches", Some("restarted")));
+    f.press(cx, "escape");
+    preview(cx, &f);
+    assert_eq!(state(cx), at("", "2 matches", Some("restarted")));
 }
 
 /// L-109: a double-click on the row of the conversation shown, within the
@@ -453,6 +552,109 @@ fn a_click_on_the_shown_row_brings_its_hit_back(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| viewer.read(cx).list_state().logical_scroll_top().item_ix) > 0);
     assert_hit_in_view(cx, &f, &viewer);
     // Erasing a Deep search query drops only a hit a Deep search opened.
-    viewer.update(cx, |viewer, cx| viewer.clear_reveal_hit(cx));
+    viewer.update(cx, |viewer, cx| {
+        viewer.drop_hit_of(HitOrigin::DeepSearch, cx)
+    });
     assert!(cx.read(|cx| viewer.read(cx).list_hit().is_some()));
+}
+
+/// The highlighted pieces of the selected row's preview and context lines.
+fn row_highlights(f: &ListFixture, cx: &TestAppContext) -> Vec<String> {
+    f.read(cx, |list, _| {
+        let browser = list.browser();
+        let query = HighlightQuery::parse(browser.query());
+        let ctx = RowContext {
+            query: &query,
+            now: chrono::Local::now(),
+            literal: literal_mode(browser.query()),
+            multiple_sources: false,
+            pane_width_px: 900.0,
+            rem_px: 16.0,
+        };
+        let row = build_row_model(browser, browser.selected().unwrap(), &ctx).unwrap();
+        [Some(row.preview), row.context]
+            .into_iter()
+            .flatten()
+            .flat_map(|line| {
+                let pieces = line.highlights.iter();
+                pieces
+                    .map(|&(start, end)| line.text[start..end].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    })
+}
+
+/// (fork) Letter case never matters in the list's literals: the session is
+/// found, its row and the previewed transcript highlight the text as it is
+/// written, in both search modes.
+#[gpui_kit::test]
+fn literals_in_another_letter_case_are_found_and_highlighted(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    let mut messages = filler(6);
+    messages.push(("user", "raise the max_tokens limit please".to_string()));
+    messages.push(("assistant", "вот ПРОВЕРКА поиска в тексте".to_string()));
+    let path = session(&world, 1, &messages, 1);
+    let decoy = [
+        ("user", "raise the max tokens limit".to_string()),
+        ("assistant", "проверка другого поиска".to_string()),
+    ];
+    session(&world, 2, &decoy, 48);
+    ListFixture::init_app(cx, &world, &[]);
+    install_fake_embedder(cx);
+    let f = ListFixture::open_loaded(cx, &world, &[]);
+    for (semantic, queries) in [
+        (
+            false,
+            [
+                ("MAX_TOKENS", "max_tokens"),
+                ("raise \"Max_Tokens Limit\"", "max_tokens limit"),
+                ("\"Проверка Поиска\"", "ПРОВЕРКА поиска"),
+            ],
+        ),
+        (
+            true,
+            [
+                ("raise \"MAX_TOKENS\"", "max_tokens"),
+                ("\"Max_Tokens Limit\"", "max_tokens limit"),
+                ("тексте \"Проверка Поиска\"", "ПРОВЕРКА поиска"),
+            ],
+        ),
+    ] {
+        if semantic {
+            f.press(cx, "ctrl-t");
+        }
+        for (query, written) in queries {
+            f.type_text(cx, query);
+            let viewer = preview(cx, &f);
+            assert_eq!(
+                f.paths(cx),
+                std::slice::from_ref(&path),
+                "{query} semantic {semantic}"
+            );
+            let row = row_highlights(&f, cx);
+            assert!(row.iter().any(|piece| piece == written), "{query}: {row:?}");
+            let matches: Vec<(String, Emphasis)> = cx.read(|cx| {
+                let viewer = viewer.read(cx);
+                let items = viewer.items().unwrap();
+                let matches = viewer.hit_matches().expect("highlighted");
+                let texts = matches.iter().flat_map(|(&item, matches)| {
+                    let segments = &items[item].segments;
+                    matches.iter().map(move |(segment, range, emphasis)| {
+                        (
+                            segments[*segment].text[range.clone()].to_string(),
+                            *emphasis,
+                        )
+                    })
+                });
+                texts.collect()
+            });
+            assert!(
+                matches.contains(&(written.to_string(), Emphasis::Hit)),
+                "{query} semantic {semantic}: {matches:?}"
+            );
+            f.press(cx, "escape");
+            f.wait_idle(cx);
+        }
+    }
 }

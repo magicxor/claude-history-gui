@@ -109,6 +109,7 @@ pub use generation::{Generation, ProjectView};
 
 use crate::env::HistoryEnv;
 use crate::history::{Conversation, Workspace};
+use crate::search::query::ParsedQuery;
 use crate::time_filter::TimeFilter;
 use chrono::{DateTime, Local};
 use rayon::prelude::*;
@@ -688,22 +689,22 @@ impl SearchIndex {
         &self.cards
     }
 
-    /// Starts `query` over the documents for which `scope` holds. With
+    /// Starts the query `parsed` over the documents for which `scope` holds. With
     /// `user_only`, a document is its own text alone (`Conversation::
     /// own_text`): every word and literal must occur there, and title,
     /// summary and project neither match nor score.
     pub fn search<'a>(
         &'a self,
-        query: &str,
+        parsed: &ParsedQuery,
         now: DateTime<Local>,
         scope: &(dyn Fn(u32) -> bool + Sync),
         user_only: bool,
     ) -> search::Ranking<'a> {
         if user_only {
             let own = &self.own;
-            search::search(&own.index, &own.docs, own, query, now, scope)
+            search::search(&own.index, &own.docs, own, parsed, now, scope)
         } else {
-            search::search(&self.index, &self.docs, self, query, now, scope)
+            search::search(&self.index, &self.docs, self, parsed, now, scope)
         }
     }
 

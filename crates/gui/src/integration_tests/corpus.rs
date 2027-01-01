@@ -8,13 +8,15 @@ use gpui_kit::{AppContext as _, SharedString, TestAppContext};
 
 use super::{has_dialog, render, settle, shown_path, viewer_of, wait_for};
 use crate::actions::*;
-use crate::deep_search::results::{Body, hit_element_id};
+use crate::deep_search::results::{Body, hit_element_id, hit_key};
 use crate::globals::last_toast;
 use crate::notify::{last_toast_actions, toast_log};
 use crate::ops::rename::LastRename;
 use crate::test_support::fixtures_agent::{agent_corpus, outline_session};
 use crate::test_support::fixtures_list::{ListFixture, install_failing_embedder};
-use crate::test_support::fixtures_ops::{OpsFixture, claude_session, write_gui_config};
+use crate::test_support::fixtures_ops::{
+    OpsFixture, bind_delete_key, claude_session, write_gui_config,
+};
 use crate::test_support::fixtures_viewer::{single_file_viewer, wait_viewer_ready};
 use crate::test_support::{TestWorld, fault, open_main, open_single_file, synth};
 
@@ -250,10 +252,7 @@ fn d011_a_hit_opens_at_its_message(cx: &mut TestAppContext) {
     render(cx, handle);
     assert!(hit.anchors.iter().all(|anchor| anchor.starts_with("ma_")));
     assert!(!hit.anchors.is_empty());
-    let button = format!(
-        "deep-results-copy-anchor-{}-m{}-m{}",
-        hit.conversation_ref, hit.focus.0, hit.focus.1
-    );
+    let button = format!("deep-results-copy-anchor-{}", hit_key(&hit));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(SharedString::from(button), cx);
@@ -354,6 +353,7 @@ fn x023_errors_show_their_texts_and_recovery(cx: &mut TestAppContext) {
     // Delete failure: `Failed to delete session <path>: <e>`, the row stays.
     let guard = fault::undeletable(&path);
     f.select(cx, &path);
+    bind_delete_key(cx);
     f.press(cx, "ctrl-x");
     wait_dialog(cx, handle);
     f.press(cx, "y");

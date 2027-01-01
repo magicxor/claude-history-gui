@@ -15,6 +15,7 @@ use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
 };
 
+use crate::qa_ext::QaExt as _;
 use crate::widgets::segmented as segmented_widget;
 
 /// A callback with the picked index.
@@ -61,9 +62,11 @@ pub fn segmented(
     let mut group = segmented_widget::group(id);
     for (ix, segment) in segments.into_iter().enumerate() {
         let on_pick = on_pick.clone();
+        let qa_id = format!("{id}:{}", segment.label.to_lowercase());
         let button = Button::new(SharedString::from(format!("{id}-{ix}")))
             .label(segment.label)
-            .xsmall();
+            .xsmall()
+            .qa_id(qa_id);
         let mut button = segmented_widget::segment(button, ix == current, cx)
             .disabled(segment.disabled)
             .on_click(move |_, window, cx| on_pick(ix, window, cx));

@@ -54,9 +54,10 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
   `--all-kinds` lists them, tagged `sub`). Claude Code's internal helper agents (prompt suggestions, compaction) are
   skipped.
 * Search as you type. **Lexical** search (with highlighted matches and a literal mode for quoted text) or
-  **semantic** search (local embedding model, snowflake-arctic-embed-xs, about 90 MB, downloaded on first use; it answers from the conversations embedded
-  so far while it embeds new ones in the background, and falls back to lexical while nothing embedded matches).
-  Ctrl+T toggles the mode.
+  **semantic** search (local embedding model, snowflake-arctic-embed-xs, about 90 MB, downloaded automatically; conversations
+  are embedded in the background, and a search answers from those embedded so far, or lexically while none of them matches).
+  Ctrl+T toggles the mode. Letter case never matters in the app's searches: `MAX_TOKENS` and `"Max_Tokens"` find
+  `max_tokens`.
 * While you search, the selected result opens in the viewer at the match: scrolled to a line that matches the query
   (for a semantic result, the passage its row shows), with that message marked and the query's matches
   highlighted. Typing more moves it to the new match.
@@ -86,7 +87,7 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
   tool calls into a sentence such as "Ran 5 shell commands"; Calls lists each call on one line, such as
   `Bash: cargo test`, without its result; a click on a summary row expands that group into its calls and results,
   a click on a calls row just that call and its result), thinking and subagent blocks, timestamps, tool outputs.
-* In-conversation search (`/`, `n`/`N`), message navigation, outline, per-message copy, focus-viewer mode.
+* Search within the conversation (Ctrl+F, F3 / Shift+F3; see the agent panel), message navigation, outline, per-message copy, focus-viewer mode.
 * Subagents and forks: the header of a session names its subagents and `/btw` forks (`s` or a click picks one to
   open), and the header of a subagent or fork names the session it came from (Shift+P or a click opens it), for
   Codex subagent threads too. Esc and `q` walk back through the conversations opened this way before they
@@ -96,8 +97,11 @@ All screenshots show a synthetic fixture corpus (`crates/gui/tests/fixtures/qa-h
 **Deep search and the agent protocol**
 * A **Deep search** tab runs every `agent search` option (lexical, semantic, exact, hybrid; flat or grouped
   results) with evidence cards, open-at-hit and cancel.
-* A viewer **agent panel** with **Outline**, **Within** (search inside one conversation) and **Read** (message
-  ranges). Every result can show the exact text the CLI would print.
+* A viewer **agent panel** with **Within** (Ctrl+F: search inside the open conversation), **Outline** and **Read**
+  (message ranges). Within searches while you type in the Lexical (all your words in one message) and Exact modes,
+  finds and highlights every match and steps through them with F3 / Shift+F3; Semantic and Hybrid run on Enter and
+  update their results while the conversation is being indexed.
+  Every result can show its text in the agent protocol, as the CLI prints it.
 * The same protocol runs headless as `claude-history-gui agent ...`.
 
 **Session actions**
@@ -131,7 +135,7 @@ log, show the projects directory, delete a conversation by session ID, check for
 * Themes: follow the system, Light or Dark (View > Theme, Settings, palette).
 * A Settings dialog (General, Display, Search, Keys, Resume, Agent) that edits `gui.toml` only; every field shows
   where its value comes from. Resume, Fork, Rename, Delete, Refresh, Show automated and subagent
-  conversations and Search only your own messages keys are rebindable.
+  conversations and Search only your own messages keys are rebindable; Delete has none until you set one.
 * Window layout, workspace and view defaults are remembered between runs.
 
 The full parity checklist with one row per upstream behavior is in [`docs/FEATURES.md`](docs/FEATURES.md).
@@ -232,7 +236,10 @@ conversation's semantic turns as JSON lines to PATH without opening a window.
 ### Agent subcommand (headless)
 
 `claude-history-gui agent search|within|read|outline ...` speaks the same protocol as the original CLI's
-`claude-history agent ...` (same output and exit codes, no window):
+`claude-history agent ...` (same output and exit codes, no window). One rule differs from the searches in the app, for
+compatibility with the original CLI: a quoted phrase, the phrase of `--exact` or a word with `_` that contains a capital
+letter matches that exact letter case only (`"max_tokens"` finds `MAX_TOKENS`, `"MAX_TOKENS"` does not find
+`max_tokens`).
 
 | Command | Arguments | Options |
 |---|---|---|
@@ -267,16 +274,26 @@ This section is about the GUI's search box and the `--generate-semantic-cache` f
 
 Semantic search finds conversations by meaning, so `fix flaky reconnect after laptop sleep` can find a
 conversation that never uses those exact words. Results blend meaning with keyword matches and show the passage
-that matched best. It runs entirely on your machine: the first semantic search downloads the embedding model,
-[snowflake-arctic-embed-xs](https://huggingface.co/Snowflake/snowflake-arctic-embed-xs) (about 90 MB), to `~/.cache/claude-history-gui/semantic/fastembed`.
+that matched best. It runs entirely on your machine. When the embedding model,
+[snowflake-arctic-embed-xs](https://huggingface.co/Snowflake/snowflake-arctic-embed-xs) (about 90 MB), is missing, the app downloads it
+to `~/.cache/claude-history-gui/semantic/fastembed`, with the progress at the bottom of the list. Without a connection it tries again
+later; everything else works meanwhile.
 
 **Indexing.** Each conversation has to be embedded before semantic search can find it. Embedding never blocks you:
 
-* While the app is open, new conversations are embedded in the background, newest first, at low priority on half
-  the CPU cores. Startup, the list and keyword search never wait for it.
+* While the app is open, new conversations are embedded in the background, whatever the search mode, newest first,
+  at low priority on half the CPU cores. Startup, the list and keyword search never wait for it. This covers the
+  dialogue (and a short overview of each conversation), not thinking or tool calls and their output.
 * Semantic searches answer right away from the conversations embedded so far. The footer shows `sem indexing` with
   progress, and the results refresh when it finishes.
 * If nothing embedded matches yet, exact keyword matches are shown instead.
+* To turn this off, use Settings > Search > Index in the background (`[gui] background_indexing = false` in
+  `gui.toml`). The model is then downloaded, and conversations are embedded, when you first search semantically.
+
+**Very large histories.** The index holds 40,000 passages (a passage is up to 2,400 characters of a conversation). A
+larger history is covered from the newest conversation backwards, and each new conversation displaces the oldest one.
+Semantic mode then shows an icon beside the count that says how many conversations are left out; Lexical mode finds
+them. Another 10,000 passages are kept for the tool output and thinking of conversations you search in the Within tab.
 
 Background embedding only runs while the app is open. To embed everything at once, use Tools > Generate semantic
 cache (or start with `--generate-semantic-cache`, which opens that dialog). Run it again any time; it only embeds
@@ -285,12 +302,17 @@ old model download is removed. Codex exec runs and subagent transcripts are neve
 finds them.
 
 **Exact text.** Quoted text works in semantic mode too: `deployment "DEPLOYMENT_TOKEN"` finds conversations about
-deployment whose matching passage also contains `DEPLOYMENT_TOKEN`. A query that is only quoted text returns exact
-matches, newest first.
+deployment whose matching passage also contains `DEPLOYMENT_TOKEN`, in any letter case. A query that is only quoted text
+returns exact matches, newest first.
 
 **Deep search.** Its semantic and hybrid modes rank what is already embedded and never start embedding themselves,
-so indexing never slows a search down. Searching within one conversation embeds at most 32 of its missing passages.
-Run Generate semantic cache first to make sure everything is covered.
+so indexing never slows a search down. Run Generate semantic cache first to make sure that everything the index has
+room for is covered.
+
+**Within one conversation.** Semantic and Hybrid in the Within tab also search thinking, tool calls and results, and
+subagents, which are embedded when you search the conversation: what is found so far shows at once and the results
+update until everything is indexed. You can cancel at any time; what was embedded is kept. (The headless `agent within`
+embeds at most 32 missing passages per call.)
 
 **Switching modes.** Ctrl+T toggles between lexical and semantic search in the list.
 
@@ -331,7 +353,8 @@ command palette.
 | Ctrl/Cmd+A | Select all transcript text (viewer) |
 | Ctrl+S | Semantic result details |
 | Ctrl/Cmd+Shift+R | Reveal in file manager |
-| Ctrl/Cmd+Shift+I | Search within conversation (agent panel) |
+| Ctrl/Cmd+F, Ctrl/Cmd+Shift+I | Search within conversation (agent panel) |
+| F3 / Shift+F3 (Cmd+G / Cmd+Shift+G on macOS) | Next / previous match within the conversation |
 | Ctrl/Cmd+Shift+M | Read range (agent panel) |
 | Ctrl/Cmd+Shift+L | Debug log |
 
@@ -348,10 +371,11 @@ command palette.
 | Tab | Toggle scope All / Workspace (needs a workspace) |
 | Ctrl+T | Toggle Lexical / Semantic |
 | Shift+F10, Menu | Row context menu |
-| Ctrl+R / Ctrl+F / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable) |
+| Ctrl+R / Alt+R / F2 / Ctrl+L | Resume / Fork / Rename / Refresh (rebindable) |
+| (no key) | Delete: context menu, Session menu or command palette; a key can be set (below) |
 | Ctrl+G | Show / hide automated and subagent conversations (rebindable) |
 | Alt+U | Search only your own messages, or everything again (rebindable; lexical search) |
-| Ctrl+E, Ctrl+B, Ctrl+F, Alt+B, Alt+F, Ctrl+K, Ctrl+U, Ctrl+W | Emacs-style editing in the search field (Ctrl+F moves right unless Fork is on Ctrl+F) |
+| Ctrl+E, Ctrl+B, Alt+B, Alt+F, Ctrl+K, Ctrl+U, Ctrl+W | Emacs-style editing in the search field |
 
 **Viewer**
 
@@ -362,8 +386,6 @@ command palette.
 | PageDown / PageUp | Page down / up |
 | g / Home, Shift+G / End | Top / bottom |
 | Shift+J or `]`, Shift+K or `[` | Next / previous message |
-| `/` | Find in conversation (words match like the list search); Enter commits, Esc cancels, Ctrl+U clears |
-| n / Shift+N, F3 / Shift+F3 (Cmd+G / Cmd+Shift+G on macOS) | Next / previous match |
 | t | Cycle tool display (Off, Summary, Calls, Truncated, Full) |
 | Shift+T | Toggle thinking and subagents |
 | i | Toggle timestamps |
@@ -375,9 +397,10 @@ command palette.
 | o | Outline |
 | s | Subagents and forks of the session (pick one to open; main window) |
 | Shift+P | Open the parent conversation of a subagent or fork (main window) |
-| Esc | Unwind: clear search, leave message navigation, then back to the conversation this one was opened from (`s`, Shift+P), else to the list |
+| Esc | Unwind: leave message navigation, clear the search within the conversation, then back to the conversation this one was opened from (`s`, Shift+P), else to the list |
 | q | Back to the conversation this one was opened from, else to the list |
-| Ctrl+R / Ctrl+F / F2 / Ctrl+X / Ctrl+L | Resume / Fork / Rename / Delete / Refresh (rebindable; not in single-file windows) |
+| Ctrl+R / Alt+R / F2 / Ctrl+L | Resume / Fork / Rename / Refresh (rebindable; not in single-file windows) |
+| (no key) | Delete: `⋯` menu, Session menu or command palette; a key can be set (below; not in single-file windows) |
 
 **Deep search, agent panel and dialogs**
 
@@ -387,6 +410,7 @@ command palette.
 | Down / Up | Next / previous hit (results) |
 | Enter, Ctrl/Cmd+Enter | Open the hit (Ctrl/Cmd+Enter also focuses the viewer) |
 | Esc | Cancel a running search, clear the query, then return to Conversations |
+| Enter | Within: next match (Lexical, Exact) or run the search (Semantic, Hybrid) |
 | Down or j / Up or k, Enter | Agent panel rows: move, reveal |
 | Esc | Agent panel: clear input, cancel, focus transcript |
 | y / n | Confirm / cancel in destructive confirmations (Enter does not confirm) |
@@ -397,6 +421,12 @@ command palette.
 The seven rebindable keys come from `[keys]` in `gui.toml` or `config.toml` (`resume`, `fork`, `rename`,
 `delete`, `refresh`, `all_kinds`, `user_only`; syntax such as `ctrl+r`, `f2`). Ctrl+C, Ctrl+V, Ctrl+A, Ctrl+Z, Ctrl+Y and Ctrl+W are rejected as reserved for
 clipboard and editing, so the CLI's default `user_only = "ctrl+v"` is not used here: the GUI's default is Alt+U.
+Fork is Alt+R, not the CLI's Ctrl+F, which searches within the conversation; a configuration that puts Fork (or
+another action) on Ctrl+F still wins in the list and the transcript, and the app says so once.
+Delete has no key by default, not the CLI's Ctrl+X, which only cuts text here. Set one in Settings > Keys or with
+`delete = "ctrl+x"`; a `delete` key in `config.toml` works too. `delete = "none"` in `gui.toml` (type `none` in
+Settings > Keys) turns the key of `config.toml` off for the GUI. Only `gui.toml` may say `none`: the CLI cannot read
+it, so it is rejected in `config.toml`.
 Ctrl+W deletes a word in text fields and never closes a window.
 
 ## Configuration and data
@@ -405,7 +435,7 @@ Ctrl+W deletes a word in text fields and never closes a window.
 |---|---|
 | `~/.config/claude-history/config.toml` | the original CLI's settings; **read only** here, shared with the CLI |
 | `~/.config/claude-history/gui.toml` | the GUI's settings: a `[gui]` table plus overrides of `[display]`, `[resume]`, `[keys]`, `[tui]`, `[search]`, `[agent]`; written only by the Settings dialog (changed keys only, comments kept) |
-| `~/.local/state/claude-history-gui/state.json` | window bounds, pane widths, last workspace and recent folders, view defaults |
+| `~/.local/state/claude-history-gui/state.json` | window bounds, pane widths, last workspace and recent folders, view defaults, search modes and sort orders |
 | `~/.local/state/claude-history-gui/debug.log` | debug log |
 | `~/.cache/claude-history-gui/` | the list's index (`v3/roots-<hash>/`: the cards and search index the list reads), and the semantic cache and embedding model (the conversation caches of v0.1.1 and earlier are removed after the first index update) |
 
@@ -415,7 +445,7 @@ is not remembered. An invalid file shows a dialog naming it (Quit / Continue wit
 
 `[gui]` keys in `gui.toml`: `theme` (`system`, `light`, `dark`), `terminal` (`auto`, `wt`, `cmd`, `terminal`,
 `osascript`, a Linux emulator name, or a template with `{cwd}`, `{args}`, `{cmd}`), `claude_path`, `pi_path`,
-`omp_path`, `codex_path`, `copilot_path`, `default_workspace`, `restore_session`. `[resume] default_args` (Claude),
+`omp_path`, `codex_path`, `copilot_path`, `default_workspace`, `restore_session`, `background_indexing`. `[resume] default_args` (Claude),
 `[resume.codex] default_args` (Codex) and `[resume.copilot] default_args` (Copilot) hold extra arguments for Resume
 and Fork.
 

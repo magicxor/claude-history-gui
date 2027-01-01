@@ -16,7 +16,9 @@ use crate::agent::test_support::{assistant_jsonl_line as assistant, user_jsonl_l
 use crate::env::HistoryEnv;
 use crate::history;
 use crate::search;
+use crate::search::literal::LetterCase;
 use crate::search::mode::SearchMode;
+use crate::search::query::ParsedQuery;
 use std::path::{Path, PathBuf};
 
 /// The explicit-keys code paths never consult the environment; an empty
@@ -305,6 +307,7 @@ fn within_read_ref_can_drive_focused_read() {
         config_mode: None,
         tui_semantic_search: None,
         budget: None,
+        letter_case: LetterCase::Smart,
     };
     let within = agent::search::format_agent_output(&agent::search::run_within_search(
         &within_request,
@@ -475,6 +478,7 @@ fn tool_result_read_recipe_replays_without_manual_flags() {
         config_mode: None,
         tui_semantic_search: None,
         budget: None,
+        letter_case: LetterCase::Smart,
     };
     let within = agent::search::format_agent_output(&agent::search::run_within_search(
         &within_request,
@@ -536,6 +540,7 @@ fn semantic_read_ref_uses_canonical_assistant_ordinal() {
         config_mode: None,
         tui_semantic_search: None,
         budget: None,
+        letter_case: LetterCase::Smart,
     };
     let within = agent::search::format_agent_output(&agent::search::run_within_search(
         &within_request,
@@ -593,6 +598,7 @@ fn semantic_read_ref_skips_assistant_image_only_ordinal() {
         config_mode: None,
         tui_semantic_search: None,
         budget: None,
+        letter_case: LetterCase::Smart,
     };
     let within = agent::search::format_agent_output(&agent::search::run_within_search(
         &within_request,
@@ -638,7 +644,7 @@ fn global_search_finds_progress_only_subagent_evidence() {
     let ranked = search::agent_search(
         &conversations,
         &searchable,
-        "\"subagent_unique_needle\"",
+        &ParsedQuery::parse("\"subagent_unique_needle\"", LetterCase::Smart),
         chrono::Local::now(),
     );
     let request = agent::search::AgentSearchRequest {
@@ -653,6 +659,7 @@ fn global_search_finds_progress_only_subagent_evidence() {
         all_hits: false,
         budget: None,
         user_only: false,
+        letter_case: LetterCase::Smart,
     };
     let output =
         agent::search::run_global_lexical_search(&request, &conversations, &keys, &ranked, |key| {
@@ -1086,6 +1093,7 @@ fn semantic_progress_hit_read_recipe_enables_subagents() {
         config_mode: None,
         tui_semantic_search: None,
         budget: None,
+        letter_case: LetterCase::Smart,
     };
     let rendered = agent::search::format_agent_output(&agent::search::run_within_search(
         &within_request,

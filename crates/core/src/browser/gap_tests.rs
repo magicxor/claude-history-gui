@@ -5,6 +5,7 @@
 
 use super::corpus::CorpusEdit;
 use super::test_helpers::*;
+use super::types::parse_list_query;
 use super::*;
 use crate::history::LoaderMessage;
 use crate::history::model::SourceKind;
@@ -1121,7 +1122,7 @@ fn apply_renamed_is_equivalent_to_rename_conversation() {
         search::search(
             split.conversations(),
             &split.searchable,
-            "renamed",
+            &parse_list_query("renamed"),
             Local::now()
         )
         .contains(&1)
@@ -1523,6 +1524,219 @@ fn semantic_messages_from_a_suspended_worker_are_ignored() {
     assert!(sent.is_err());
     assert!(!app.poll());
     assert_eq!(app.semantic_progress(), &SemanticProgress::Suspended);
+}
+
+// --- Background indexing ---
+
+fn indexing_app(
+    sandbox: &Sandbox,
+    factory: SemanticEmbedderFactory,
+    policy: BackgroundIndexing,
+) -> Browser {
+    Browser::new(
+        vec![
+            conversation(sandbox.path().join("a.jsonl"), "visible alpha"),
+            conversation(sandbox.path().join("b.jsonl"), "visible beta"),
+        ],
+        BrowserOptions::new(sandbox.env.clone())
+            .with_embedder_factory(factory)
+            .with_background_indexing(policy),
+    )
+}
+
+fn poll_browser(app: &mut Browser, what: &str, done: impl Fn(&Browser) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        app.poll();
+        if done(app) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The list is in lexical mode: every conversation is embedded all the same,
+/// no row or status changes, and the worker is given up afterwards.
+#[test]
+fn background_indexing_runs_in_lexical_mode() {
+    let sandbox = Sandbox::new();
+    let counters = counting_factory();
+    let mut app = indexing_app(
+        &sandbox,
+        counters.factory.clone(),
+        BackgroundIndexing::Always,
+    );
+    assert_eq!(app.list_search_mode(), ListSearchMode::Lexical);
+    app.set_query("alpha");
+    poll_browser(&mut app, "the index", Browser::is_background_index_complete);
+    assert_eq!(counters.passages.load(Ordering::SeqCst), 2);
+    assert_eq!(app.semantic_activity_status_text(), None);
+    assert_eq!(app.semantic_error(), None);
+    poll_browser(&mut app, "the lexical answer", |app| {
+        !app.has_search_work_in_flight()
+    });
+    assert_eq!(app.row(0).unwrap().session_id, "a");
+    assert_eq!(app.filtered().len(), 1);
+    assert!(app.semantic_search.worker_tx.is_none(), "given up");
+    // Nothing starts again for the same corpus.
+    for _ in 0..3 {
+        app.poll();
+    }
+    assert!(app.semantic_search.worker_tx.is_none());
+
+    // A semantic search finds everything embedded.
+    app.set_query("beta");
+    app.set_list_search_mode(ListSearchMode::Semantic);
+    wait_for_semantic(&mut app);
+    assert_eq!(app.row(0).unwrap().session_id, "b");
+    assert_eq!(counters.passages.load(Ordering::SeqCst), 2);
+}
+
+/// Conversations that arrive later (a refresh) are embedded too, the others
+/// not again.
+#[test]
+fn background_indexing_follows_the_corpus() {
+    let sandbox = Sandbox::new();
+    let counters = counting_factory();
+    let mut app = indexing_app(
+        &sandbox,
+        counters.factory.clone(),
+        BackgroundIndexing::Always,
+    );
+    poll_browser(&mut app, "the index", Browser::is_background_index_complete);
+    app.replace_conversations(vec![
+        conversation(sandbox.path().join("a.jsonl"), "visible alpha"),
+        conversation(sandbox.path().join("c.jsonl"), "visible gamma"),
+    ]);
+    assert!(!app.is_background_index_complete());
+    poll_browser(
+        &mut app,
+        "the new one",
+        Browser::is_background_index_complete,
+    );
+    assert_eq!(counters.passages.load(Ordering::SeqCst), 3);
+}
+
+/// Off: neither lexical mode nor an empty semantic query embeds anything; a
+/// semantic query does, and its indexing stops with it.
+#[test]
+fn with_background_indexing_off_only_a_semantic_query_embeds() {
+    let sandbox = Sandbox::new();
+    let counters = counting_factory();
+    let mut app = indexing_app(&sandbox, counters.factory.clone(), BackgroundIndexing::Off);
+    app.poll();
+    app.set_list_search_mode(ListSearchMode::Semantic);
+    app.poll();
+    assert!(app.semantic_search.worker_tx.is_none(), "no worker at all");
+
+    counters.hold.store(true, Ordering::SeqCst);
+    app.set_query("beta");
+    poll_browser(&mut app, "the search to embed", |_| {
+        counters.passages.load(Ordering::SeqCst) > 0
+    });
+    app.set_query("");
+    assert!(app.semantic_search.worker_tx.is_none(), "stopped");
+    counters.hold.store(false, Ordering::SeqCst);
+
+    app.set_query("beta");
+    wait_for_semantic(&mut app);
+    assert_eq!(app.row(0).unwrap().session_id, "b");
+}
+
+/// Turning it off stops what runs; turning it on starts it.
+#[test]
+fn background_indexing_can_be_switched_while_it_runs() {
+    let sandbox = Sandbox::new();
+    let counters = counting_factory();
+    counters.hold.store(true, Ordering::SeqCst);
+    let mut app = indexing_app(
+        &sandbox,
+        counters.factory.clone(),
+        BackgroundIndexing::Always,
+    );
+    poll_browser(&mut app, "embedding", |_| {
+        counters.passages.load(Ordering::SeqCst) > 0
+    });
+    app.set_background_indexing(BackgroundIndexing::Off);
+    assert!(app.semantic_search.worker_tx.is_none());
+    // An exclusive cache operation still waits for the stopped worker.
+    let exit = app.suspend_semantic();
+    assert!(!exit.is_finished());
+    counters.hold.store(false, Ordering::SeqCst);
+    exit.join();
+    app.resume_semantic();
+    app.poll();
+    assert!(app.semantic_search.worker_tx.is_none());
+
+    app.set_background_indexing(BackgroundIndexing::Always);
+    poll_browser(&mut app, "the index", Browser::is_background_index_complete);
+    assert_eq!(
+        counters.passages.load(Ordering::SeqCst),
+        2,
+        "the stopped worker had saved its passages"
+    );
+}
+
+/// A model that cannot be loaded (offline) is no search error; lexical
+/// search works, and only `retry_background_indexing` tries again. A failed
+/// prewarm in semantic mode is the same; a failed semantic search is not.
+#[test]
+fn a_failed_background_index_is_quiet_until_it_is_retried() {
+    let sandbox = Sandbox::new();
+    let counters = counting_factory();
+    let offline = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (is_offline, tried, works) = (offline.clone(), attempts.clone(), counters.factory.clone());
+    let factory: SemanticEmbedderFactory = Arc::new(move || {
+        tried.fetch_add(1, Ordering::SeqCst);
+        if is_offline.load(Ordering::SeqCst) {
+            return Err(crate::error::AppError::ConfigError("offline".into()));
+        }
+        works()
+    });
+    let mut app = indexing_app(&sandbox, factory, BackgroundIndexing::Always);
+    let failure = |app: &mut Browser| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.poll();
+            if let Some(error) = app.take_background_failure() {
+                return error;
+            }
+            assert!(Instant::now() < deadline, "no failure");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    assert!(failure(&mut app).contains("offline"));
+    poll_browser(&mut app, "the worker to rest", |app| {
+        !app.semantic_worker_busy()
+    });
+    for _ in 0..5 {
+        app.poll();
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(app.take_background_failure(), None);
+    app.set_query("alpha");
+    poll_browser(&mut app, "the lexical answer", |app| {
+        !app.has_search_work_in_flight()
+    });
+    assert_eq!(app.filtered().len(), 1);
+    app.set_query("");
+
+    app.set_list_search_mode(ListSearchMode::Semantic);
+    assert!(failure(&mut app).contains("offline"));
+    assert_eq!(app.semantic_error(), None);
+    assert_eq!(app.filtered().len(), 2, "the rows stay");
+    app.set_query("beta");
+    wait_for_semantic(&mut app);
+    assert!(app.semantic_error().is_some_and(|e| e.contains("offline")));
+    app.set_query("");
+    app.set_list_search_mode(ListSearchMode::Lexical);
+
+    offline.store(false, Ordering::SeqCst);
+    app.retry_background_indexing();
+    poll_browser(&mut app, "the index", Browser::is_background_index_complete);
+    assert_eq!(counters.passages.load(Ordering::SeqCst), 2);
 }
 
 // --- K18: refresh policies ---

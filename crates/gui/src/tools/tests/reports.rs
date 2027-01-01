@@ -3,6 +3,7 @@
 use claude_history_core::maintenance::{debug_search_report, load_sorted_conversations};
 use claude_history_core::semantic::embed::SemanticEmbedder;
 use claude_history_core::semantic_ops::{semantic_debug_report, semantic_search_report};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::main_window;
@@ -490,4 +491,35 @@ fn a_report_is_refused_while_the_gate_is_held(cx: &mut TestAppContext) {
         "{state:?}"
     );
     cx.update(crate::globals::SemanticGate::leave);
+}
+
+/// (fork) The reports search as the list does: letter case never matters.
+#[gpui_kit::test]
+fn the_reports_ignore_letter_case(cx: &mut TestAppContext) {
+    let world = TestWorld::new();
+    SessionSpec::new("proj", 1)
+        .messages(&[
+            ("user", "raise the max_tokens limit"),
+            ("assistant", "вот ПРОВЕРКА поиска"),
+        ])
+        .write(&world);
+    ListFixture::init_app(cx, &world, &["--since", "400d"]);
+    let _control = install_fake_embedder(cx);
+    let (_f, handle) = main_window(cx, &world, &[]);
+    for query in ["MAX_TOKENS", "limit \"Проверка Поиска\""] {
+        let dialog = open_search(cx, handle, Some(query), false);
+        wait_for(cx, "the report", |cx| dialog.read(cx).report().is_some());
+        cx.read(|cx| assert_eq!(dialog.read(cx).report().unwrap().rows.len(), 1, "{query}"));
+        cx.update_window(handle, |_, window, cx| window.close_dialog(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    let dialog = open_report(
+        cx,
+        handle,
+        "limit \"MAX_TOKENS\"",
+        SemanticReportMode::Search { top: 20 },
+    );
+    let text = cx.read(|cx| dialog.read(cx).output_text(cx));
+    assert!(text.contains("max_tokens"), "{text}");
 }

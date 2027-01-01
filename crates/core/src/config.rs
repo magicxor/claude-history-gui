@@ -25,8 +25,12 @@
 //!
 //! Key bindings use a neutral [`KeyChord`] (refactor R4) instead of
 //! crossterm key codes, with upstream's parsing rules, labels and errors.
-//! One default differs: `[keys] user_only` is Alt+U, not upstream's Ctrl+V,
-//! which pastes into the GUI's search field.
+//! Defaults that differ from upstream's: `[keys] user_only` is Alt+U, not
+//! Ctrl+V, which pastes into the GUI's search field; `fork` is Alt+R, not
+//! Ctrl+F, which searches within the conversation; `delete` has no key, not
+//! Ctrl+X, which cuts text everywhere else. `delete = "none"`
+//! ([`DeleteKey::None`]) turns a key of `config.toml` off; only `gui.toml`
+//! may hold it, since the CLI cannot parse it.
 
 use crate::env::{CLI_CONFIG_FILE_NAME, HistoryEnv, WorkspaceScope};
 use crate::error::{AppError, Result};
@@ -395,8 +399,10 @@ pub struct KeysConfig {
     pub fork: Option<KeyBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rename: Option<KeyBinding>,
+    /// Absent = the default, no key. Fork: `"none"` in `gui.toml` also means
+    /// no key, whatever `config.toml` sets.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub delete: Option<KeyBinding>,
+    pub delete: Option<DeleteKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh: Option<KeyBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -619,13 +625,66 @@ pub fn parse_key_binding(s: &str) -> std::result::Result<KeyBinding, String> {
     }
 }
 
+/// `[keys] delete` (fork): a key, or `"none"` for no key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteKey {
+    None,
+    Key(KeyBinding),
+}
+
+impl DeleteKey {
+    /// The config-file text of [`DeleteKey::None`].
+    pub const NONE_TEXT: &'static str = "none";
+
+    /// Whether `text` says "no key" (any letter case, trimmed). It is no key
+    /// name of [`parse_key_binding`].
+    pub fn is_none_text(text: &str) -> bool {
+        text.trim().eq_ignore_ascii_case(Self::NONE_TEXT)
+    }
+
+    pub fn key(self) -> Option<KeyBinding> {
+        match self {
+            Self::None => None,
+            Self::Key(key) => Some(key),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DeleteKey {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        if Self::is_none_text(&s) {
+            return Ok(Self::None);
+        }
+        parse_key_binding(&s)
+            .map(Self::Key)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for DeleteKey {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::None => serializer.serialize_str(Self::NONE_TEXT),
+            Self::Key(key) => key.serialize(serializer),
+        }
+    }
+}
+
 /// Resolved keybindings with defaults applied
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyBindings {
     pub resume: KeyBinding,
     pub fork: KeyBinding,
     pub rename: KeyBinding,
-    pub delete: KeyBinding,
+    /// `None` = no key, the default.
+    pub delete: Option<KeyBinding>,
     pub refresh: KeyBinding,
     /// Lists or hides automated and child conversations
     pub all_kinds: KeyBinding,
@@ -637,9 +696,13 @@ impl Default for KeyBindings {
     fn default() -> Self {
         Self {
             resume: KeyChord::ctrl('r'),
-            fork: KeyChord::ctrl('f'),
+            // Fork: upstream binds Ctrl+F, which searches within the open
+            // conversation in the GUI (DESIGN §8.5).
+            fork: KeyChord::alt('r'),
             rename: KeyChord::plain(Key::F(2)),
-            delete: KeyChord::ctrl('x'),
+            // Fork: upstream binds Ctrl+X. Deleting is final, and Ctrl+X
+            // cuts text everywhere else, so it takes no key unless one is set.
+            delete: None,
             refresh: KeyChord::ctrl('l'),
             all_kinds: KeyChord::ctrl('g'),
             // Fork: upstream binds Ctrl+V, which is paste in the GUI's search
@@ -658,7 +721,7 @@ impl KeyBindings {
                 resume: cfg.resume.unwrap_or(defaults.resume),
                 fork: cfg.fork.unwrap_or(defaults.fork),
                 rename: cfg.rename.unwrap_or(defaults.rename),
-                delete: cfg.delete.unwrap_or(defaults.delete),
+                delete: cfg.delete.map_or(defaults.delete, DeleteKey::key),
                 refresh: cfg.refresh.unwrap_or(defaults.refresh),
                 all_kinds: cfg.all_kinds.unwrap_or(defaults.all_kinds),
                 user_only: cfg.user_only.unwrap_or(defaults.user_only),
@@ -674,15 +737,16 @@ impl KeyBindings {
     pub fn conflicts_with_ctrl_t(&self) -> bool {
         let ctrl_t = (Key::Char('t'), KeyMods::CTRL);
         [
-            self.rename,
+            Some(self.rename),
             self.delete,
-            self.resume,
-            self.fork,
-            self.refresh,
-            self.all_kinds,
-            self.user_only,
+            Some(self.resume),
+            Some(self.fork),
+            Some(self.refresh),
+            Some(self.all_kinds),
+            Some(self.user_only),
         ]
         .iter()
+        .flatten()
         .any(|binding| binding.matches(ctrl_t.0, ctrl_t.1))
     }
 }
@@ -696,8 +760,9 @@ impl KeyBindings {
 /// Every field is optional: `None` means the key is absent from the file,
 /// so a GUI can tell a value set in `gui.toml` (even the default one) from
 /// "not set", and [`save_gui_config_changes`] removes a key whose field
-/// becomes `None` (Reset). [`GuiSettings::theme`] and
-/// [`GuiSettings::restore_session`] give the values in effect.
+/// becomes `None` (Reset). [`GuiSettings::theme`],
+/// [`GuiSettings::restore_session`] and
+/// [`GuiSettings::background_indexing`] give the values in effect.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct GuiSettings {
@@ -732,6 +797,12 @@ pub struct GuiSettings {
     /// absent = on ([`GuiSettings::restore_session`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_session: Option<bool>,
+    /// Embed every conversation for semantic search while the app is open,
+    /// downloading the model when it is missing; absent = on
+    /// ([`GuiSettings::background_indexing`]). Off, only a semantic search
+    /// embeds and downloads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_indexing: Option<bool>,
 }
 
 impl GuiSettings {
@@ -740,6 +811,9 @@ impl GuiSettings {
     /// Whether the previous session is restored when `restore_session` is
     /// absent.
     pub const DEFAULT_RESTORE_SESSION: bool = true;
+    /// Whether conversations are embedded in the background when
+    /// `background_indexing` is absent.
+    pub const DEFAULT_BACKGROUND_INDEXING: bool = true;
 
     /// The theme preference in effect (the default when not set).
     pub fn theme(&self) -> ThemePreference {
@@ -750,6 +824,13 @@ impl GuiSettings {
     pub fn restore_session(&self) -> bool {
         self.restore_session
             .unwrap_or(Self::DEFAULT_RESTORE_SESSION)
+    }
+
+    /// Whether conversations are embedded in the background (the default
+    /// when not set).
+    pub fn background_indexing(&self) -> bool {
+        self.background_indexing
+            .unwrap_or(Self::DEFAULT_BACKGROUND_INDEXING)
     }
 
     /// The program path set for the agent of `source` (`claude_path`, ...).
@@ -1128,6 +1209,13 @@ pub fn load_config_from(path: Option<&Path>) -> Result<ConfigFile> {
                     path,
                     "unknown field `copilot` in [resume], expected one of `command`, \
                      `default_args`, `pi`, `omp`, `codex`; `[resume.copilot]` belongs in gui.toml",
+                ));
+            }
+            // Fork: so is `[keys] delete = "none"`, no key for the CLI.
+            if config.keys.as_ref().and_then(|k| k.delete) == Some(DeleteKey::None) {
+                return Err(parse_error(
+                    path,
+                    "Unknown key: none in [keys] delete; `delete = \"none\"` belongs in gui.toml",
                 ));
             }
             Ok(config)
@@ -2085,9 +2173,9 @@ subagents = true
     fn default_bindings_and_ctrl_t_conflict() {
         let defaults = KeyBindings::default();
         assert_eq!(defaults.resume, KeyChord::ctrl('r'));
-        assert_eq!(defaults.fork, KeyChord::ctrl('f'));
+        assert_eq!(defaults.fork, KeyChord::alt('r'));
         assert_eq!(defaults.rename, KeyChord::plain(Key::F(2)));
-        assert_eq!(defaults.delete, KeyChord::ctrl('x'));
+        assert_eq!(defaults.delete, None, "Ctrl+X only cuts text");
         assert_eq!(defaults.refresh, KeyChord::ctrl('l'));
         assert!(!defaults.conflicts_with_ctrl_t());
 
@@ -2095,6 +2183,71 @@ subagents = true
         assert!(KeyBindings::from_config(config.keys).conflicts_with_ctrl_t());
         let config: ConfigFile = toml::from_str("[keys]\nfork = \"alt+t\"\n").unwrap();
         assert!(!KeyBindings::from_config(config.keys).conflicts_with_ctrl_t());
+    }
+
+    /// `[keys] delete`: no key by default; a key in either file works;
+    /// `"none"` in gui.toml turns a config.toml key off and is refused in
+    /// config.toml, which the CLI reads too.
+    #[test]
+    fn delete_has_no_key_unless_one_is_set() {
+        let delete = |cli: &str, gui: &str| {
+            let cli: ConfigFile = toml::from_str(cli).unwrap();
+            let gui: GuiConfigFile = toml::from_str(gui).unwrap();
+            KeyBindings::from_config(cli.overlaid_with(&gui).keys).delete
+        };
+        let key = "[keys]\ndelete = \"ctrl+x\"\n";
+        let none = "[keys]\ndelete = \"none\"\n";
+        let other = "[keys]\ndelete = \"alt+d\"\nrename = \"f4\"\n";
+        assert_eq!(delete("", ""), None);
+        assert_eq!(delete("[keys]\nrename = \"f3\"\n", ""), None);
+        assert_eq!(delete(key, ""), Some(KeyChord::ctrl('x')));
+        assert_eq!(delete("", key), Some(KeyChord::ctrl('x')));
+        assert_eq!(delete(key, other), Some(KeyChord::alt('d')));
+        assert_eq!(delete(key, none), None);
+        assert_eq!(
+            delete(key, "[keys]\nrename = \"f4\"\n"),
+            Some(KeyChord::ctrl('x'))
+        );
+
+        // The text round-trips; no other action takes it.
+        let gui: GuiConfigFile = toml::from_str("[keys]\ndelete = \" None \"\n").unwrap();
+        assert_eq!(gui_config_to_string(&gui).unwrap(), none);
+        assert!(toml::from_str::<GuiConfigFile>("[keys]\nfork = \"none\"\n").is_err());
+        let ctrl_t: ConfigFile = toml::from_str("[keys]\ndelete = \"ctrl+t\"\n").unwrap();
+        assert!(KeyBindings::from_config(ctrl_t.keys).conflicts_with_ctrl_t());
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        write(&path, none);
+        let error = load_config_from(Some(&path)).unwrap_err().to_string();
+        assert!(error.contains("belongs in gui.toml"), "{error}");
+        write(&path, key);
+        assert!(load_config_from(Some(&path)).is_ok());
+    }
+
+    /// Saving "no key" writes `delete = "none"`, Reset removes the line, and
+    /// config.toml is never touched.
+    #[test]
+    fn saving_no_delete_key_edits_gui_toml_only() {
+        let root = tempfile::tempdir().unwrap();
+        let env = HistoryEnv::sandbox(root.path());
+        let cli = "[keys]\ndelete = \"ctrl+x\"\n";
+        write(&env.config_file().unwrap(), cli);
+        let path = env.gui_config_file().unwrap();
+        write(&path, "# mine\n[keys]\nrename = \"f4\"\n");
+        let base = load_gui_config_from(Some(&path)).unwrap();
+        let mut edited = base.clone();
+        edited.keys.as_mut().unwrap().delete = Some(DeleteKey::None);
+        save_gui_config_changes(&env, &base, &edited).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "# mine\n[keys]\nrename = \"f4\"\ndelete = \"none\"\n");
+        let keys = |env| KeyBindings::from_config(load_layered_config(env).unwrap().effective.keys);
+        assert_eq!(keys(&env).delete, None);
+
+        save_gui_config_changes(&env, &edited, &base).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("delete"));
+        assert_eq!(keys(&env).delete, Some(KeyChord::ctrl('x')));
+        assert_eq!(fs::read_to_string(env.config_file().unwrap()).unwrap(), cli);
     }
 
     #[test]

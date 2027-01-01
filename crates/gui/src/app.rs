@@ -239,6 +239,8 @@ pub fn init_for_test(
         cx,
         embedder::refusing_factory(embedder::NOT_AVAILABLE_IN_TESTS),
     );
+    // Nothing is embedded unless a test asks for it.
+    cx.set_global(embedder::AutomaticIndexing(false));
     if first_init {
         keymap::install_all(cx);
         install_global_handlers(cx);

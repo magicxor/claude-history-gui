@@ -1,4 +1,4 @@
-use crate::agent::diagnostic::AgentError;
+use crate::agent::diagnostic::{AgentError, AgentErrorCause};
 use crate::agent::diagnostic::{AgentWarning, format_warning_records};
 use crate::agent::refs::{MessageRange, ResolvedConversation};
 use crate::agent::sanitize::sanitize_agent_text;
@@ -532,6 +532,7 @@ fn selected_messages(
                 range.start, range.end, max
             ),
         )
+        .because(AgentErrorCause::MessagesPastEnd { range, last: max })
         .into());
     }
     Ok(transcript
@@ -612,6 +613,11 @@ fn apply_read_slice<'a>(
                         lines.len()
                     ),
                 )
+                .because(AgentErrorCause::LinesPastEnd {
+                    range: *range,
+                    message: rendered.message.ordinal,
+                    last: lines.len(),
+                })
                 .into());
             }
             rendered.body = numbered_lines(&lines, range.start..=range.end, &[]);

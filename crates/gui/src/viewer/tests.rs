@@ -21,7 +21,7 @@ mod pure {
     use crate::viewer::items::{self, ItemId, ItemKey, ItemKind, LaneRole, Splice, TextKind};
     use crate::viewer::nav;
     use crate::viewer::render;
-    use crate::viewer::search::SearchIndex;
+    use crate::viewer::search::{self, FindIndex, FindRequest, Found, MatchPlace};
     use crate::viewer::segments::{self, SegKind, Segment, Style};
     use crate::viewer::status;
 
@@ -1089,6 +1089,37 @@ mod pure {
 
     // ----- search, splice, status ------------------------------------------------
 
+    /// Search all the viewer can show of `model`'s transcript.
+    fn found(model: &claude_history_core::view::ViewerModel, text: &str, exact: bool) -> Found {
+        let index = std::sync::Arc::new(FindIndex::build(model, &|| false).unwrap());
+        let request = FindRequest {
+            text: text.to_string(),
+            exact,
+        };
+        search::find(&index, &request, &|| false).unwrap()
+    }
+
+    /// The matched texts in `items`, in transcript order.
+    fn located_texts(items: &[crate::viewer::items::ViewerItem], found: &Found) -> Vec<String> {
+        let located = search::locate(items, found);
+        found
+            .messages
+            .iter()
+            .flat_map(|message| &message.matches)
+            .filter_map(|m| match located.place(*m) {
+                MatchPlace::At {
+                    item,
+                    segment,
+                    range,
+                } => Some(items[item].segments[segment].text[range].to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// V-073, V-078: every occurrence in a body counts, whatever the display
+    /// mode hides; labels do not. A match in the hidden lines of a collapsed
+    /// output is `Hidden`, one in content that is not shown `Absent`.
     #[test]
     fn search_counts_body_occurrences_and_hidden_lines() {
         let body = "needle one\n".to_string() + &numbered_lines(20) + "\nneedle two\nneedle three";
@@ -1099,18 +1130,203 @@ mod pure {
             tool_result("b", &body, 1),
         ];
         let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, false, false));
-        let doc = model.document();
         let items = items_of(&model, 80);
-        let mut index = SearchIndex::build(&items);
-        let matches = index.find(&items, &doc, "Claude");
         // Labels ("Claude") are not searched: only the two body occurrences.
-        assert_eq!(matches.len(), 2, "{matches:?}");
-        let matches = index.find(&items, &doc, "needle");
-        let hidden = matches.iter().filter(|m| m.hidden.is_some()).count();
-        // user 1 + assistant 2 + call header 1 + result: 1 visible + 2 hidden.
-        assert_eq!(matches.len(), 7, "{matches:?}");
-        assert_eq!(hidden, 2);
-        assert!(index.find(&items, &doc, "").is_empty());
+        assert_eq!(found(&model, "Claude", false).total, 2);
+        let needles = found(&model, "needle", false);
+        // user 1 + assistant 2 + call header 1 + result 3.
+        assert_eq!(needles.total, 7);
+        assert_eq!(needles.messages.len(), 4);
+        let places = |items: &[crate::viewer::items::ViewerItem]| {
+            let located = search::locate(items, &needles);
+            let all: Vec<MatchPlace> = needles
+                .messages
+                .iter()
+                .flat_map(|message| &message.matches)
+                .map(|m| located.place(*m))
+                .collect();
+            let count = |kind: fn(&MatchPlace) -> bool| all.iter().filter(|p| kind(p)).count();
+            (
+                count(|p| matches!(p, MatchPlace::At { .. })),
+                count(|p| matches!(p, MatchPlace::Hidden { .. })),
+                count(|p| matches!(p, MatchPlace::Absent)),
+            )
+        };
+        assert_eq!(places(&items), (5, 2, 0));
+        // The same matches, with the tools off.
+        let (_dir, off) = model_for(&lines, prefs(ToolDisplayMode::Off, false, false));
+        assert_eq!(places(&items_of(&off, 80)), (3, 0, 4));
+        assert_eq!(found(&model, "", false).total, 0);
+    }
+
+    /// A collapsed output wraps or clips its lines: it shows the n-th match of
+    /// the whole text or none, at every width. The matches are numbered.
+    #[test]
+    fn a_shortened_output_shows_the_right_matches() {
+        let far = ".".repeat(50);
+        let text = format!(
+            "needle0 {far} needle1 {far} needle2\nthen {far}needle3 needle4\n\nneedle5\nneedle6"
+        );
+        let subagent = [
+            tool_call("task", "Task", r#"{"description":"d","prompt":"p"}"#, 1),
+            subagent_result("task", "inner", &text, 1),
+        ];
+        let markdown = format!("- needle0 {far}\n- needle1\n\n```\nneedle2 {far} needle3\n```");
+        for (what, lines) in [
+            ("a call", vec![bash_call("b", &format!("ls\n{text}"), 1)]),
+            ("a result", vec![user("go"), tool_result("b", &text, 1)]),
+            (
+                "a markdown result",
+                vec![user("go"), tool_result("b", &markdown, 1)],
+            ),
+            ("a subagent's result", subagent.to_vec()),
+        ] {
+            let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, true, false));
+            let needles = found(&model, "needle", false);
+            let matches = &needles.messages.last().unwrap().matches;
+            assert!(matches.len() >= 4, "{what}: {needles:?}");
+            let mut shown = 0;
+            for cols in 8..130 {
+                let items = items_of(&model, cols);
+                let located = search::locate(&items, &needles);
+                let mut highlighted = 0;
+                for (nth, m) in matches.iter().enumerate() {
+                    let MatchPlace::At {
+                        item,
+                        segment,
+                        range,
+                    } = located.place(*m)
+                    else {
+                        continue;
+                    };
+                    let text = &items[item].segments[segment].text;
+                    let rows = |text: &str| text.replace(['\n', ' '], "");
+                    assert_eq!(rows(&text[range.clone()]), "needle", "{what}, {cols}");
+                    let after = rows(&text[range.end..]);
+                    assert!(
+                        after.is_empty()
+                            || after.starts_with('…')
+                            || after.starts_with(&nth.to_string()),
+                        "{what}, {cols}: match {nth} is not before {after:?}"
+                    );
+                    highlighted += 1;
+                }
+                let all: usize = located.matches.values().map(Vec::len).sum();
+                assert_eq!(all, highlighted, "{what}, {cols}: nothing else");
+                shown += highlighted;
+            }
+            assert!(shown > 122, "{what}: {shown} shown at 122 widths");
+        }
+    }
+
+    /// Where a wrapped line begins, no word does; a match may go over the end
+    /// of one.
+    #[test]
+    fn wrapping_makes_and_breaks_no_matches() {
+        let line = format!("{}fired ired", ".".repeat(39));
+        let lines = [user("go"), tool_result("b", &line, 1)];
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, false, false));
+        let items = items_of(&model, 40);
+        let shown = items.last().unwrap().segments[0].text.clone();
+        assert!(shown.ends_with("f\nired ired"), "{shown}");
+        for (query, at) in [("ired", shown.len() - 4), ("fired", shown.len() - 11)] {
+            let found = found(&model, query, false);
+            let located = search::locate(&items, &found);
+            let matches: Vec<_> = located.matches.values().flatten().collect();
+            assert_eq!(matches.len(), 1, "{query}: {matches:?}");
+            assert_eq!(matches[0].1.start, at, "{query}");
+        }
+    }
+
+    /// The Lexical mode finds a message only when it holds every word of the
+    /// query, in any of its texts; Exact finds the phrase.
+    #[test]
+    fn lexical_needs_every_word_in_one_message_and_exact_the_phrase() {
+        let lines = vec![
+            user("the retry of the token"),
+            assistant("only a retry"),
+            thinking_and_text("about the token", "a retry follows", 2),
+            assistant("the token retry policy"),
+        ];
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Summary, false, false));
+        let lexical = found(&model, "token retry", false);
+        let ordinals: Vec<_> = lexical.messages.iter().map(|m| m.ordinal).collect();
+        assert_eq!(ordinals, [Some(1), Some(3), Some(4)]);
+        // Each word is a match; the joined phrase is one.
+        let counts: Vec<_> = lexical.messages.iter().map(|m| m.matches.len()).collect();
+        assert_eq!(counts, [2, 2, 1]);
+        let exact = found(&model, "token retry", true);
+        assert_eq!(exact.messages.len(), 1);
+        assert_eq!(exact.messages[0].ordinal, Some(4));
+        // A quoted word and a plain one: both are needed.
+        assert_eq!(
+            found(&model, "\"the token\" retry", false).messages.len(),
+            3
+        );
+        assert_eq!(
+            found(&model, "\"the token\" policy", false).messages.len(),
+            1
+        );
+    }
+
+    /// No text is too long and no list of results too short (the agent
+    /// search reads 16K characters of a part and lists 20 results).
+    #[test]
+    fn search_finds_everything_in_long_texts_and_many_messages() {
+        let mut lines: Vec<String> = (0..60).map(|n| user(&format!("needle {n}"))).collect();
+        lines.push(user(&format!("{} haystack-end", "filler ".repeat(20_000))));
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Summary, false, false));
+        assert_eq!(found(&model, "needle", false).messages.len(), 60);
+        assert_eq!(found(&model, "haystack-end", true).total, 1);
+        assert_eq!(found(&model, "haystack end", false).total, 1);
+    }
+
+    /// The orders: transcript order, its reverse, and relevance (whole query
+    /// first, then dialogue before tools before thinking).
+    #[test]
+    fn search_orders_the_messages() {
+        use claude_history_core::browser::ListSortOrder;
+        let lines = vec![
+            user("start"),
+            thinking_and_text("audio generation", "nothing", 1),
+            bash_call("b", "audio generation", 2),
+            user("generation, then audio"),
+            assistant("audio generation"),
+        ];
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Summary, false, false));
+        let found = found(&model, "audio generation", false);
+        let order = |sort| -> Vec<usize> {
+            found
+                .order(sort)
+                .into_iter()
+                .map(|ix| found.messages[ix as usize].ordinal.unwrap())
+                .collect()
+        };
+        assert_eq!(order(ListSortOrder::Oldest), [2, 3, 4, 5]);
+        assert_eq!(order(ListSortOrder::Newest), [5, 4, 3, 2]);
+        assert_eq!(order(ListSortOrder::Relevance), [5, 3, 2, 4]);
+    }
+
+    /// The preview is the text around the first match, on one line, with the
+    /// matches marked.
+    #[test]
+    fn search_previews_mark_the_matches() {
+        let lines = vec![user(&format!(
+            "{} the\nStraße needle and a needle {}",
+            "before ".repeat(30),
+            "after ".repeat(60)
+        ))];
+        let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Summary, false, false));
+        let found = found(&model, "strasse", false);
+        let message = &found.messages[0];
+        assert!(message.preview.starts_with('…') && message.preview.ends_with('…'));
+        assert!(!message.preview.contains('\n'));
+        let marked: Vec<&str> = message
+            .preview_matches
+            .iter()
+            .map(|range| &message.preview[range.clone()])
+            .collect();
+        assert_eq!(marked, ["Straße"]);
     }
 
     /// §9.4 (fork): the text of your own messages sits on its own surface;
@@ -1156,22 +1372,14 @@ mod pure {
             user("exact audio_generation and audio generation"),
         ];
         let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, false, false));
-        let doc = model.document();
         let items = items_of(&model, 80);
-        let mut index = SearchIndex::build(&items);
-        let mut found = |query: &str| -> Vec<String> {
-            index
-                .find(&items, &doc, query)
-                .into_iter()
-                .map(|m| items[m.item_ix].segments[m.segment_ix].text[m.range].to_string())
-                .collect()
-        };
+        let found = |query: &str| located_texts(&items, &found(&model, query, false));
         assert_eq!(found("οδος"), ["ΟΔΟΣ"]);
         assert_eq!(found("STRASSE"), ["Straße"]);
         assert_eq!(found("istanbul"), ["İstanbul"]);
-        // Separator-joined words are one match; any word matches.
+        // Separator-joined words are one match; every word must match.
         assert_eq!(found("needle token"), ["needle_token"]);
-        assert_eq!(found("needle zzz"), ["needle"]);
+        assert!(found("needle zzz").is_empty());
         // Words match at word starts only.
         assert!(found("ired").is_empty());
         assert!(found("oken").is_empty());
@@ -1193,16 +1401,8 @@ mod pure {
             assistant("the AppConfig type"),
         ];
         let (_dir, model) = model_for(&lines, prefs(ToolDisplayMode::Truncated, false, false));
-        let doc = model.document();
         let items = items_of(&model, 80);
-        let mut index = SearchIndex::build(&items);
-        let mut found = |query: &str| -> Vec<String> {
-            index
-                .find(&items, &doc, query)
-                .into_iter()
-                .map(|m| items[m.item_ix].segments[m.segment_ix].text[m.range].to_string())
-                .collect()
-        };
+        let found = |query: &str| located_texts(&items, &found(&model, query, false));
         assert_eq!(found("1.2.3"), ["1.2.3"]);
         assert_eq!(found("264"), ["264"]);
         assert!(found("onfig").is_empty());
@@ -1563,26 +1763,35 @@ mod pure {
             pinned,
         };
         let hints = vec![
-            hint("/", "search", false),
+            hint("Ctrl+F", "search", false),
             hint("e", "export", false),
-            hint("y", "yank", false),
+            hint("y", "copy", false),
             hint("F1", "help", true),
         ];
         let all = status::trim(hints.clone(), 200);
         assert_eq!(all.len(), 4);
-        let trimmed = status::trim(hints, 20);
+        // `y copy` stays while everything fits and is the first to go.
+        assert_eq!(status::trim(hints.clone(), 42).len(), 4);
+        assert_eq!(
+            status::trim(hints.clone(), 41)
+                .iter()
+                .map(status::Hint::text)
+                .collect::<Vec<_>>(),
+            ["Ctrl+F search", "e export", "F1 help"]
+        );
+        let trimmed = status::trim(hints, 24);
         assert_eq!(
             trimmed.iter().map(status::Hint::text).collect::<Vec<_>>(),
-            ["/ search", "F1 help"]
+            ["Ctrl+F search", "F1 help"]
         );
         assert_eq!(
             status::search_strip_with(
                 "1/3",
-                Some("n".into()),
-                Some("N".into()),
+                Some("F3".into()),
+                Some("Shift+F3".into()),
                 Some("Esc".into())
             ),
-            "n next  N prev  1/3  Esc clear"
+            "F3 next  Shift+F3 prev  1/3  Esc clear"
         );
         let prefs = prefs(ToolDisplayMode::Truncated, true, false);
         assert_eq!(
@@ -1614,7 +1823,8 @@ mod gui {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use claude_history_core::view::{ToolDisplayMode, ViewSearchMode};
+    use claude_history_core::browser::ListSortOrder;
+    use claude_history_core::view::ToolDisplayMode;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -1651,6 +1861,41 @@ mod gui {
         cx.simulate_keystrokes(handle, keys);
         wait_viewer_ready(cx, handle, viewer);
     }
+
+    /// Ctrl+F and `query` typed into the Within tab, in transcript order.
+    fn search(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        viewer: &Entity<ViewerPane>,
+        query: &str,
+    ) {
+        let panel = cx.read(|cx| viewer.read(cx).agent_panel().clone());
+        panel.update(cx, |panel, cx| {
+            panel.set_within_sort(ListSortOrder::Oldest, cx)
+        });
+        keys(cx, handle, viewer, "secondary-f");
+        cx.simulate_input(handle, query);
+        wait_viewer_ready(cx, handle, viewer);
+        // The panel narrowed the transcript: let its rebuild happen.
+        settle(cx, handle, viewer);
+    }
+
+    /// The counter of the Within tab (`2/3`, `3 matches`).
+    fn counter(cx: &mut TestAppContext, viewer: &Entity<ViewerPane>) -> String {
+        cx.read(|cx| viewer.read(cx).agent_panel().read(cx).match_counter())
+    }
+
+    /// The next and previous match keys.
+    const NEXT: &str = if cfg!(target_os = "macos") {
+        "cmd-g"
+    } else {
+        "f3"
+    };
+    const PREV: &str = if cfg!(target_os = "macos") {
+        "cmd-shift-g"
+    } else {
+        "shift-f3"
+    };
 
     fn tool_display(cx: &mut TestAppContext, viewer: &Entity<ViewerPane>) -> ToolDisplayMode {
         read(cx, viewer, |v| v.prefs().unwrap().tool_display)
@@ -1819,10 +2064,9 @@ mod gui {
         let first = read(cx, &viewer, |v| {
             std::sync::Arc::downgrade(&v.items().unwrap())
         });
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "message");
-        wait_viewer_ready(cx, handle, &viewer);
+        search(cx, handle, &viewer, "message");
         assert!(read(cx, &viewer, |v| v.has_search_index()));
+        keys(cx, handle, &viewer, "escape");
         let other = write_transcript(
             &world.home().join("other"),
             "other.jsonl",
@@ -2274,46 +2518,44 @@ mod gui {
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
         let hints = cx
             .update_window(handle, |_, window, cx| {
-                viewer.read(cx).status_hint_texts(window)
+                viewer.read(cx).status_hint_texts(window, cx)
             })
             .unwrap();
+        assert!(hints.iter().any(|h| h == "y copy"), "{hints:?}");
         assert!(hints.iter().any(|h| h == "q close"), "{hints:?}");
         assert!(
             !hints
                 .iter()
                 .any(|h| h.ends_with("resume") || h.ends_with("fork") || h.ends_with("del"))
         );
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle");
-        keys(cx, handle, &viewer, "enter");
+        search(cx, handle, &viewer, "needle");
         let hints = cx
             .update_window(handle, |_, window, cx| {
-                viewer.read(cx).status_hint_texts(window)
+                viewer.read(cx).status_hint_texts(window, cx)
             })
             .unwrap();
         assert_eq!(
             hints,
-            [format!("n next  N prev  1/3  {} clear", kbd("escape"))]
+            [format!(
+                "{} next  {} prev  1/3  {} clear",
+                kbd(NEXT),
+                kbd(PREV),
+                kbd("escape")
+            )]
         );
     }
 
-    /// V-012: the find bar text.
+    /// V-012: the counter of the Within tab follows the query.
     #[gpui_kit::test]
-    fn v012_find_bar_text(cx: &mut TestAppContext) {
+    fn v012_match_counter(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let lines = vec![user("needle one"), assistant("needle two needle three")];
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "zzz");
-        wait_viewer_ready(cx, handle, &viewer);
-        assert_eq!(
-            read(cx, &viewer, |v| v.find_bar_text()),
-            "/zzz (no matches)"
-        );
-        cx.simulate_keystrokes(handle, "ctrl-u");
-        cx.simulate_input(handle, "needle");
-        wait_viewer_ready(cx, handle, &viewer);
-        assert_eq!(read(cx, &viewer, |v| v.find_bar_text()), "/needle (1/3)");
+        search(cx, handle, &viewer, "zzz");
+        assert_eq!(counter(cx, &viewer), "No matches");
+        // Ctrl+F again selects the query, so typing replaces it.
+        search(cx, handle, &viewer, "needle");
+        assert_eq!(counter(cx, &viewer), "1/3");
     }
 
     /// V-048: the tool display carries over to the next conversation.
@@ -3086,12 +3328,12 @@ mod gui {
         assert!(!read(cx, &viewer, |v| v.nav_marker_shown()));
     }
 
-    /// V-079: scroll keys do nothing while typing in the find bar.
+    /// V-079: scroll keys do nothing while typing a search.
     #[gpui_kit::test]
     fn v079_scroll_keys(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let (handle, viewer, _) = open_viewer(cx, &world, &long_conversation(40), &[]);
-        keys(cx, handle, &viewer, "/");
+        keys(cx, handle, &viewer, "secondary-f");
         for key in ["down", "pagedown", "ctrl-d", "end"] {
             keys(cx, handle, &viewer, key);
             assert_eq!(top_item(cx, &viewer), 0, "{key} while typing");
@@ -3119,13 +3361,9 @@ mod gui {
         let world = TestWorld::new();
         let (handle, viewer, path) = open_viewer(cx, &world, &long_conversation(10), &[]);
         keys(cx, handle, &viewer, "shift-j");
-        let before = read(cx, &viewer, |v| {
-            (v.nav().focused(), v.view_search().mode(), top_item_of(v))
-        });
+        let before = read(cx, &viewer, |v| (v.nav().focused(), top_item_of(v)));
         keys(cx, handle, &viewer, "enter");
-        let after = read(cx, &viewer, |v| {
-            (v.nav().focused(), v.view_search().mode(), top_item_of(v))
-        });
+        let after = read(cx, &viewer, |v| (v.nav().focused(), top_item_of(v)));
         assert_eq!(before, after);
         assert_eq!(
             read(cx, &viewer, |v| v.target().unwrap().path.clone()),
@@ -3139,40 +3377,39 @@ mod gui {
 
     // ----- search ----------------------------------------------------------------
 
-    /// V-072: typing, Ctrl+U, Enter, Esc.
+    /// V-072: Ctrl+F opens Within with the query focused, typing searches,
+    /// Esc clears the query, then goes back to the transcript.
     #[gpui_kit::test]
-    fn v072_search_typing_commit_and_clear(cx: &mut TestAppContext) {
+    fn v072_search_while_typing_and_clear(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let lines = vec![user("a needle here"), assistant("another needle")];
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
-        keys(cx, handle, &viewer, "/");
+        search(cx, handle, &viewer, "nee");
+        assert_eq!(counter(cx, &viewer), "1/2");
+        cx.simulate_input(handle, "dle");
+        wait_viewer_ready(cx, handle, &viewer);
+        read(cx, &viewer, |v| {
+            let found = v.found().unwrap();
+            assert_eq!(found.request.text, "needle");
+            assert_eq!(found.total, 2);
+        });
+        // Every match is highlighted, the current one as such.
         assert_eq!(
-            read(cx, &viewer, |v| v.view_search().mode()),
-            ViewSearchMode::Typing
+            read(cx, &viewer, |v| v.current_match_text()).as_deref(),
+            Some("needle")
         );
-        cx.simulate_input(handle, "nee");
-        keys(cx, handle, &viewer, "ctrl-u");
-        assert_eq!(
-            read(cx, &viewer, |v| v.view_search().query().to_string()),
-            ""
-        );
-        cx.simulate_input(handle, "needle");
-        keys(cx, handle, &viewer, "enter");
-        read(cx, &viewer, |v| {
-            assert_eq!(v.view_search().mode(), ViewSearchMode::Active);
-            assert_eq!(v.view_search().count(), 2);
-        });
         keys(cx, handle, &viewer, "escape");
-        read(cx, &viewer, |v| {
-            // First Esc leaves navigation (the search focused a message),
-            // the next clears the committed search.
-            assert!(!v.nav().is_active());
-        });
+        assert!(read(cx, &viewer, |v| v.found().is_none()));
+        assert_eq!(counter(cx, &viewer), "");
+        let focused = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                viewer.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .unwrap()
+        };
+        assert!(!focused(cx));
         keys(cx, handle, &viewer, "escape");
-        read(cx, &viewer, |v| {
-            assert_eq!(v.view_search().mode(), ViewSearchMode::Off);
-            assert_eq!(v.view_search().query(), "");
-        });
+        assert!(focused(cx), "back to the transcript");
     }
 
     /// V-073: only body text matches; the first match's message is focused.
@@ -3185,81 +3422,55 @@ mod gui {
             user("Ask Claude twice: Claude"),
         ];
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "Claude");
-        wait_viewer_ready(cx, handle, &viewer);
+        search(cx, handle, &viewer, "Claude");
+        assert_eq!(counter(cx, &viewer), "1/2", "label lanes are not searched");
         read(cx, &viewer, |v| {
-            assert_eq!(v.view_search().count(), 2, "label lanes are not searched");
             assert_eq!(v.nav().focused(), Some(2));
             assert!(v.nav().is_active());
         });
     }
 
-    /// V-073 (d2c0f07): Enter on a query without matches closes the find bar
-    /// and says so in a toast; matching follows the list's keyword rules.
-    #[gpui_kit::test]
-    fn v073_commit_without_matches_shows_a_toast(cx: &mut TestAppContext) {
-        let world = TestWorld::new();
-        let lines = vec![user("the fired plan"), assistant("a needle_token here")];
-        let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "ired");
-        wait_viewer_ready(cx, handle, &viewer);
-        assert_eq!(
-            read(cx, &viewer, |v| v.view_search().count()),
-            0,
-            "no match inside a word"
-        );
-        keys(cx, handle, &viewer, "enter");
-        read(cx, &viewer, |v| {
-            assert_eq!(v.view_search().mode(), ViewSearchMode::Off);
-        });
-        assert_eq!(cx.read(last_toast).as_ref(), "No matches for /ired");
-
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle token");
-        wait_viewer_ready(cx, handle, &viewer);
-        assert_eq!(read(cx, &viewer, |v| v.view_search().count()), 1);
-        keys(cx, handle, &viewer, "enter");
-        read(cx, &viewer, |v| {
-            assert_eq!(v.view_search().mode(), ViewSearchMode::Active);
-        });
-        assert_eq!(cx.read(last_toast).as_ref(), "No matches for /ired");
-    }
-
-    /// V-074: n/N wrap; a visible match does not scroll.
+    /// V-074: F3 / Shift+F3 wrap, with the focus in the query and in the
+    /// transcript; a visible match does not scroll. Enter in the query is
+    /// the next match too. The focus stays where it is.
     #[gpui_kit::test]
     fn v074_next_prev_wrap(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let lines = vec![user("needle"), assistant("needle"), user("needle")];
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle");
+        search(cx, handle, &viewer, "needle");
+        assert_eq!(counter(cx, &viewer), "1/3");
+        keys(cx, handle, &viewer, NEXT);
         keys(cx, handle, &viewer, "enter");
-        let current =
-            |cx: &mut TestAppContext| read(cx, &viewer, |v| v.view_search().current_index());
-        assert_eq!(current(cx), 0);
-        keys(cx, handle, &viewer, "n");
-        keys(cx, handle, &viewer, "n");
-        assert_eq!(current(cx), 2);
-        keys(cx, handle, &viewer, "n");
-        assert_eq!(current(cx), 0, "wraps to 1/3");
+        assert_eq!(counter(cx, &viewer), "3/3");
+        keys(cx, handle, &viewer, NEXT);
+        assert_eq!(counter(cx, &viewer), "1/3", "wraps");
         assert_eq!(top_item(cx, &viewer), 0, "visible matches never scroll");
-        keys(cx, handle, &viewer, "shift-n");
-        assert_eq!(current(cx), 2, "N from 1/3 goes to 3/3");
-        // The desktop alias of `n`: F3, on macOS Cmd+G.
-        let next_alias = if cfg!(target_os = "macos") {
-            "cmd-g"
-        } else {
-            "f3"
-        };
-        keys(cx, handle, &viewer, next_alias);
-        assert_eq!(current(cx), 0);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                viewer
+                    .read(cx)
+                    .agent_panel()
+                    .read(cx)
+                    .contains_focus(window, cx)
+            );
+            viewer.update(cx, |viewer, cx| viewer.focus(window, cx));
+        })
+        .unwrap();
+        keys(cx, handle, &viewer, PREV);
+        assert_eq!(counter(cx, &viewer), "3/3");
+        keys(cx, handle, &viewer, NEXT);
+        assert_eq!(counter(cx, &viewer), "1/3");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(viewer.read(cx).focus_handle(cx).is_focused(window))
+        })
+        .unwrap();
     }
 
-    /// V-076: a rebuild keeps an active search and clamps the current match.
+    /// V-076: a rebuild keeps the search: the same matches, highlighted
+    /// where they are shown now.
     #[gpui_kit::test]
-    fn v076_rebuild_refreshes_and_clamps_matches(cx: &mut TestAppContext) {
+    fn v076_rebuild_keeps_the_matches(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let lines = vec![
             user("needle one"),
@@ -3267,24 +3478,19 @@ mod gui {
             tool_result("b", "needle in output", 1),
         ];
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &["--show-tools"]);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle");
-        keys(cx, handle, &viewer, "enter");
-        keys(cx, handle, &viewer, "shift-n");
-        assert_eq!(
-            read(cx, &viewer, |v| (
-                v.view_search().current_index(),
-                v.view_search().count()
-            )),
-            (1, 2)
-        );
-        // Full → Summary: the output disappears.
-        keys(cx, handle, &viewer, "t");
-        read(cx, &viewer, |v| {
-            assert_eq!(v.view_search().mode(), ViewSearchMode::Active);
-            assert_eq!(v.view_search().count(), 1);
-            assert_eq!(v.view_search().current_index(), 0);
-        });
+        search(cx, handle, &viewer, "needle");
+        keys(cx, handle, &viewer, PREV);
+        assert_eq!(counter(cx, &viewer), "2/2");
+        assert!(read(cx, &viewer, |v| v.current_match().is_some()));
+        // Full → Summary: the output disappears, its match does not.
+        cx.update_window(handle, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.focus(window, cx))
+        })
+        .unwrap();
+        keys(cx, handle, &viewer, "t t");
+        assert_eq!(tool_display(cx, &viewer), ToolDisplayMode::Summary);
+        assert_eq!(counter(cx, &viewer), "2/2");
+        assert!(read(cx, &viewer, |v| v.current_match().is_none()));
     }
 
     /// V-078: a match only in hidden lines expands the output and is visible.
@@ -3299,20 +3505,75 @@ mod gui {
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
         // Summary → Calls → Truncated (upstream a60dfe9).
         keys(cx, handle, &viewer, "t t");
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "treasure");
-        wait_viewer_ready(cx, handle, &viewer);
-        draw(cx, handle);
-        wait_viewer_ready(cx, handle, &viewer);
+        search(cx, handle, &viewer, "treasure");
         let result = item_index(cx, &viewer, |i| i.kind == ItemKind::ToolResult);
         read(cx, &viewer, |v| {
             assert!(v.items().unwrap()[result].expanded, "auto-expanded");
-            let m = v.view_search().current().unwrap().clone();
-            assert!(m.hidden.is_none());
-            assert_eq!(m.item_ix, result);
+            assert_eq!(v.current_match().unwrap().0, result);
             assert!(v.list_state().item_is_above_viewport(result) == Some(false));
             assert!(v.list_state().item_is_below_viewport(result) == Some(false));
         });
+    }
+
+    /// A match in the clipped end of a line expands the output, though a later
+    /// one is visible.
+    #[gpui_kit::test]
+    fn a_match_in_a_clipped_line_expands_the_output(cx: &mut TestAppContext) {
+        let world = TestWorld::new();
+        let command = format!("ls\n{} first treasure\nlast treasure", "-".repeat(600));
+        let lines = vec![user("please look"), bash_call("b", &command, 1)];
+        let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
+        keys(cx, handle, &viewer, "t t");
+        search(cx, handle, &viewer, "treasure");
+        read(cx, &viewer, |v| {
+            let (item, segment, range) = v.current_match().unwrap();
+            let item = &v.items().unwrap()[item];
+            assert!(item.expanded, "auto-expanded");
+            assert!(item.segments[segment].text[..range.start].ends_with("- first "));
+        });
+    }
+
+    /// A match in content the display toggles hide: typing finds it and
+    /// leaves the view alone, F3 shows it in this view only.
+    #[gpui_kit::test]
+    fn a_match_in_hidden_content_is_shown_when_you_go_to_it(cx: &mut TestAppContext) {
+        let world = TestWorld::new();
+        let mut body = numbered_lines(30);
+        body.push_str("\nthe hidden treasure");
+        let lines = vec![
+            user("please look"),
+            bash_call("b", "cat", 1),
+            tool_result("b", &body, 1),
+            thinking_and_text("a secret treasure", "done", 2),
+        ];
+        let (handle, viewer, _) = open_viewer(cx, &world, &lines, &[]);
+        search(cx, handle, &viewer, "treasure");
+        assert_eq!(counter(cx, &viewer), "2 matches");
+        assert_eq!(tool_display(cx, &viewer), ToolDisplayMode::Summary);
+        let defaults = cx.read(|cx| crate::globals::app_state(cx).view_defaults);
+
+        // The output: tools at least truncated, and expanded.
+        keys(cx, handle, &viewer, NEXT);
+        assert_eq!(counter(cx, &viewer), "1/2");
+        assert_eq!(tool_display(cx, &viewer), ToolDisplayMode::Truncated);
+        assert_eq!(
+            read(cx, &viewer, |v| v.current_match_text()).as_deref(),
+            Some("treasure")
+        );
+        assert!(!read(cx, &viewer, |v| v.prefs().unwrap().show_thinking));
+        // The thinking block.
+        keys(cx, handle, &viewer, NEXT);
+        assert_eq!(counter(cx, &viewer), "2/2");
+        assert!(read(cx, &viewer, |v| v.prefs().unwrap().show_thinking));
+        assert_eq!(
+            read(cx, &viewer, |v| v.current_match_text()).as_deref(),
+            Some("treasure")
+        );
+        // Not remembered for the next conversation.
+        assert_eq!(
+            cx.read(|cx| crate::globals::app_state(cx).view_defaults),
+            defaults
+        );
     }
 
     /// V-099: a match in chunk 30 of a big output is revealed.
@@ -3326,78 +3587,67 @@ mod gui {
             tool_result("b", &body, 1),
         ];
         let (handle, viewer, _) = open_viewer(cx, &world, &lines, &["--show-tools"]);
-        keys(cx, handle, &viewer, "/");
-        // Quoted: unquoted, any word would match (every line has `output`).
-        cx.simulate_input(handle, "\"output line 2950\"");
-        wait_viewer_ready(cx, handle, &viewer);
-        draw(cx, handle);
-        wait_viewer_ready(cx, handle, &viewer);
+        // Quoted: every line has the first two words.
+        search(cx, handle, &viewer, "\"output line 2950\"");
         read(cx, &viewer, |v| {
-            let m = v.view_search().current().unwrap().clone();
-            let item = &v.items().unwrap()[m.item_ix];
+            let (item_ix, ..) = v.current_match().unwrap();
+            let item = &v.items().unwrap()[item_ix];
             assert!(item.id.chunk == 29, "chunk {}", item.id.chunk);
-            let bounds = v.list_state().bounds_for_item(m.item_ix).expect("rendered");
+            let bounds = v.list_state().bounds_for_item(item_ix).expect("rendered");
             let viewport = v.list_state().viewport_bounds();
             assert!(bounds.top() < viewport.bottom() && bounds.bottom() > viewport.top());
         });
     }
 
-    /// V-102: the search index is lazy and dropped on open.
+    /// V-102: the search index is lazy and dropped on open; the query stays
+    /// and searches the next conversation without moving it.
     #[gpui_kit::test]
     fn v102_search_index_is_lazy(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let (handle, ws, viewer, _) = open_main_viewer(cx, &world, &long_conversation(4), &[]);
         assert!(!read(cx, &viewer, |v| v.has_search_index()));
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "message");
-        wait_viewer_ready(cx, handle, &viewer);
+        search(cx, handle, &viewer, "message");
         assert!(read(cx, &viewer, |v| v.has_search_index()));
-        let other = write_transcript(&world.home().join("o"), "o.jsonl", &long_conversation(2));
+        assert_eq!(counter(cx, &viewer), "1/8");
+        let mut lines = long_conversation(40);
+        lines.push(user("the last message"));
+        let other = write_transcript(&world.home().join("o"), "o.jsonl", &lines);
         let viewer = open_in_main(cx, handle, &ws, &other, false);
-        assert!(!read(cx, &viewer, |v| v.has_search_index()));
+        assert_eq!(counter(cx, &viewer), "81 matches");
+        assert_eq!(top_item(cx, &viewer), 0);
+        keys(cx, handle, &viewer, NEXT);
+        assert_eq!(counter(cx, &viewer), "1/81");
     }
 
     // ----- Esc, q -------------------------------------------------------------------
 
-    /// V-077: the Esc order, then leave; a single-file window closes.
+    /// V-077: the Esc order in the transcript, then leave; a single-file
+    /// window closes.
     #[gpui_kit::test]
     fn v077_escape_order(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let lines = vec![user("needle"), assistant("needle"), user("x")];
         let (handle, _ws, viewer, _) = open_main_viewer(cx, &world, &lines, &[]);
         let log = events(cx, &viewer);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle");
-        keys(cx, handle, &viewer, "enter");
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "x");
-        wait_viewer_ready(cx, handle, &viewer);
-        // 1: the search being typed.
-        keys(cx, handle, &viewer, "escape");
-        assert_eq!(
-            read(cx, &viewer, |v| v.view_search().mode()),
-            ViewSearchMode::Off
-        );
+        search(cx, handle, &viewer, "needle");
+        cx.update_window(handle, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.focus(window, cx))
+        })
+        .unwrap();
         assert!(read(cx, &viewer, |v| v.nav().is_active()));
-        // 2: navigation.
+        // 1: navigation.
         keys(cx, handle, &viewer, "escape");
         assert!(!read(cx, &viewer, |v| v.nav().is_active()));
-        // Committed search, then 3: cleared.
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle");
-        keys(cx, handle, &viewer, "enter");
+        assert!(read(cx, &viewer, |v| v.found().is_some()));
+        // 2: the search.
         keys(cx, handle, &viewer, "escape");
-        keys(cx, handle, &viewer, "escape");
-        assert_eq!(
-            read(cx, &viewer, |v| v.view_search().mode()),
-            ViewSearchMode::Off
-        );
+        assert!(read(cx, &viewer, |v| v.found().is_none()));
         assert!(
             log.borrow()
                 .iter()
                 .all(|e| *e != ViewerPaneEvent::LeaveRequested)
         );
-        // 4: leave.
+        // 3: leave.
         keys(cx, handle, &viewer, "escape");
         assert!(log.borrow().contains(&ViewerPaneEvent::LeaveRequested));
 
@@ -3419,16 +3669,43 @@ mod gui {
         let lines = vec![user("needle"), assistant("needle")];
         let (handle, _ws, viewer, _) = open_main_viewer(cx, &world, &lines, &[]);
         let log = events(cx, &viewer);
-        keys(cx, handle, &viewer, "/");
-        cx.simulate_input(handle, "needle");
-        keys(cx, handle, &viewer, "enter");
-        assert!(read(cx, &viewer, |v| v.nav().is_active()));
+        search(cx, handle, &viewer, "needle");
+        cx.update_window(handle, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.focus(window, cx))
+        })
+        .unwrap();
         keys(cx, handle, &viewer, "q");
         assert!(log.borrow().contains(&ViewerPaneEvent::LeaveRequested));
         read(cx, &viewer, |v| {
             assert!(v.nav().is_active());
-            assert_eq!(v.view_search().mode(), ViewSearchMode::Active);
+            assert!(v.found().is_some());
         });
+    }
+
+    /// Closing the panel ends the search's highlights; Ctrl+F brings the
+    /// query and its matches back without moving the transcript. F3 without
+    /// a search opens Within.
+    #[gpui_kit::test]
+    fn closing_the_panel_ends_the_search(cx: &mut TestAppContext) {
+        let world = TestWorld::new();
+        let (handle, viewer, _) = open_viewer(cx, &world, &long_conversation(6), &[]);
+        keys(cx, handle, &viewer, NEXT);
+        assert!(
+            read(cx, &viewer, |v| v.agent_panel().clone()).read_with(cx, |p, _| {
+                p.is_visible() && p.tab() == crate::model::AgentTab::Within
+            })
+        );
+        search(cx, handle, &viewer, "message");
+        let panel = read(cx, &viewer, |v| v.agent_panel().clone());
+        panel.update(cx, |panel, cx| panel.hide(cx));
+        wait_viewer_ready(cx, handle, &viewer);
+        assert!(read(cx, &viewer, |v| v.found().is_none()));
+        keys(cx, handle, &viewer, "secondary-f");
+        assert_eq!(counter(cx, &viewer), "12 matches");
+        // The query is selected: typing replaces it.
+        cx.simulate_input(handle, "zzz");
+        wait_viewer_ready(cx, handle, &viewer);
+        assert_eq!(counter(cx, &viewer), "No matches");
     }
 
     // ----- copy, selection, links ----------------------------------------------
@@ -4190,6 +4467,7 @@ mod gui {
     fn v090_s033_single_file_window_restrictions(cx: &mut TestAppContext) {
         let world = TestWorld::new();
         let (handle, viewer, _) = open_viewer(cx, &world, &long_conversation(3), &[]);
+        crate::test_support::fixtures_ops::bind_delete_key(cx);
         recording(cx).clear_calls();
         keys(cx, handle, &viewer, "ctrl-x");
         keys(cx, handle, &viewer, "ctrl-r");
@@ -4306,7 +4584,7 @@ mod gui {
     /// line in view and highlighted, even near the end of a long message.
     #[gpui_kit::test]
     fn a_reveal_with_a_hit_shows_it_deep_in_its_message(cx: &mut TestAppContext) {
-        use crate::model::RevealHit;
+        use crate::model::{HitOrigin, RevealHit};
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let mut lines = long_conversation(30);
@@ -4329,6 +4607,7 @@ mod gui {
                     evidence: Some("the rare needle sits here".to_string()),
                 },
                 last_ordinal: 31,
+                origin: HitOrigin::DeepSearch,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4370,7 +4649,7 @@ mod gui {
     /// cannot tell them apart).
     #[gpui_kit::test]
     fn a_reveal_hit_anchors_in_its_own_message(cx: &mut TestAppContext) {
-        use crate::model::RevealHit;
+        use crate::model::{HitOrigin, RevealHit};
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let mut lines = long_conversation(30);
@@ -4391,6 +4670,7 @@ mod gui {
                     evidence: Some("try the retry".to_string()),
                 },
                 last_ordinal: 33,
+                origin: HitOrigin::DeepSearch,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4423,7 +4703,7 @@ mod gui {
     /// not installed when the open completes.
     #[gpui_kit::test]
     fn an_erased_query_drops_the_hit_of_a_pending_reveal(cx: &mut TestAppContext) {
-        use crate::model::RevealHit;
+        use crate::model::{HitOrigin, RevealHit};
         use claude_history_core::browser::ListHit;
         let world = TestWorld::new();
         let (handle, _ws, viewer, _) = open_main_viewer(cx, &world, &long_conversation(3), &[]);
@@ -4443,6 +4723,7 @@ mod gui {
                     evidence: None,
                 },
                 last_ordinal: 31,
+                origin: HitOrigin::DeepSearch,
             }),
         };
         cx.update_window(handle, |_, window, cx| {
@@ -4453,7 +4734,7 @@ mod gui {
                     window,
                     cx,
                 );
-                viewer.clear_reveal_hit(cx);
+                viewer.drop_hit_of(HitOrigin::DeepSearch, cx);
             })
         })
         .unwrap();

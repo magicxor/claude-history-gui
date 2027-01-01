@@ -3,6 +3,42 @@
 GitHub generates the release notes from the merged pull requests; a `## v<version>` section of this file, if there
 is one, is put above them by the release workflow.
 
+## v0.4.0
+
+Update notes: some default keys changed. **Ctrl+F** (Cmd+F) now searches within the open conversation, **Fork** moved
+to **Alt+R**, and **Delete** has no key. Keys set in `config.toml` or `gui.toml` keep working. The app now indexes the
+history for semantic search in the background and downloads the model for it (about 90 MB) by itself; Settings >
+Search > "Index in the background" turns both off.
+
+### New
+
+- One search per conversation: the **Within** tab of the right panel replaces the find bar (`/`). Lexical and Exact
+  search while you type, find every match and work for files outside the history folders; Semantic and Hybrid find
+  similar meaning. F3 / Shift+F3 (Cmd+G / Cmd+Shift+G) go through the matches wherever the focus is, also into
+  collapsed tool output and hidden thinking. The mode and the sort order (relevance, newest, oldest) are remembered.
+- Conversations are indexed for semantic search in the background in every search mode. The list footer shows the
+  model's download; a failed one is tried again later. Of a very large history the newest conversations are indexed,
+  and the app says when the oldest are not.
+- `delete = "none"` under `[keys]` in `gui.toml` turns off a Delete key set in `config.toml`.
+
+### Changed
+
+- Letter case never matters in a search: quoted phrases, Exact mode and words with `_` used to match the exact case
+  when they had a capital letter. The headless `agent` subcommand still does that.
+- Semantic and Hybrid searches in Within index the whole conversation and update their results meanwhile, instead of
+  asking you to run the search again.
+- `/`, `n` and Shift+N are gone; use Ctrl+F and F3. Within finds messages that hold all words of the query, where the
+  find bar matched any of them.
+- The search modes and options have short tooltips, and the errors in Deep search and the right panel name the fields,
+  in plain language.
+
+### Fixed
+
+- A result you click in Deep search or the right panel stays highlighted as selected.
+- Semantic results in the right panel show their text in a narrow panel too, and no longer repeat the conversation.
+- With more history than the index holds, new conversations are indexed and a semantic search no longer embeds the
+  oldest ones again after every start.
+
 ## v0.3.0
 
 ### New

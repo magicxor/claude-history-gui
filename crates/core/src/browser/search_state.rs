@@ -56,6 +56,10 @@
 //!   query, the view is kept for the corpus version it was built from
 //!   ([`SearchCommand::corpus_version`]) rather than until upstream's
 //!   `UpdateData`; it holds copies, never the browser's snapshots.
+//! * **Indexing whatever the mode** ([`BackgroundIndexing`]).
+//!   [`Browser::poll`] asks the worker to embed the corpus without a search
+//!   or a prewarm ([`SemanticWorkerCommand::Index`]); its answers touch no
+//!   row and no search status.
 //! * **Background semantic indexing.** As upstream c6d0421, the semantic
 //!   worker answers from the passages embedded so far and embeds the rest
 //!   in the background ([`Browser::semantic_indexing`], `sem indexing`).
@@ -69,14 +73,15 @@
 //!   it).
 
 use super::corpus::{CorpusSnapshot, SearchSnapshot};
+use super::types::parse_list_query;
 use super::{
-    Browser, ListSearchMode, ListSortOrder, PreparedSession, SemanticProgress,
-    SemanticResultMetadata, UuidLookup,
+    BackgroundIndexing, Browser, ListSearchMode, ListSortOrder, PreparedSession, ReconcileState,
+    SemanticProgress, SemanticResultMetadata, UuidLookup,
 };
 use crate::env::HistoryEnv;
 use crate::history::Conversation;
 use crate::search;
-use crate::search::query::ParsedQuery;
+use crate::search::query::{ParsedQuery, is_effectively_empty};
 use crate::semantic::types::SemanticCancellationToken;
 use crate::semantic_worker::{
     SemanticIndexing, SemanticSearchMessage, SemanticWorkerCommand, SemanticWorkerConfig, Waker,
@@ -99,6 +104,8 @@ pub(super) struct SemanticSearchState {
     /// Progress of embedding the conversations the worker has no
     /// embeddings for, while it does.
     pub(super) indexing: Option<SemanticIndexing>,
+    /// The conversations the index leaves out, as the worker reported last.
+    pub(super) uncovered: usize,
     /// Generation of the newest search sent to the worker until the worker
     /// reports it has nothing left to do for it (upstream 4e9b8f6).
     pub(super) busy_generation: Option<u64>,
@@ -111,8 +118,36 @@ pub(super) struct SemanticSearchState {
     /// The worker thread, handed out by [`Browser::suspend_semantic`] to be
     /// joined
     pub(super) worker_thread: Option<std::thread::JoinHandle<()>>,
+    /// Tells that worker that the process is about to exit
+    /// ([`Browser`]'s drop).
+    pub(super) abandoned: Option<Arc<AtomicBool>>,
+    /// Threads of workers given up before, which may still be writing what
+    /// they embedded: an exclusive operation waits for them too.
+    pub(super) retired: Vec<std::thread::JoinHandle<()>>,
     /// Suspended by [`Browser::suspend_semantic`]: no worker is started
     pub(super) suspended: bool,
+    pub(super) policy: BackgroundIndexing,
+    pub(super) background: Background,
+}
+
+/// A corpus as background indexing tells them apart: the generation, or the
+/// version of the corpus loaded in memory.
+pub(super) type CorpusId = (Option<String>, u64);
+
+/// Indexing of the whole corpus with no search behind it
+/// ([`BackgroundIndexing::Always`]).
+#[derive(Default)]
+pub(super) struct Background {
+    /// The corpus the worker was asked to index, until it has nothing left
+    /// to do.
+    running: Option<CorpusId>,
+    /// The corpus that is indexed.
+    done: Option<CorpusId>,
+    /// Indexing failed: nothing starts until
+    /// [`Browser::retry_background_indexing`].
+    failed: bool,
+    /// Why, until it is taken.
+    failure: Option<String>,
 }
 
 /// The semantic worker stopped by [`Browser::suspend_semantic`] (K6). Its
@@ -125,24 +160,44 @@ pub(super) struct SemanticSearchState {
 #[derive(Debug, Default)]
 #[must_use = "join the stopped worker before an exclusive semantic-cache operation"]
 pub struct SemanticWorkerExit {
-    thread: Option<std::thread::JoinHandle<()>>,
+    threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl SemanticWorkerExit {
     /// Wait until the worker thread has ended (returns at once when there
     /// was no worker, or it has ended already).
     pub fn join(self) {
-        if let Some(thread) = self.thread {
+        for thread in self.threads {
             let _ = thread.join();
         }
     }
 
     /// Whether the worker thread has ended (or there was none).
     pub fn is_finished(&self) -> bool {
-        self.thread
-            .as_ref()
-            .is_none_or(std::thread::JoinHandle::is_finished)
+        self.threads
+            .iter()
+            .all(std::thread::JoinHandle::is_finished)
     }
+}
+
+impl SemanticSearchState {
+    /// Keeps the thread of a worker that was told to end.
+    fn retire(&mut self, thread: Option<std::thread::JoinHandle<()>>) {
+        self.retired.retain(|thread| !thread.is_finished());
+        self.retired.extend(thread);
+    }
+}
+
+/// A pool of half the cores whose threads run below normal priority.
+fn background_pool() -> Option<rayon::ThreadPool> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    rayon::ThreadPoolBuilder::new()
+        .num_threads((cores / 2).max(1))
+        .thread_name(|_| "semantic-corpus-read".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .start_handler(|_| crate::semantic::fastembed::lower_background_thread_priority())
+        .build()
+        .ok()
 }
 
 /// What [`Browser::semantic_activity_status_text`] shows.
@@ -469,13 +524,13 @@ impl SearchWorker {
             }));
         }
         let own = self.own.as_ref().filter(|_| user_only);
+        let parsed = parse_list_query(&query);
         let (filtered, evidence) = self.memory_pool.install(|| {
             let now = chrono::Local::now();
             let filtered = match own {
-                Some(own) => search::search(&own.conversations, &own.searchable, &query, now),
-                None => search::search(&conversations, &searchable, &query, now),
+                Some(own) => search::search(&own.conversations, &own.searchable, &parsed, now),
+                None => search::search(&conversations, &searchable, &parsed, now),
             };
-            let parsed = ParsedQuery::parse(&query);
             let evidence = build_search_evidence(&conversations, &filtered, &parsed, user_only);
             (filtered, evidence)
         });
@@ -507,11 +562,11 @@ impl SearchWorker {
     ) {
         let index = &scope.index;
         let in_scope = |doc: u32| scope.docs.get(doc as usize).copied().unwrap_or(false);
-        let parsed = ParsedQuery::parse(query);
+        let parsed = parse_list_query(query);
         let mut evidence = HashMap::new();
         let mut ranking = self
             .index_pool
-            .install(|| index.search(query, chrono::Local::now(), &in_scope, user_only));
+            .install(|| index.search(&parsed, chrono::Local::now(), &in_scope, user_only));
 
         let top: Vec<u32> = self
             .index_pool
@@ -648,6 +703,7 @@ impl Browser {
         SemanticWorkerConfig {
             embedder_factory: self.embedder_factory.clone(),
             waker: self.waker.clone(),
+            hold_indexing: self.hold_indexing.clone(),
             ..SemanticWorkerConfig::from_env(&self.env)
         }
     }
@@ -787,10 +843,17 @@ impl Browser {
             }
             let previous = corpus.loaded.clone();
             let cards = snapshot.clone();
+            // Read for a search as fast as possible, ahead of one quietly.
+            let ahead = self.list_search_mode != ListSearchMode::Semantic;
             let read = SemanticJob::spawn(self.waker.clone(), move |cancel| {
                 let cancelled = || cancel.load(Ordering::Relaxed);
-                let cards =
-                    store::SemanticCards::load_cancellable(&cards, previous.as_deref(), &cancelled);
+                let load = || {
+                    store::SemanticCards::load_cancellable(&cards, previous.as_deref(), &cancelled)
+                };
+                let cards = match ahead.then(background_pool).flatten() {
+                    Some(pool) => pool.install(load),
+                    None => load(),
+                };
                 let docs = cards.as_ref().map(|cards| {
                     let docs = (0..cards.conversations().len() as u32).map(Some);
                     (cards.generation_id().to_owned(), Arc::new(docs.collect()))
@@ -1011,13 +1074,17 @@ impl Browser {
         self.semantic_search.worker_tx = Some(worker.tx);
         self.semantic_search.worker_rx = Some(worker.rx);
         self.semantic_search.cancellation = Some(worker.cancellation);
+        self.semantic_search.abandoned = Some(worker.abandoned);
         // A replaced worker stops on its own once its channel is closed.
-        self.semantic_search.worker_thread = Some(worker.thread);
+        let replaced = self.semantic_search.worker_thread.replace(worker.thread);
+        self.semantic_search.retire(replaced);
+        self.semantic_search.background.running = None;
         self.semantic_sent_corpus_version = 0;
         self.semantic_sent_scope_signature = None;
         // The replaced worker's indexing reports no longer arrive, nor does
         // its Idle.
         self.semantic_search.indexing = None;
+        self.semantic_search.uncovered = 0;
         self.semantic_search.busy_generation = None;
     }
 
@@ -1030,8 +1097,8 @@ impl Browser {
     /// returned [`SemanticWorkerExit`] joins its thread, which drops its
     /// embedder and its copy of the embedding cache. Join it before the
     /// exclusive operation starts, off the UI thread. Its background
-    /// indexing stops with it; what it embedded since its last cache write
-    /// (at most 30 s of work) is embedded again later.
+    /// indexing stops with it, after writing what it embedded to the cache
+    /// file.
     ///
     /// While suspended no worker is started: a semantic query still gets
     /// the lexical fallback rows, [`Browser::semantic_progress`] is
@@ -1053,9 +1120,12 @@ impl Browser {
         if let Some(cancellation) = self.semantic_search.cancellation.take() {
             cancellation.cancel();
         }
-        let exit = SemanticWorkerExit {
-            thread: self.semantic_search.worker_thread.take(),
-        };
+        let mut threads = std::mem::take(&mut self.semantic_search.retired);
+        threads.extend(self.semantic_search.worker_thread.take());
+        let exit = SemanticWorkerExit { threads };
+        // The operation may remove embeddings.
+        self.semantic_search.background.running = None;
+        self.semantic_search.background.done = None;
         self.semantic_sent_corpus_version = 0;
         self.semantic_sent_scope_signature = None;
         self.semantic_search.indexing = None;
@@ -1083,6 +1153,7 @@ impl Browser {
         self.semantic_search.suspended = false;
         self.semantic_search.last_status = SemanticProgress::Idle;
         if self.list_search_mode != ListSearchMode::Semantic || self.is_loading() {
+            self.index_in_background();
             return;
         }
         if self.query.trim().is_empty() {
@@ -1090,6 +1161,166 @@ impl Browser {
         } else {
             self.dispatch_search();
         }
+    }
+
+    /// When conversations are embedded ahead of searches
+    /// ([`BackgroundIndexing`]). Turning it off stops the indexing that no
+    /// search needs; what is embedded is kept.
+    pub fn set_background_indexing(&mut self, policy: BackgroundIndexing) {
+        if self.semantic_search.policy == policy {
+            return;
+        }
+        self.semantic_search.policy = policy;
+        self.semantic_search.background.failed = false;
+        self.semantic_search.background.failure = None;
+        self.stop_unwanted_indexing();
+        self.index_in_background();
+    }
+
+    pub fn background_indexing(&self) -> BackgroundIndexing {
+        self.semantic_search.policy
+    }
+
+    /// Why background indexing failed, once per failure. It does not start
+    /// again by itself.
+    pub fn take_background_failure(&mut self) -> Option<String> {
+        self.semantic_search.background.failure.take()
+    }
+
+    /// Starts background indexing again after a failure.
+    pub fn retry_background_indexing(&mut self) {
+        self.semantic_search.background.failed = false;
+        self.index_in_background();
+    }
+
+    /// How many of the oldest conversations semantic search leaves out
+    /// because the index is full ([`crate::semantic::coverage`]): 0 in
+    /// lexical mode, and until the semantic worker has looked at the corpus.
+    pub fn semantic_uncovered(&self) -> usize {
+        if self.list_search_mode == ListSearchMode::Semantic {
+            self.semantic_search.uncovered
+        } else {
+            0
+        }
+    }
+
+    /// Whether every conversation of the list's corpus that the index covers
+    /// is embedded, as far as background indexing has checked.
+    pub fn is_background_index_complete(&self) -> bool {
+        self.semantic_search.background.done == Some(self.corpus_id())
+    }
+
+    fn corpus_id(&self) -> CorpusId {
+        match self.generation_id() {
+            Some(id) => (Some(id), 0),
+            None => (None, self.semantic_corpus_version),
+        }
+    }
+
+    /// With [`BackgroundIndexing::Always`], asks the semantic worker to embed
+    /// what the corpus misses, once the list is complete, no search keeps
+    /// the worker busy and the corpus was not indexed yet. Cheap otherwise:
+    /// every poll calls it.
+    fn index_in_background(&mut self) {
+        let state = &self.semantic_search;
+        if state.policy != BackgroundIndexing::Always
+            || !state.available
+            || state.suspended
+            || state.background.failed
+            || state.background.running.is_some()
+            || self.semantic_worker_busy()
+            || self.is_loading()
+            || self.snapshot.is_some() && self.readiness.reconcile != ReconcileState::Done
+        {
+            return;
+        }
+        let corpus = self.corpus_id();
+        if self.semantic_search.background.done.as_ref() == Some(&corpus)
+            || !self.ensure_semantic_corpus()
+            || !self.is_semantic_corpus_current()
+        {
+            return;
+        }
+        if self.send_semantic_state().is_some()
+            && self.send_semantic_command(SemanticWorkerCommand::Index)
+        {
+            self.semantic_search.background.running = Some(corpus);
+        }
+    }
+
+    /// Whether the semantic corpus was read from the generation shown. A
+    /// search makes do with an older one, mapped to it, until it is read;
+    /// indexing would miss the new conversations and count as done.
+    fn is_semantic_corpus_current(&self) -> bool {
+        self.generation_id().is_none_or(|shown| {
+            let loaded = self.semantic_corpus.loaded.as_ref();
+            loaded.is_some_and(|cards| cards.generation_id() == shown)
+        })
+    }
+
+    /// Whether indexing the worker still does serves nobody:
+    /// [`BackgroundIndexing::Off`] and no semantic query.
+    fn stop_unwanted_indexing(&mut self) {
+        let wanted =
+            self.list_search_mode == ListSearchMode::Semantic && !self.query.trim().is_empty();
+        if self.semantic_search.policy == BackgroundIndexing::Off
+            && !wanted
+            && (self.semantic_worker_busy() || self.semantic_search.background.running.is_some())
+        {
+            self.release_semantic_worker();
+        }
+    }
+
+    /// Gives the semantic worker up: it writes what it embedded and ends.
+    /// The next semantic search or indexing starts another one.
+    fn release_semantic_worker(&mut self) {
+        let state = &mut self.semantic_search;
+        // Closed before the cancel, as in `suspend_semantic`.
+        state.worker_tx = None;
+        state.worker_rx = None;
+        if let Some(cancellation) = state.cancellation.take() {
+            cancellation.cancel();
+        }
+        let thread = state.worker_thread.take();
+        state.retire(thread);
+        state.indexing = None;
+        state.busy_generation = None;
+        state.background.running = None;
+        state.pending_generation = None;
+        state.pending_status = None;
+        state.prewarm_generation = None;
+        state.prewarm_status = None;
+        self.semantic_sent_corpus_version = 0;
+        self.semantic_sent_scope_signature = None;
+    }
+
+    /// The worker has nothing left to do: background indexing is over. In
+    /// lexical mode the worker and the conversations' semantic data go, so an
+    /// indexed list holds no more memory than one that was never searched
+    /// semantically.
+    fn background_indexing_ended(&mut self) {
+        let Some(corpus) = self.semantic_search.background.running.take() else {
+            return;
+        };
+        if !self.semantic_search.background.failed {
+            self.semantic_search.background.done = Some(corpus);
+        }
+        if self.list_search_mode == ListSearchMode::Lexical {
+            self.release_semantic_worker();
+            if self.snapshot.is_some() {
+                let loaded = self.semantic_corpus.loaded.take();
+                self.retire_semantic_corpus();
+                // Freed off this thread when it holds the last references.
+                let _ = std::thread::Builder::new()
+                    .name("corpus-release".into())
+                    .spawn(move || drop(loaded));
+            }
+        }
+    }
+
+    fn background_indexing_failed(&mut self, error: String) {
+        self.semantic_search.background.failed = true;
+        self.semantic_search.background.failure = Some(error);
     }
 
     /// Whether the semantic worker is suspended.
@@ -1168,7 +1399,7 @@ impl Browser {
         let query = self.query.trim().to_string();
         self.uuid_lookup = None;
 
-        if ParsedQuery::parse(&query).is_effectively_empty() {
+        if is_effectively_empty(&query) {
             let prewarm_generation = self.semantic_search.prewarm_generation;
             let prewarm_status = self.semantic_search.prewarm_status.clone();
             self.invalidate_search_generation();
@@ -1179,6 +1410,7 @@ impl Browser {
             self.semantic_search.error = None;
             self.semantic_search.results.clear();
             self.update_filter();
+            self.stop_unwanted_indexing();
             return;
         }
 
@@ -1315,7 +1547,7 @@ impl Browser {
         }
         if !self.send_semantic_command(SemanticWorkerCommand::Search {
             generation,
-            query: ParsedQuery::parse(&query),
+            query: parse_list_query(&query),
             corpus_version,
             scope_version,
             prewarm,
@@ -1329,7 +1561,7 @@ impl Browser {
             };
             if !self.send_semantic_command(SemanticWorkerCommand::Search {
                 generation,
-                query: ParsedQuery::parse(&query),
+                query: parse_list_query(&query),
                 corpus_version,
                 scope_version,
                 prewarm,
@@ -1368,6 +1600,7 @@ impl Browser {
     /// and embed the corpus in the background.
     pub(super) fn prewarm_semantic_cache(&mut self) {
         if self.semantic_search.available
+            && self.semantic_search.policy != BackgroundIndexing::Off
             && self.list_search_mode == ListSearchMode::Semantic
             && self.query.trim().is_empty()
             && self.readiness.semantic
@@ -1381,6 +1614,7 @@ impl Browser {
     /// [`super::BrowserOptions::waker`] fires (or periodically while
     /// [`Browser::has_search_work_in_flight`]).
     pub fn poll(&mut self) -> bool {
+        let mut background_ended = false;
         let mut applied = self.receive_semantic_corpus();
         applied |= self.receive_row_evidence();
         self.ensure_scope();
@@ -1474,7 +1708,17 @@ impl Browser {
                             }
                         }
                     }
+                    SemanticSearchMessage::Coverage { uncovered } => {
+                        self.semantic_search.uncovered = uncovered;
+                        applied = true;
+                    }
+                    SemanticSearchMessage::IndexingFailed { error } => {
+                        if self.semantic_search.policy == BackgroundIndexing::Always {
+                            self.background_indexing_failed(error);
+                        }
+                    }
                     SemanticSearchMessage::Idle { generation } => {
+                        background_ended = true;
                         self.semantic_search.indexing = None;
                         if self
                             .semantic_search
@@ -1499,7 +1743,16 @@ impl Browser {
                         self.semantic_search.indexing = Some(indexing);
                         applied = true;
                     }
-                    SemanticSearchMessage::Complete(response) => {
+                    SemanticSearchMessage::Complete(mut response) => {
+                        // Nobody searched: a prewarm that fails is a failure
+                        // of background indexing, not of a search.
+                        if response.prewarm
+                            && self.semantic_search.policy == BackgroundIndexing::Always
+                            && let Some(error) = response.error.take()
+                        {
+                            response.progress = SemanticProgress::Idle;
+                            self.background_indexing_failed(error);
+                        }
                         if self.list_search_mode == ListSearchMode::Semantic {
                             // CCR-3: the worker answers requests in order and
                             // drops a prewarm that a later request replaced
@@ -1562,6 +1815,10 @@ impl Browser {
             }
             self.semantic_search.worker_rx = Some(rx);
         }
+        if background_ended {
+            self.background_indexing_ended();
+        }
+        self.index_in_background();
         applied
     }
 
@@ -1581,10 +1838,12 @@ impl Browser {
 
     /// Whether a lexical search, a semantic search or a prewarm is running,
     /// or the semantic corpus is being read (also while an older one
-    /// serves, as upstream) or mapped to a generation.
+    /// serves, as upstream) or mapped to a generation, unless that is for
+    /// background indexing alone, which no search waits for.
     pub fn has_search_work_in_flight(&self) -> bool {
-        self.semantic_corpus.loading.is_some()
-            || self.semantic_corpus.mapping.is_some()
+        let ahead = self.semantic_search.policy == BackgroundIndexing::Always
+            && self.list_search_mode == ListSearchMode::Lexical;
+        !ahead && (self.semantic_corpus.loading.is_some() || self.semantic_corpus.mapping.is_some())
             || self.search_in_flight
             || self.semantic_search.pending_generation.is_some()
             || self.semantic_search.prewarm_generation.is_some()
@@ -1986,6 +2245,7 @@ impl Browser {
             self.semantic_corpus.failed = None;
         }
         self.invalidate_search_generation();
+        self.stop_unwanted_indexing();
         if self.is_loading() {
             // Quirk 14 fix: the mode is applied when loading finishes.
             self.apply_scope_only_filter();
@@ -2115,7 +2375,7 @@ impl Browser {
         let query = self.query.trim().to_string();
         self.uuid_lookup = None;
 
-        if ParsedQuery::parse(&query).is_effectively_empty() || !self.readiness.lexical {
+        if is_effectively_empty(&query) || !self.readiness.lexical {
             self.semantic_search.error = None;
             self.apply_browse_filter();
             return;

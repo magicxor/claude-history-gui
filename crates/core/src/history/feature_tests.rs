@@ -4,6 +4,8 @@
 //! temporary directory.
 
 use super::*;
+use crate::search::literal::LetterCase;
+use crate::search::query::ParsedQuery;
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
@@ -280,7 +282,7 @@ fn x012_searchable_text_is_never_truncated() {
         crate::search::search(
             &conversations,
             &searchable,
-            "closingneedle",
+            &ParsedQuery::parse("closingneedle", LetterCase::Ignore),
             chrono::Local::now()
         ),
         vec![0]

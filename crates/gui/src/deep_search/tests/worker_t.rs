@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use claude_history_core::agent::args::{AgentOutlineArgs, AgentSearchArgs, AgentSearchModeArgs};
+use claude_history_core::agent::args::{
+    AgentOutlineArgs, AgentSearchArgs, AgentSearchModeArgs, AgentWithinArgs,
+};
 use claude_history_core::agent::{AgentRequest, execute};
 use claude_history_core::config::ConfigFile;
 use claude_history_core::search::mode::SearchMode;
@@ -101,8 +103,9 @@ fn a_job_answers_with_the_core_response() {
     assert!(response.is_success());
 }
 
-/// K7: a newer job of the same kind cancels the running one and replaces the
-/// queued one; another client's job is untouched.
+/// K7: a newer job of the same kind cancels the running one; another
+/// client's job is untouched. A semantic search holds up neither (it may be
+/// waiting for the model or indexing a conversation).
 #[test]
 fn a_new_job_cancels_its_own_and_spares_other_clients() {
     let world = TestWorld::new();
@@ -115,54 +118,123 @@ fn a_new_job_cancels_its_own_and_spares_other_clients() {
     let a = worker.client();
     let b = worker.client();
 
-    // A's semantic search blocks inside the embedder.
+    // A's semantic search blocks inside the embedder; so does B's.
     let first = a.submit(search_job(&world, "retry", Some(SearchMode::Semantic)));
     wait_entered(&control, 1);
-    // B's outline queues behind it; A's second search cancels the first.
+    let other = b.submit(search_job(&world, "retry", Some(SearchMode::Hybrid)));
+    wait_entered(&control, 2);
+    // B's outline and A's lexical search answer meanwhile.
     let outline = b.submit(job(
         &world,
         AgentJobKind::Outline,
         AgentRequest::Outline(AgentOutlineArgs::new("ch_nothing")),
     ));
+    let (kind, answered, _) = wait_done(&b);
+    assert_eq!((kind, answered), (AgentJobKind::Outline, outline));
     let second = a.submit(search_job(&world, "alpha", None));
-    assert!(first < outline && outline < second);
-    gate.open();
+    let (_, answered, response) = wait_done(&a);
+    assert_eq!(answered, second);
+    assert!(response.is_success());
 
+    gate.open();
     let (_, answered, response) = wait_done(&a);
     assert_eq!(answered, first);
     assert!(
         response.is_cancelled(),
-        "the running job was cancelled: {response:?}"
+        "the newer job cancelled it: {response:?}"
     );
-    let (kind, answered, _) = wait_done(&b);
-    assert_eq!((kind, answered), (AgentJobKind::Outline, outline));
-    let (_, answered, response) = wait_done(&a);
-    assert_eq!(answered, second);
-    assert!(response.is_success());
+    let (_, answered, response) = wait_done(&b);
+    assert_eq!(answered, other);
+    assert!(response.is_success(), "B's own search goes on");
 }
 
 /// `cancel(kind)` drops the queued job: only later jobs answer.
 #[test]
 fn cancel_drops_the_queued_job() {
     let world = TestWorld::new();
-    let corpus = agent_corpus(&world);
-    warm_semantic_cache(&world, &corpus.retry);
-    let control = Arc::new(AgentEmbedderControl::default());
-    let gate = Gate::closed();
-    *control.query_gate.lock().unwrap() = Some(gate.clone());
-    let worker = worker(&control);
+    agent_corpus(&world);
+    let worker = AgentWorkerHandle::stopped(agent_embedder_factory(Arc::default()));
     let a = worker.client();
     let b = worker.client();
-    let blocker = a.submit(search_job(&world, "retry", Some(SearchMode::Semantic)));
-    wait_entered(&control, 1);
+    let first = a.submit(search_job(&world, "retry", None));
     let queued = b.submit(search_job(&world, "alpha", None));
     b.cancel(AgentJobKind::Search);
     let later = b.submit(search_job(&world, "login", None));
-    gate.open();
-    assert_eq!(wait_done(&a).1, blocker);
+    assert!(worker.busy());
+    worker.run();
+    assert_eq!(wait_done(&a).1, first);
     let (_, answered, response) = wait_done(&b);
     assert_eq!(answered, later, "the cancelled job {queued} never answers");
     assert!(response.is_success());
+}
+
+/// A semantic Within search answers in parts while it indexes; a cancel ends
+/// it after its batch, and `wait_semantic_ended` returns only then.
+#[test]
+fn a_within_search_answers_while_it_indexes() {
+    let world = TestWorld::new();
+    let corpus = agent_corpus(&world);
+    let control = Arc::new(AgentEmbedderControl::default());
+    let gate = Gate::closed();
+    *control.gate.lock().unwrap() = Some(gate.clone());
+    let worker = worker(&control);
+    let client = worker.client();
+    let full_ref = claude_history_core::agent::refs::conversation_key_for_path(
+        &world.env,
+        &ConfigFile::default(),
+        &corpus.retry,
+    )
+    .unwrap()
+    .unwrap()
+    .conversation_ref()
+    .full_ref();
+    let within = |mode| {
+        job(
+            &world,
+            AgentJobKind::Within,
+            AgentRequest::Within(AgentWithinArgs {
+                search_mode: AgentSearchModeArgs::explicit(mode),
+                ..AgentWithinArgs::new(&full_ref, "retry")
+            }),
+        )
+    };
+    let first = client.submit(within(SearchMode::Hybrid));
+    loop {
+        match wait_reply(&client) {
+            AgentReply::Progress { .. } => {}
+            AgentReply::Partial {
+                generation,
+                response,
+                ..
+            } => {
+                assert_eq!(generation, first);
+                let Some(claude_history_core::agent::AgentResult::Within(result)) =
+                    &response.result
+                else {
+                    panic!("a within result");
+                };
+                assert!(!result.output.hits.is_empty(), "the lexical matches");
+                break;
+            }
+            _ => panic!("nothing is embedded yet"),
+        }
+    }
+    wait_entered(&control, 1);
+    client.cancel(AgentJobKind::Within);
+    let ended = std::thread::spawn({
+        let worker = worker.clone();
+        move || worker.wait_semantic_ended()
+    });
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(!ended.is_finished(), "it is still in its batch");
+    gate.open();
+    ended.join().unwrap();
+    assert!(wait_done(&client).2.is_cancelled());
+
+    let second = client.submit(within(SearchMode::Semantic));
+    let (_, answered, response) = wait_done(&client);
+    assert_eq!(answered, second);
+    assert!(response.is_success(), "{}", response.stderr);
 }
 
 /// dcd3978: a user-only search runs lexically in core, so the semantic gate
@@ -290,6 +362,7 @@ fn progress_notices_arrive_before_the_response() {
                 break;
             }
             AgentReply::Key { .. } => panic!("no key job was submitted"),
+            AgentReply::Partial { .. } => panic!("only Within answers in parts"),
         }
     }
 }

@@ -1,6 +1,6 @@
 use crate::agent::refs::MessageRange;
 use crate::semantic::matrix::{EmbeddingKey, EmbeddingMatrix};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -223,7 +223,32 @@ impl SemanticHit {
     }
 }
 
+/// How many passages the embedding cache holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CacheLimits {
+    /// Passages of any kind.
+    pub entries: usize,
+    /// Of those, passages of the semantic index
+    /// ([`crate::semantic::coverage`]). The rest is for what a search within
+    /// one conversation embeds (tool output, thinking).
+    pub corpus: usize,
+}
+
+impl Default for CacheLimits {
+    fn default() -> Self {
+        Self {
+            entries: crate::semantic::cache::MAX_CACHE_ENTRIES,
+            corpus: crate::semantic::cache::MAX_CORPUS_ENTRIES,
+        }
+    }
+}
+
 pub struct EmbeddingCache {
+    /// Not part of the file.
+    pub limits: CacheLimits,
+    /// The passages of the semantic index, for the writers that know them
+    /// ([`Self::protect`]). Not part of the file.
+    pub(crate) corpus: Option<Arc<HashSet<EmbeddingKey>>>,
     pub chunk_target_chars: usize,
     pub chunk_overlap_chars: usize,
     pub chunk_context_turns: usize,
@@ -231,9 +256,26 @@ pub struct EmbeddingCache {
     pub entries: HashMap<EmbeddingKey, CachedChunk>,
 }
 
+impl EmbeddingCache {
+    /// Protects exactly the passages `corpus`, those embedded or found in the
+    /// file later included. Returns whether that changed an entry.
+    pub fn protect(&mut self, corpus: Arc<HashSet<EmbeddingKey>>) -> bool {
+        let mut changed = false;
+        for (key, entry) in &mut self.entries {
+            let protected = corpus.contains(key);
+            changed |= entry.protected != protected;
+            entry.protected = protected;
+        }
+        self.corpus = Some(corpus);
+        changed
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CachedChunk {
     pub embedding: Embedding,
     pub last_used: u64,
+    /// Evicted only after every passage that is not: a passage of the
+    /// semantic index ([`crate::semantic::coverage`]).
     pub protected: bool,
 }

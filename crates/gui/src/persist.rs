@@ -81,6 +81,22 @@ pub struct UiState {
         deserialize_with = "known_or_none"
     )]
     pub sort_order: Option<RememberedSortOrder>,
+    /// Last mode and order of the agent panel's Within tab; unset (never
+    /// changed, or written by a newer build): Lexical by relevance.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_or_none"
+    )]
+    pub within_mode: Option<RememberedWithinMode>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_or_none"
+    )]
+    pub within_sort: Option<RememberedSortOrder>,
+    /// The key conflict notice shown last: it is shown once, not at every
+    /// start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_conflict_shown: Option<String>,
     pub view: RememberedView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_export_dir: Option<PathBuf>,
@@ -101,6 +117,9 @@ impl Default for UiState {
             recent_workspaces: Vec::new(),
             search_mode: None,
             sort_order: None,
+            within_mode: None,
+            within_sort: None,
+            key_conflict_shown: None,
             view: RememberedView::default(),
             last_export_dir: None,
         }
@@ -274,6 +293,15 @@ pub struct AgentPanelState {
 pub enum RememberedSearchMode {
     Lexical,
     Semantic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RememberedWithinMode {
+    Lexical,
+    Exact,
+    Semantic,
+    Hybrid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -201,6 +201,12 @@ impl ViewerModel {
             .map(|&(entry_index, _)| entry_index)
     }
 
+    /// `(entry_index, ordinal)` of every entry that is an agent message, in
+    /// entry order (several entries share the ordinal of a streamed message).
+    pub fn agent_ordinals(&self) -> &[(usize, usize)] {
+        &self.agent_ordinals
+    }
+
     /// The last entry of agent message `mN`: for a streamed assistant
     /// message, the record that replaces the others last (the one the agent
     /// transcript reads); otherwise the same entry as

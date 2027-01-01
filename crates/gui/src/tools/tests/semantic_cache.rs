@@ -58,14 +58,17 @@ fn setup(
 
 /// Put the list in semantic mode (its prewarm uses the first `embed_passages`
 /// call), then close the batch gate: a Generate run now blocks inside its
-/// first batch until the returned gate opens. The list stays in semantic mode.
+/// first batch until the returned gate opens (what the prewarm cached is
+/// removed, so there is something to embed). The list stays in semantic mode.
 fn prewarmed_batch_gate(
     cx: &mut TestAppContext,
+    world: &TestWorld,
     control: &Arc<FakeEmbedderControl>,
     f: &ListFixture,
 ) -> Arc<Gate> {
     f.press(cx, "ctrl-t");
     f.wait_idle(cx);
+    std::fs::remove_file(world.env.embedding_cache_file().unwrap()).unwrap();
     let gate = Gate::closed();
     *control.batch_gate.lock().unwrap() = Some(gate.clone());
     gate
@@ -233,8 +236,8 @@ fn cancel_stops_a_run(cx: &mut TestAppContext) {
 /// Generate runs, refuses a second operation, and releases afterwards.
 #[gpui_kit::test]
 fn generate_holds_the_semantic_gate(cx: &mut TestAppContext) {
-    let (_world, control, f, handle) = setup(cx, &[], 6);
-    let init = prewarmed_batch_gate(cx, &control, &f);
+    let (world, control, f, handle) = setup(cx, &[], 6);
+    let init = prewarmed_batch_gate(cx, &world, &control, &f);
     let _open = OpenOnDrop(vec![init.clone()]);
     let dialog = open_generate(cx, handle);
     dialog.update(cx, |d, cx| d.start(cx));

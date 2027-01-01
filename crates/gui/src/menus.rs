@@ -313,7 +313,9 @@ pub fn build_tree_with(checks: &MenuChecks, app_menu_items: bool) -> Vec<Menu> {
         item("Copy", EditCopy),
         item("Select All", SelectAllTranscript),
         MenuItem::separator(),
-        item("Find in conversation", StartSearch),
+        item("Search within conversation…", SearchWithinConversation),
+        item("Next match", NextMatch),
+        item("Previous match", PrevMatch),
         item("Find in all conversations…", FocusDeepSearch),
     ];
 

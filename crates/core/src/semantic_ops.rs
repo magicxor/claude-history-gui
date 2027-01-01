@@ -16,20 +16,20 @@
 //!   chunking reads, as JSON lines, for embedding benchmarks
 //!
 //! The embedder is created lazily through an [`EmbedderFactory`]
-//! ([`fastembed_factory`] in production, which never draws hf-hub's stderr
-//! progress bar; fakes in tests), so nothing downloads a model unless an
-//! operation really needs embeddings.
+//! ([`fastembed_factory`] in production; fakes in tests), so nothing
+//! downloads a model unless an operation really needs embeddings.
 
 use crate::env::{HistoryEnv, WorkspaceScope};
 use crate::error::{AppError, Result};
 use crate::history::{self, Conversation};
-use crate::search::literal::{CaseMode, build_literal_corpus, exact_fallback};
+use crate::search::literal::{CaseMode, LetterCase, build_literal_corpus, exact_fallback};
 use crate::search::query::ParsedQuery;
 use crate::semantic::cache::{
-    MAX_CACHE_ENTRIES, cache_contains_text, cache_miss_count, cached_chunks, embedding_cache_key,
+    cache_contains_text, cache_miss_count, cached_chunks, embedding_cache_key,
     embedding_cache_writer, read_embedding_cache, write_embedding_cache,
 };
 use crate::semantic::chunk::{build_chunks, build_chunks_with_sources};
+use crate::semantic::coverage::Coverage;
 use crate::semantic::embed::SemanticEmbedder;
 use crate::semantic::filter::filter_embedded_chunks_by_literals;
 use crate::semantic::index::{
@@ -129,19 +129,34 @@ fn semantic_index_candidates(selected: &[&Conversation]) -> Vec<SemanticIndexCan
 /// the cache generation embeds and protects.
 fn semantic_cache_candidates(selected: &[&Conversation]) -> Vec<SemanticIndexCandidate> {
     let mut candidates = semantic_index_candidates(selected);
-    for (index, conversation) in selected.iter().enumerate() {
-        if !conversation.semantic_turns.is_empty()
-            && let Some(route) =
-                crate::agent::service::agent_route_semantic_conversation(conversation)
-        {
-            candidates.push(SemanticIndexCandidate {
-                index,
-                source: SemanticChunkSource::AgentRoute,
-                conversation: Arc::new(route),
-            });
-        }
-    }
+    candidates.extend(
+        selected
+            .iter()
+            .enumerate()
+            .filter(|(_, conversation)| !conversation.semantic_turns.is_empty())
+            .filter_map(|(index, conversation)| {
+                crate::semantic_worker::route_candidate(index, conversation)
+            }),
+    );
     candidates
+}
+
+/// The conversations of `indices` that the index covers, and how many with
+/// dialogue it leaves out. `conversations` is the whole corpus.
+fn covered_refs<'a>(
+    conversations: &'a [Conversation],
+    indices: &[usize],
+    coverage: &Coverage,
+) -> (Vec<&'a Conversation>, usize) {
+    let (covered, uncovered): (Vec<usize>, Vec<usize>) = indices.iter().partition(|&&index| {
+        coverage.covers(index) || conversations[index].semantic_turns.is_empty()
+    });
+    (selected_refs(conversations, &covered), uncovered.len())
+}
+
+/// The line about conversations the index leaves out.
+fn uncovered_message(uncovered: usize) -> String {
+    format!("The semantic index is full: the {uncovered} oldest conversation(s) are not covered.")
 }
 
 /// Upstream's `intent:` / `literals:` lines.
@@ -252,7 +267,8 @@ pub enum GenerateOutcome {
     NoConversations,
     /// The selected conversations have no dialogue or route text.
     NoText,
-    /// The cache now holds `cached_chunks` of the corpus's passages.
+    /// The cache now holds `cached_chunks` passages of the conversations the
+    /// index covers.
     Cached { cached_chunks: usize },
 }
 
@@ -260,15 +276,18 @@ pub enum GenerateOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenerateReport {
     pub outcome: GenerateOutcome,
-    /// Selected conversations.
+    /// Selected conversations that the index covers.
     pub conversation_count: usize,
+    /// Selected conversations that it leaves out (fork, [`Coverage`]).
+    pub uncovered_count: usize,
     /// Passages (dialogue chunks plus route passages).
     pub chunk_count: usize,
     /// Distinct passage texts.
     pub unique_chunk_count: usize,
     /// The embedding cache file written.
     pub cache_file: Option<PathBuf>,
-    /// Upstream's exact stderr output.
+    /// Upstream's exact stderr output, and a line about the conversations left
+    /// out, if any.
     pub text: String,
 }
 
@@ -281,9 +300,10 @@ pub const GENERATE_WITH_TIME_FILTER_ERROR: &str =
 /// cache and mark them protected (upstream `generate_cache`).
 ///
 /// `conversations` must be the whole corpus (newest first); with a
-/// `workspace` only its Claude conversations are selected. Fails when
-/// `time_filter` is active, when the corpus has more unique passages than
-/// the cache holds (50 000), or with [`AppError::SemanticSearchCancelled`]
+/// `workspace` only its Claude conversations are selected. Of a corpus larger
+/// than the index, only the conversations that the list's background indexing
+/// covers too are embedded ([`Coverage`]; upstream failed). Fails when
+/// `time_filter` is active, or with [`AppError::SemanticSearchCancelled`]
 /// when `cancel` fires (passages embedded so far are saved every 256).
 pub fn generate_semantic_cache(
     env: &HistoryEnv,
@@ -306,6 +326,7 @@ pub fn generate_semantic_cache(
     let mut report = GenerateReport {
         outcome: GenerateOutcome::NoConversations,
         conversation_count: selected.len(),
+        uncovered_count: 0,
         chunk_count: 0,
         unique_chunk_count: 0,
         cache_file: cache_file.clone(),
@@ -317,6 +338,8 @@ pub fn generate_semantic_cache(
         return Ok(report);
     }
 
+    let coverage = Coverage::of(conversations, env.semantic_limits.corpus);
+    let (selected, uncovered) = covered_refs(conversations, &indices, &coverage);
     let candidates = semantic_cache_candidates(&selected);
     let chunks = build_chunks_with_sources(
         candidates.iter().map(|candidate| {
@@ -329,17 +352,19 @@ pub fn generate_semantic_cache(
         ChunkConfig::default(),
     );
     let chunk_count = chunks.len();
-    let core_keys = chunks
+    report.conversation_count = selected.len();
+    report.uncovered_count = uncovered;
+    report.chunk_count = chunk_count;
+    report.unique_chunk_count = chunks
         .iter()
         .map(|chunk| embedding_cache_key(&chunk.text))
-        .collect::<HashSet<_>>();
-    let unique_chunk_count = core_keys.len();
-    report.chunk_count = chunk_count;
-    report.unique_chunk_count = unique_chunk_count;
-    if unique_chunk_count > MAX_CACHE_ENTRIES {
-        return Err(AppError::ConfigError(format!(
-            "semantic core has {unique_chunk_count} unique passages, exceeding the {MAX_CACHE_ENTRIES}-entry cache capacity"
-        )));
+        .collect::<HashSet<_>>()
+        .len();
+    if chunk_count == 0 && uncovered > 0 {
+        stderr.line(uncovered_message(uncovered));
+        report.outcome = GenerateOutcome::Cached { cached_chunks: 0 };
+        report.text = stderr.0;
+        return Ok(report);
     }
     if chunk_count == 0 {
         stderr.line("No semantic dialogue or route text available for cache generation.");
@@ -357,10 +382,9 @@ pub fn generate_semantic_cache(
         prewarm: true,
         include_chunk_hits: false,
     };
-    let mut state = SemanticIndexState::load(cache_file.as_deref());
-    for (key, entry) in &mut state.cache.entries {
-        entry.protected &= core_keys.contains(key);
-    }
+    let mut state = SemanticIndexState::of_env(env);
+    // The whole index, whatever the workspace.
+    state.cache.protect(coverage.keys.clone());
     let checking = GenerateProgress::Checking {
         chunk_count,
         conversation_count: selected.len(),
@@ -385,11 +409,6 @@ pub fn generate_semantic_cache(
         },
         embedding_cache_writer(cache_file.clone()),
     )?;
-    for key in &core_keys {
-        if let Some(entry) = state.cache.entries.get_mut(key) {
-            entry.protected = true;
-        }
-    }
     if let Some(path) = &cache_file {
         write_embedding_cache(path, &state.cache);
     }
@@ -400,6 +419,9 @@ pub fn generate_semantic_cache(
         cached_chunks,
         selected.len()
     ));
+    if uncovered > 0 {
+        stderr.line(uncovered_message(uncovered));
+    }
     report.outcome = GenerateOutcome::Cached { cached_chunks };
     report.text = stderr.0;
     Ok(report)
@@ -659,7 +681,8 @@ fn refresh_and_rank_interactive(
 
 /// Upstream `--semantic-search` (`semantic_cli.rs:8-79`): rank the selected
 /// conversations for `query` (embedding passages missing from the cache and
-/// saving it), at most `top` rows.
+/// saving it), at most `top` rows. Only the conversations that an index of
+/// `conversations` covers ([`Coverage`]).
 pub fn semantic_search_report(
     env: &HistoryEnv,
     query: &str,
@@ -688,7 +711,7 @@ pub fn semantic_search_report(
         return finish(report, stderr, SemanticSearchOutcome::NoConversations);
     }
 
-    let parsed = ParsedQuery::parse(query);
+    let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
     if parsed.is_effectively_empty() {
         stderr.line("Query is empty.");
         return finish(report, stderr, SemanticSearchOutcome::EmptyQuery);
@@ -706,7 +729,13 @@ pub fn semantic_search_report(
         return finish(report, stderr, SemanticSearchOutcome::Exact);
     }
 
-    let candidates = semantic_index_candidates(&selected);
+    let coverage = Coverage::of(conversations, env.semantic_limits.corpus);
+    let (_, uncovered) = covered_refs(conversations, &indices, &coverage);
+    let mut candidates = semantic_index_candidates(&selected);
+    candidates.retain(|candidate| coverage.covers(indices[candidate.index]));
+    if uncovered > 0 {
+        stderr.line(uncovered_message(uncovered));
+    }
     let request = SemanticIndexRequest {
         query: parsed.semantic_text(),
         literal_filters: parsed.literals(),
@@ -717,7 +746,7 @@ pub fn semantic_search_report(
         include_chunk_hits: false,
     };
     let cache_file = env.embedding_cache_file();
-    let mut state = SemanticIndexState::load(cache_file.as_deref());
+    let mut state = SemanticIndexState::of_env(env);
     let cancellation = SemanticCancellationToken::new();
     if !state.has_chunks(&request, &cancellation)? {
         state.clear_empty(&request, &cancellation)?;
@@ -852,7 +881,7 @@ pub fn semantic_debug_report(
     embedder: EmbedderFactory<'_>,
 ) -> Result<SemanticDebugReport> {
     let mut stderr = Stderr::default();
-    let parsed = ParsedQuery::parse(query);
+    let parsed = ParsedQuery::parse(query, LetterCase::Ignore);
     let indices = select_conversation_indices(conversations, workspace);
     let selected = selected_refs(conversations, &indices);
     let model_dir = env.semantic_model_dir();
@@ -1093,7 +1122,7 @@ pub enum CacheFileState {
     Ready {
         entries: usize,
         protected_entries: usize,
-        /// Entries over the 50 000-entry capacity are pruned on load.
+        /// Entries over the capacity (50 000) are pruned on load.
         over_capacity: bool,
     },
     /// A usable cache in the earlier format, converted into the matrix the
@@ -1101,7 +1130,7 @@ pub enum CacheFileState {
     Legacy {
         entries: usize,
         protected_entries: usize,
-        /// Entries over the 50 000-entry capacity are pruned on conversion.
+        /// Entries over the capacity (50 000) are pruned on conversion.
         over_capacity: bool,
     },
 }
@@ -1109,7 +1138,7 @@ pub enum CacheFileState {
 /// How much of a corpus is embedded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SemanticCoverage {
-    /// Selected conversations.
+    /// Selected conversations that the index covers.
     pub conversations: usize,
     /// Passages the cache generation would embed.
     pub chunks: usize,
@@ -1215,7 +1244,7 @@ fn inspection(
         .values()
         .filter(|entry| entry.protected)
         .count();
-    let over_capacity = entries > MAX_CACHE_ENTRIES;
+    let over_capacity = entries > cache.limits.entries;
     let state = if legacy {
         CacheFileState::Legacy {
             entries,
@@ -1260,7 +1289,8 @@ pub fn semantic_status(
     let model_dir_size = model_dir.as_deref().map(dir_size).unwrap_or(0);
     let coverage = conversations.map(|conversations| {
         let indices = select_conversation_indices(conversations, workspace);
-        let selected = selected_refs(conversations, &indices);
+        let index = Coverage::of(conversations, env.semantic_limits.corpus);
+        let (selected, _) = covered_refs(conversations, &indices, &index);
         let candidates = semantic_cache_candidates(&selected);
         let chunks = build_chunks_with_sources(
             candidates.iter().map(|candidate| {
@@ -1306,6 +1336,7 @@ pub fn semantic_status(
 mod tests {
     use super::*;
     use crate::semantic::test_fixtures::SemanticConversationFixture;
+    use crate::semantic::types::CacheLimits;
     use chrono::Local;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1667,7 +1698,7 @@ mod tests {
         let miss = test_conversation("/projects/-p/session-3.jsonl", "other", vec![]);
         let conversations = vec![older, newer, miss];
         let selected = conversations.iter().collect::<Vec<_>>();
-        let parsed = ParsedQuery::parse("\"literal needle\"");
+        let parsed = ParsedQuery::parse("\"literal needle\"", LetterCase::Ignore);
         assert_eq!(exact_literal_indices(&selected, &parsed), vec![1, 0]);
 
         let (_root, env) = sandbox();
@@ -1700,13 +1731,13 @@ mod tests {
             test_conversation("/projects/-p/session-2.jsonl", "other", vec![]),
         ];
         let selected = conversations.iter().collect::<Vec<_>>();
-        let parsed = ParsedQuery::parse(&format!("\"{uuid}\""));
+        let parsed = ParsedQuery::parse(&format!("\"{uuid}\""), LetterCase::Ignore);
         assert_eq!(parsed.semantic_text(), "");
         assert_eq!(exact_literal_indices(&selected, &parsed), vec![0]);
     }
 
     #[test]
-    fn semantic_filters_use_smart_case_literals() {
+    fn semantic_filters_match_literals_as_the_query_was_parsed() {
         let conversations = [
             test_conversation(
                 "/projects/-p/session-1.jsonl",
@@ -1734,26 +1765,26 @@ mod tests {
                 },
             )
             .collect::<Vec<_>>();
-        let insensitive = filter_embedded_chunks_by_literals(
-            chunks.clone(),
-            ParsedQuery::parse("alpha \"restaurant_signals\"").literals(),
-        );
-        let sensitive = filter_embedded_chunks_by_literals(
-            chunks,
-            ParsedQuery::parse("alpha \"RESTAURANT_SIGNALS\"").literals(),
-        );
-        assert_eq!(insensitive.len(), 1);
-        assert_eq!(insensitive[0].conversation_index, 0);
-        assert!(sensitive.is_empty());
+        let filtered = |case| {
+            filter_embedded_chunks_by_literals(
+                chunks.clone(),
+                ParsedQuery::parse("alpha \"RESTAURANT_SIGNALS\"", case).literals(),
+            )
+        };
+        let ignored = filtered(LetterCase::Ignore);
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(ignored[0].conversation_index, 0);
+        assert!(filtered(LetterCase::Smart).is_empty());
     }
 
     #[test]
     fn parsed_query_debug_output_reports_intent_and_literals() {
         let output = format_parsed_query(&ParsedQuery::parse(
             "alpha \"RESTAURANT_SIGNALS\" \"lower phrase\"",
+            LetterCase::Ignore,
         ));
         assert!(output.contains("intent: \"alpha\""));
-        assert!(output.contains("\"RESTAURANT_SIGNALS\" (Sensitive)"));
+        assert!(output.contains("\"RESTAURANT_SIGNALS\" (Insensitive)"));
         assert!(output.contains("\"lower phrase\" (Insensitive)"));
     }
 
@@ -1840,6 +1871,92 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fake.passage_calls.get(), before);
+    }
+
+    /// Fork: of a corpus over the limit the newest conversations are embedded
+    /// and the report says so (upstream failed); with a workspace, the same
+    /// ones as far as they belong to it.
+    #[test]
+    fn generate_covers_the_newest_conversations_of_a_corpus_over_the_limit() {
+        let (root, mut env) = sandbox();
+        env.semantic_limits = CacheLimits {
+            entries: 5,
+            corpus: 4,
+        };
+        let workspace = root.path().join("work");
+        let conversations: Vec<Conversation> = (0..5)
+            .map(|age| {
+                let turns = vec![format!("dialogue {age}")];
+                let mut conversation =
+                    test_conversation(&format!("/projects/-p/{age}.jsonl"), "t", turns);
+                conversation.timestamp = Local::now() - chrono::Duration::hours(age);
+                conversation.semantic_route_text = format!("overview {age}").into();
+                // The second newest and the oldest.
+                if [1, 4].contains(&age) {
+                    conversation.cwds = vec![workspace.clone()];
+                }
+                conversation
+            })
+            .collect();
+        let fake = Fake::new();
+        let mut factory = fake.factory();
+        let mut run = |workspace: Option<&WorkspaceScope>| {
+            generate_semantic_cache(
+                &env,
+                &conversations,
+                workspace,
+                &TimeFilter::default(),
+                &mut factory,
+                &mut |_| {},
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap()
+        };
+        let protected = || match semantic_status(&env, None, None).cache {
+            CacheFileState::Ready {
+                entries,
+                protected_entries,
+                ..
+            } => (entries, protected_entries),
+            other => panic!("{other:?}"),
+        };
+        let report = run(Some(&WorkspaceScope::new(&workspace).unwrap()));
+        assert_eq!((report.conversation_count, report.uncovered_count), (1, 1));
+        assert_eq!(protected(), (2, 2));
+
+        let report = run(None);
+        assert_eq!(report.outcome, GenerateOutcome::Cached { cached_chunks: 4 });
+        assert_eq!((report.conversation_count, report.uncovered_count), (2, 3));
+        assert!(
+            report.text.ends_with(
+                "Semantic cache: cached 4 chunk(s) from 2 recent conversation(s).\n\
+                 The semantic index is full: the 3 oldest conversation(s) are not covered.\n"
+            ),
+            "{}",
+            report.text
+        );
+        assert_eq!(protected(), (4, 4));
+        let coverage = semantic_status(&env, Some(&conversations), None).coverage;
+        assert_eq!(coverage.unwrap().missing, 0);
+
+        // The search report embeds nothing beyond it either.
+        let calls = fake.passage_calls.get();
+        let report = semantic_search_report(
+            &env,
+            "dialogue",
+            &conversations,
+            5,
+            None,
+            &mut fake.factory(),
+        )
+        .unwrap();
+        assert_eq!(fake.passage_calls.get(), calls);
+        assert_eq!(report.rows.len(), 2);
+        assert!(
+            report
+                .text
+                .contains("the 3 oldest conversation(s) are not covered")
+        );
     }
 
     #[test]

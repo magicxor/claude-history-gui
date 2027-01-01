@@ -42,10 +42,24 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("Last year", "1y", "1y"),
 ];
 
-/// The tooltip texts of the two custom-range fields (ADD E4).
+/// The explanations under the two custom-range fields.
 pub const SINCE_HELP: &str =
     "Only conversations this recent, as a duration or date (2d, 1d6h, 6mo, 2026-07-20)";
 pub const BEFORE_HELP: &str = "Only conversations older than this duration or date";
+
+/// The inline text of a time error. Core's own says what is wrong with a
+/// bound; for the range it does not know the names of the two fields.
+pub fn time_error(error: &TimeFilterError) -> String {
+    match error {
+        TimeFilterError::InvertedRange { after, before } => format!(
+            "Since ({}) is later than Before ({})",
+            after.format("%Y-%m-%d %H:%M"),
+            before.format("%Y-%m-%d %H:%M")
+        ),
+        TimeFilterError::OutOfRange(_) => "Since or Before is too far from today".to_string(),
+        other => other.to_string(),
+    }
+}
 
 /// The choice for a preset's `TimePoint` text (`Since 2d`), resolved now.
 pub fn preset_choice(text: &str) -> Result<TimeRangeChoice, String> {
@@ -53,8 +67,7 @@ pub fn preset_choice(text: &str) -> Result<TimeRangeChoice, String> {
 }
 
 /// Validate the two fields of the custom dialog. Both empty = Any time.
-/// Errors are the inline texts: core's `TimeFilterError` display, or
-/// `Invalid time range: …` for an inverted range.
+/// Errors are the inline texts ([`time_error`]).
 pub fn choice_from_texts(since: &str, before: &str) -> Result<TimeRangeChoice, String> {
     let since = since.trim();
     let before = before.trim();
@@ -64,16 +77,12 @@ pub fn choice_from_texts(since: &str, before: &str) -> Result<TimeRangeChoice, S
         }
         TimePoint::from_str(text)
             .map(Some)
-            .map_err(|error| error.to_string())
+            .map_err(|error| time_error(&error))
     };
     let since_point = parse(since)?;
     let before_point = parse(before)?;
-    let filter = TimeFilter::resolve(since_point.as_ref(), None, before_point.as_ref()).map_err(
-        |error| match error {
-            TimeFilterError::InvertedRange { .. } => format!("Invalid time range: {error}"),
-            other => other.to_string(),
-        },
-    )?;
+    let filter = TimeFilter::resolve(since_point.as_ref(), None, before_point.as_ref())
+        .map_err(|error| time_error(&error))?;
     let mut parts: Vec<String> = Vec::new();
     if !since.is_empty() {
         parts.push(format!("Since {since}"));
@@ -175,7 +184,7 @@ pub fn time_range_button(
         .xsmall()
         .outline()
         .dropdown_caret(true)
-        .tooltip("Time filter")
+        .tooltip("Only conversations last active in this period")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
             let mut menu = menu;
             let choose = on_choose.clone();
@@ -410,12 +419,14 @@ mod tests {
             choice_from_texts("2x", "").unwrap_err(),
             "'2x': unknown unit 'x' (s, m (minutes), h, d, w, mo (months), y)"
         );
-        let inverted = choice_from_texts("2026-03-01", "2026-02-01").unwrap_err();
-        assert!(
-            inverted.starts_with("Invalid time range: lower bound "),
-            "{inverted}"
+        assert_eq!(
+            choice_from_texts("2026-03-01", "2026-02-01").unwrap_err(),
+            "Since (2026-03-01 00:00) is later than Before (2026-02-01 23:59)"
         );
-        assert!(inverted.contains("is later than upper bound"));
+        assert_eq!(
+            choice_from_texts("300000y", "").unwrap_err(),
+            "Since or Before is too far from today"
+        );
     }
 
     #[test]

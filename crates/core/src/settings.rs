@@ -1300,7 +1300,7 @@ mod tests {
         let settings = effective_settings(&config, &flags, None);
         assert!(settings.show_last);
         assert!(!settings.show_thinking);
-        assert_eq!(settings.keys.fork, KeyChord::ctrl('f'));
+        assert_eq!(settings.keys.fork, KeyChord::alt('r'));
         assert_eq!(settings.keys.rename.key, Key::Char('t'));
     }
 

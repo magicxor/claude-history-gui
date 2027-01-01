@@ -26,8 +26,7 @@ use super::lexindex::{self, TERM_CAP};
 use super::segments::IndexSet;
 use crate::search::lexical::{
     WEIGHT_BODY, WEIGHT_PROJECT, WEIGHT_SUMMARY, WEIGHT_TITLE, adjacency_score, adjacent_pairs,
-    count_adjacent_pairs, count_prefix_matches, freshness_bonus, identifier_literals,
-    normalized_query_words, tf_score,
+    count_adjacent_pairs, count_prefix_matches, freshness_bonus, normalized_query_words, tf_score,
 };
 use crate::search::literal::{Literal, matches_all_literals};
 use crate::search::query::ParsedQuery;
@@ -237,13 +236,13 @@ pub struct Ranking<'a> {
     texts_read: AtomicUsize,
 }
 
-/// Starts `query` against `index`. `scope(doc)` restricts the documents
+/// Starts the query `parsed` against `index`. `scope(doc)` restricts the documents
 /// considered, like the `scope` of `search::debug_search`.
 pub fn search<'a>(
     index: &IndexSet,
     docs: &'a SearchDocs,
     text: &'a dyn TextSource,
-    query: &str,
+    parsed: &ParsedQuery,
     now: DateTime<Local>,
     scope: &(dyn Fn(u32) -> bool + Sync),
 ) -> Ranking<'a> {
@@ -264,8 +263,7 @@ pub fn search<'a>(
     };
     let in_scope = || (0..docs.docs.len() as u32).filter(|&doc| scope(doc));
 
-    let parsed = ParsedQuery::parse(query);
-    if parsed.is_effectively_empty() {
+    let browse = |mut ranking: Ranking<'a>| {
         ranking.hits = in_scope()
             .map(|doc| Hit {
                 doc,
@@ -273,19 +271,17 @@ pub fn search<'a>(
             })
             .collect();
         ranking.candidates = ranking.hits.len();
-        return ranking;
+        ranking
+    };
+    if parsed.is_effectively_empty() {
+        return browse(ranking);
     }
 
     let intent = parsed.lexical_text().trim();
     let (literals, words) = if parsed.is_quoted_only() {
         (parsed.literals().to_vec(), Vec::new())
     } else {
-        let literals: Vec<Literal> = parsed
-            .literals()
-            .iter()
-            .cloned()
-            .chain(identifier_literals(intent))
-            .collect();
+        let literals = parsed.all_literals();
         let words: Vec<String> = normalized_query_words(intent)
             .split_whitespace()
             .map(str::to_owned)
@@ -295,7 +291,7 @@ pub fn search<'a>(
 
     if words.is_empty() {
         if literals.is_empty() {
-            return search(index, docs, text, "", now, scope);
+            return browse(ranking);
         }
         let mask = literal_mask(index, docs, &literals);
         ranking.order = in_scope()
@@ -790,6 +786,7 @@ pub(crate) mod oracle {
 
     use super::*;
     use crate::history::Conversation;
+    use crate::search::literal::LetterCase;
     use crate::search::{
         SearchableConversation, debug_search, precompute_search_text, user_only_view,
     };
@@ -797,6 +794,11 @@ pub(crate) mod oracle {
     use crate::store::lexindex;
     use crate::store::text::{self, TextSegments};
     use chrono::TimeZone;
+
+    /// `query` as the list reads it.
+    pub(crate) fn parse(query: &str) -> ParsedQuery {
+        ParsedQuery::parse(query, LetterCase::Ignore)
+    }
 
     /// Texts read from a zstd text segment, as from a generation.
     pub(crate) struct Frames {
@@ -885,9 +887,9 @@ pub(crate) mod oracle {
             Self::new(user_only_view(&into_doc_order(conversations)))
         }
 
-        pub(crate) fn expected(&self, query: &str, now: DateTime<Local>) -> Vec<Hit> {
+        pub(crate) fn expected(&self, parsed: &ParsedQuery, now: DateTime<Local>) -> Vec<Hit> {
             let mut hits: Vec<Hit> =
-                debug_search(&self.conversations, &self.searchable, query, now, |_| true)
+                debug_search(&self.conversations, &self.searchable, parsed, now, |_| true)
                     .results
                     .into_iter()
                     .map(|(index, debug)| Hit {
@@ -902,11 +904,25 @@ pub(crate) mod oracle {
         }
 
         /// Asserts that index search, reading text from zstd frames, returns
-        /// exactly the in-memory results, and that its top page is a prefix of
-        /// them. Returns the stats.
+        /// exactly the in-memory results, whatever letter case means, and
+        /// that its top page is a prefix of them. Returns the stats of the
+        /// search that ignores letter case.
         pub(crate) fn check(&self, query: &str, now: DateTime<Local>, page: usize) -> QueryStats {
-            let expected = self.expected(query, now);
-            let mut ranking = search(&self.index, &self.docs, &self.frames, query, now, &|_| true);
+            self.check_parsed(&ParsedQuery::parse(query, LetterCase::Smart), now, page);
+            self.check_parsed(&parse(query), now, page)
+        }
+
+        fn check_parsed(
+            &self,
+            parsed: &ParsedQuery,
+            now: DateTime<Local>,
+            page: usize,
+        ) -> QueryStats {
+            let query = parsed.raw();
+            let expected = self.expected(parsed, now);
+            let mut ranking = search(&self.index, &self.docs, &self.frames, parsed, now, &|_| {
+                true
+            });
             let top = ranking.top(page).to_vec();
             let all = ranking.complete().to_vec();
             assert_eq!(top[..], all[..top.len()], "query {query:?}: top page");
@@ -968,7 +984,7 @@ pub(crate) mod oracle {
 
 #[cfg(test)]
 mod tests {
-    use super::oracle::Corpus;
+    use super::oracle::{Corpus, parse};
     use super::*;
     use crate::history::Conversation;
     use crate::search::test_fixtures::one_message_conversation;
@@ -1165,7 +1181,7 @@ mod tests {
                 ("64", 0),
             ] {
                 corpus.check(query, now, 10);
-                assert_eq!(corpus.expected(query, now).len(), hits, "{query:?}");
+                assert_eq!(corpus.expected(&parse(query), now).len(), hits, "{query:?}");
             }
         }
     }
@@ -1191,7 +1207,14 @@ mod tests {
         }
         // The index alone overcounts these, so their candidates are read.
         let texts = &corpus.frames;
-        let mut ranking = search(&corpus.index, &corpus.docs, texts, "x.x", now, &|_| true);
+        let mut ranking = search(
+            &corpus.index,
+            &corpus.docs,
+            texts,
+            &parse("x.x"),
+            now,
+            &|_| true,
+        );
         ranking.complete();
         assert_eq!(ranking.stats().texts_read, 1);
     }
@@ -1227,7 +1250,14 @@ mod tests {
         let stats = corpus.check(query, now, 5);
         assert_eq!((stats.candidates, stats.texts_read), (100, 100));
         let texts = &corpus.frames;
-        let mut ranking = search(&corpus.index, &corpus.docs, texts, query, now, &|_| true);
+        let mut ranking = search(
+            &corpus.index,
+            &corpus.docs,
+            texts,
+            &parse(query),
+            now,
+            &|_| true,
+        );
         assert_eq!(ranking.top(5).len(), 5);
         let threads = rayon::current_num_threads();
         let read = ranking.stats().texts_read;
@@ -1262,7 +1292,14 @@ mod tests {
         let docs = |query: &str| -> Vec<u32> {
             corpus.check(query, now, 10);
             let texts = &corpus.frames;
-            let mut ranking = search(&corpus.index, &corpus.docs, texts, query, now, &|_| true);
+            let mut ranking = search(
+                &corpus.index,
+                &corpus.docs,
+                texts,
+                &parse(query),
+                now,
+                &|_| true,
+            );
             ranking.complete().iter().map(|hit| hit.doc).collect()
         };
 
@@ -1335,12 +1372,17 @@ mod tests {
             "\u{9879}\u{76EE}",
             "\"cache layer\"",
         ] {
-            let mut ranking = search(&corpus.index, &corpus.docs, texts, query, now, &|doc| {
-                doc % 2 == 0
-            });
+            let mut ranking = search(
+                &corpus.index,
+                &corpus.docs,
+                texts,
+                &parse(query),
+                now,
+                &|doc| doc % 2 == 0,
+            );
             let scoped: Vec<Hit> = ranking.complete().to_vec();
             let expected: Vec<Hit> = corpus
-                .expected(query, now)
+                .expected(&parse(query), now)
                 .into_iter()
                 .filter(|hit| hit.doc % 2 == 0)
                 .collect();
@@ -1789,9 +1831,9 @@ mod tests {
         let index = crate::store::SearchIndex::open(snapshot).unwrap();
         for query in queries {
             for (user_only, corpus) in [(false, &corpus), (true, &own)] {
-                let mut ranking = index.search(query, now, &|_| true, user_only);
+                let mut ranking = index.search(&parse(query), now, &|_| true, user_only);
                 let all = ranking.complete().to_vec();
-                super::oracle::assert_same_hits(query, &all, &corpus.expected(query, now));
+                super::oracle::assert_same_hits(query, &all, &corpus.expected(&parse(query), now));
             }
         }
     }
@@ -2113,8 +2155,14 @@ mod tests {
             };
             let run = |complete: bool| {
                 let started = std::time::Instant::now();
-                let mut ranking =
-                    search(&corpus.index, &corpus.docs, &texts, query, now, &|_| true);
+                let mut ranking = search(
+                    &corpus.index,
+                    &corpus.docs,
+                    &texts,
+                    &parse(query),
+                    now,
+                    &|_| true,
+                );
                 let hits = if complete {
                     ranking.complete().len()
                 } else {
@@ -2138,7 +2186,7 @@ mod tests {
                         crate::search::search(
                             &corpus.conversations,
                             &corpus.searchable,
-                            query,
+                            &parse(query),
                             now,
                         );
                         started.elapsed().as_secs_f64() * 1e3

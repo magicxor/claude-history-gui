@@ -12,7 +12,16 @@
 //!
 //! The semantic worker's background indexing (upstream c6d0421) is the
 //! semantic activity `sem indexing 40%  12/30 chunks` with a progress bar,
-//! while no search has an activity of its own.
+//! while no search has an activity of its own. In lexical mode it runs
+//! unmentioned.
+//!
+//! The download of the semantic model takes that place in every mode,
+//! `Downloading search model… 45%`, and so does a short note when background
+//! indexing failed (`indexing`).
+//!
+//! In semantic mode, while the index leaves out the oldest conversations
+//! (core's `Browser::semantic_uncovered`), an info icon with a tooltip
+//! follows the count.
 //!
 //! The hint chips are only shown while the list has focus and no activity is
 //! displayed. While the initial load runs (AD6) the rename and delete chips
@@ -30,7 +39,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -45,6 +54,7 @@ use crate::keymap::{CTX_LIST, CTX_WORKSPACE, binding_labels};
 use crate::theme_tokens::roles;
 
 use super::ListPane;
+use super::indexing::IndexNote;
 
 /// The `you only` chip's label while search is limited to the user's own
 /// messages (upstream ae7ae39's status-bar marker).
@@ -60,6 +70,8 @@ const CHAR_REM: f32 = 0.35;
 const CHIP_CHROME_REM: f32 = 1.2;
 /// Gap between chips (rem).
 const CHIP_GAP_REM: f32 = 0.75;
+/// The icon about conversations the semantic index leaves out, and its gap (rem).
+const UNCOVERED_ICON_REM: f32 = 1.25;
 /// Horizontal padding of the footer (rem).
 const FOOTER_PADDING_REM: f32 = 1.5;
 
@@ -173,13 +185,18 @@ impl FooterChip {
 pub struct FooterModel {
     /// `12/340`, `sem 12/340`, `Loading… 57`
     pub count: String,
+    /// The tooltip of the icon beside the count: semantic search leaves out
+    /// the oldest conversations.
+    pub uncovered: Option<String>,
     /// `Refreshing conversations…`
     pub refreshing: bool,
     /// `sem preparing embeddings` / `sem embedding 40%  12/30 chunks` /
-    /// `sem indexing 40%  12/30 chunks`
+    /// `sem indexing 40%  12/30 chunks` / `Downloading search model… 45%`
     pub semantic_activity: Option<String>,
     /// The embedding or indexing progress in percent, when known.
     pub semantic_percent: Option<f32>,
+    /// Background indexing just failed.
+    pub index_note: Option<IndexNote>,
     /// `Indexing conversations… 2,345 / 7,185` / `Finishing index… 7,185
     /// conversations` while a reconcile pass is shown as indexing
     /// (`Browser::indexing_status_text`).
@@ -193,7 +210,10 @@ pub struct FooterModel {
 impl FooterModel {
     /// Whether an activity replaces the hints.
     pub fn has_activity(&self) -> bool {
-        self.refreshing || self.semantic_activity.is_some() || self.indexing.is_some()
+        self.refreshing
+            || self.semantic_activity.is_some()
+            || self.index_note.is_some()
+            || self.indexing.is_some()
     }
 }
 
@@ -252,6 +272,11 @@ impl ListPane {
                     completed.min(total) as f32 * 100.0 / total as f32
                 }
             });
+        // What the preparation or a search waits for while it lasts.
+        let (activity, percent) = match self.model_download(cx) {
+            Some((text, percent)) => (Some(text), percent),
+            None => (activity, percent),
+        };
         let indexing = self
             .browser
             .indexing_status_text()
@@ -263,7 +288,9 @@ impl ListPane {
             .map(|progress| progress.done as f32 * 100.0 / progress.total as f32);
         let mut model = FooterModel {
             count: crate::notify::gui_text(&self.browser.search_status_text()),
+            uncovered: self.uncovered_text(),
             refreshing: self.is_refreshing(),
+            index_note: self.index_note().filter(|_| activity.is_none()).cloned(),
             semantic_activity: activity,
             semantic_percent: percent,
             indexing,
@@ -272,7 +299,12 @@ impl ListPane {
         };
         if !model.has_activity() && self.contains_focus(window, cx) {
             let specs = self.chip_specs(cx);
-            let fit = fit_chips(&specs, &model.count, pane_rem);
+            let icon_rem = if model.uncovered.is_some() {
+                UNCOVERED_ICON_REM
+            } else {
+                0.0
+            };
+            let fit = fit_chips(&specs, &model.count, pane_rem - icon_rem);
             model.chips = specs
                 .into_iter()
                 .zip(fit.keep)
@@ -298,6 +330,21 @@ impl ListPane {
                 .collect();
         }
         model
+    }
+
+    /// What semantic mode says about the conversations the index leaves out.
+    pub(super) fn uncovered_text(&self) -> Option<String> {
+        let uncovered = match self.browser.semantic_uncovered() {
+            0 => return None,
+            1 => "the oldest conversation".to_string(),
+            count => format!(
+                "the {} oldest conversations",
+                claude_history_core::display_format::group_digits(count)
+            ),
+        };
+        Some(format!(
+            "The semantic index is full: {uncovered} can only be found in Lexical mode"
+        ))
     }
 
     fn chip_specs(&self, cx: &App) -> Vec<ChipSpec> {
@@ -623,6 +670,15 @@ pub fn render_footer(list: &ListPane, window: &Window, cx: &App) -> impl IntoEle
                     .child(div().text_color(muted).child(text)),
             )
         })
+        .when_some(model.index_note.clone(), |this, note| {
+            this.child(
+                div()
+                    .id("footer-index-note")
+                    .text_color(muted)
+                    .child(note.text)
+                    .tooltip(move |window, cx| Tooltip::new(note.error.clone()).build(window, cx)),
+            )
+        })
         .when_some(model.indexing.clone(), |this, text| {
             this.child(
                 h_flex()
@@ -649,6 +705,17 @@ pub fn render_footer(list: &ListPane, window: &Window, cx: &App) -> impl IntoEle
                 .gap_2()
                 .items_center()
                 .child(div().text_color(muted).child(model.count.clone()))
+                .when_some(model.uncovered.clone(), |this, text| {
+                    this.child(
+                        div()
+                            .id("footer-uncovered")
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Info).xsmall())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(text.clone()).build(window, cx)
+                            }),
+                    )
+                })
                 .child(activity),
         )
         .when(!chips.is_empty(), |bar| {

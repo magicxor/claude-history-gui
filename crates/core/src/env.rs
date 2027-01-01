@@ -126,6 +126,8 @@ pub struct HistoryEnv {
     pub gui_config_file: Option<PathBuf>,
     /// Debug log. Default: `<home>/.local/state/claude-history-gui/debug.log`.
     pub debug_log_file: Option<PathBuf>,
+    /// Size of the embedding cache (tests make it small).
+    pub semantic_limits: crate::semantic::types::CacheLimits,
 }
 
 impl HistoryEnv {
@@ -172,6 +174,7 @@ impl HistoryEnv {
             config_file: None,
             gui_config_file: None,
             debug_log_file: None,
+            semantic_limits: Default::default(),
         }
     }
 
